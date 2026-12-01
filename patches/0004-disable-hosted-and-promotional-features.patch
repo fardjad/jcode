@@ -179,7 +179,7 @@ cargo test -p jcode-tui
  .../jcode-telemetry-core/src/oauth_account.rs |  35 ++-
  .../src/onboarding_trace.rs                   |  31 ++-
  .../jcode-telemetry-core/src/state_support.rs |   3 +
- crates/jcode-telemetry-core/src/tests.rs      | 141 ++++++++++-
+ crates/jcode-telemetry-core/src/tests.rs      | 133 +++++++++-
  .../jcode-telemetry-core/src/usage_outbox.rs  |   6 +
  .../tests/session_creation_latency.rs         |  74 +++++-
  crates/jcode-tui/src/tui/app.rs               |   2 +
@@ -248,7 +248,7 @@ cargo test -p jcode-tui
  src/cli/provider_init_tests.rs                | 104 +++-----
  src/cli/ssh_transport.rs                      |   1 +
  src/cli/startup.rs                            |   1 +
- 173 files changed, 4867 insertions(+), 1742 deletions(-)
+ 173 files changed, 4859 insertions(+), 1742 deletions(-)
 
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
 index 660eac49d..82a875b1f 100644
@@ -7526,7 +7526,7 @@ index 66b788c96..b3f53d0d0 100644
      if let Some(id) = read_existing_id() {
          return Some(id);
 diff --git a/crates/jcode-telemetry-core/src/tests.rs b/crates/jcode-telemetry-core/src/tests.rs
-index eb71b718b..b45f0fb1a 100644
+index eb71b718b..8bc62a55b 100644
 --- a/crates/jcode-telemetry-core/src/tests.rs
 +++ b/crates/jcode-telemetry-core/src/tests.rs
 @@ -15,7 +15,7 @@ pub(super) static TEST_DELIVERY_MODES: Mutex<Vec<DeliveryMode>> = Mutex::new(Vec
@@ -7569,7 +7569,7 @@ index eb71b718b..b45f0fb1a 100644
      global_test_lock()
  }
 
-@@ -70,9 +92,102 @@ fn lock_telemetry_test_state() -> TestEnvironment {
+@@ -70,9 +92,94 @@ fn lock_telemetry_test_state() -> TestEnvironment {
      global_test_lock()
  }
 
@@ -7635,18 +7635,10 @@ index eb71b718b..b45f0fb1a 100644
 +    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "0");
 +    jcode_core::env::remove_var("DO_NOT_TRACK");
 +    assert!(!env._home.path().join("no_telemetry").exists());
++    assert!(!production_is_enabled());
 +    force_test_telemetry_off(true);
 +    assert!(!is_enabled());
 +    force_test_telemetry_off(false);
-+}
-+
-+#[test]
-+fn telemetry_is_forced_off_for_false_opt_out_values() {
-+    // telemetry forced off by personal patch 0004, regardless of environment.
-+    let _guard = lock_test_env();
-+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "0");
-+    jcode_core::env::remove_var("DO_NOT_TRACK");
-+    assert!(!production_is_enabled(), "telemetry is forced off by personal patch 0004");
 +}
 +
 +#[test]
@@ -7672,7 +7664,7 @@ index eb71b718b..b45f0fb1a 100644
      TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
      if let Ok(mut session) = SESSION_STATE.lock() {
          *session = None;
-@@ -116,6 +231,18 @@ fn telemetry_status_reads_an_existing_id_without_replacing_it() {
+@@ -116,6 +223,18 @@ fn telemetry_status_reads_an_existing_id_without_replacing_it() {
      assert_eq!(std::fs::read_to_string(path).unwrap(), "existing-id\n");
  }
 
@@ -7691,7 +7683,7 @@ index eb71b718b..b45f0fb1a 100644
  #[test]
  fn telemetry_status_reports_marker_file_opt_out() {
      let _guard = lock_test_env();
-@@ -1142,8 +1269,9 @@ fn test_install_conversion_id_is_removed_when_telemetry_is_disabled() {
+@@ -1142,8 +1261,9 @@ fn test_install_conversion_id_is_removed_when_telemetry_is_disabled() {
      write_private_file(&path, "11111111-2222-4333-8444-555555555555\n");
 
      jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
@@ -7702,7 +7694,7 @@ index eb71b718b..b45f0fb1a 100644
      assert!(!path.exists());
 
      if let Some(prev_home) = prev_home {
-@@ -1542,6 +1670,7 @@ fn concurrency_guard_emits_versioned_runtime_events_without_counting_legacy_tui_
+@@ -1542,6 +1662,7 @@ fn concurrency_guard_emits_versioned_runtime_events_without_counting_legacy_tui_
  #[test]
  fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_ownership() {
      let _guard = lock_telemetry_test_state();
@@ -7710,7 +7702,7 @@ index eb71b718b..b45f0fb1a 100644
      TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
      jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
      let mut disabled = begin_concurrency_session("disabled-session", None);
-@@ -1557,6 +1686,7 @@ fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_own
+@@ -1557,6 +1678,7 @@ fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_own
      assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
      jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
      let mut active = begin_concurrency_session("active", None);
@@ -7718,7 +7710,7 @@ index eb71b718b..b45f0fb1a 100644
      jcode_core::env::set_var("DO_NOT_TRACK", "1");
      active.finish();
      jcode_core::env::remove_var("DO_NOT_TRACK");
-@@ -1566,6 +1696,7 @@ fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_own
+@@ -1566,6 +1688,7 @@ fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_own
      assert_eq!(payloads.len(), 3, "opted-out end must not emit");
      assert_eq!(payloads[1]["active_sessions_at_start"], 1);
      assert_eq!(payloads[2]["max_concurrent_sessions"], 1);
@@ -7726,7 +7718,7 @@ index eb71b718b..b45f0fb1a 100644
  }
 
  #[test]
-@@ -1773,6 +1904,9 @@ fn desktop_update_sanitizes_tokens() {
+@@ -1773,6 +1896,9 @@ fn desktop_update_sanitizes_tokens() {
  #[test]
  fn telemetry_categories_gate_events_independently() {
      let _guard = lock_test_env();
@@ -7736,7 +7728,7 @@ index eb71b718b..b45f0fb1a 100644
      set_category_settings([false, true, false, true, true, true]);
      assert!(is_enabled());
      assert!(!TelemetryCategory::Crashes.enabled());
-@@ -1790,6 +1924,7 @@ fn telemetry_categories_gate_events_independently() {
+@@ -1790,6 +1916,7 @@ fn telemetry_categories_gate_events_independently() {
 
      set_category_settings([false; 6]);
      assert!(!is_enabled());

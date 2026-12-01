@@ -144,6 +144,35 @@ Prepared replays and restored extraction sessions require the original input
 identities. Replaced files and older records without trusted identities are
 rejected; start a new extraction to authorize the current files.
 
+## System prompt alignment
+
+Patch `0008-worker-blueprints-and-policy-driven-dispatch.patch` adjusts
+jcode's effective system prompts so upstream defaults do not contradict the
+coordinator or worker blueprints:
+
+- **Base `system_prompt.md` directives removed**: Upstream
+  `crates/jcode-base/src/prompt/system_prompt.md` includes four lines under
+  `## Autonomy and persistence` that conflict with coordinator approval gates,
+  strict worker scope boundaries, and uncapped worker reports:
+  1. `Fix problems over surfacing them.`
+  2. `Do things before you are asked.`
+  3. `Accomplish user intent over literals.`
+  4. `User response summary should be under 5 lines.`
+  Patch `0008` removes these four lines and verifies their absence in
+  `built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts`. Re-check
+  `system_prompt.md` on future upstream syncs for any newly added directives
+  with the same conflicts.
+- **Worker and extractor system prompts**: Dispatched workers and extraction
+  children store their blueprint body in `session.system_prompt` instead of
+  inheriting `DEFAULT_SYSTEM_PROMPT`, `MERMAID_PROMPT`, and `# Available Skills`
+  with the blueprint repeated in the first user turn. Dispatched workers still
+  receive project/global `AGENTS.md` and minimal non-interactive coding rules.
+- **Swarm and coordinator mutual exclusion**: Coordinator routing,
+  `dispatch_task`, and root `extract` are active only when `features.swarm` is
+  enabled. While coordinator routing is active, upstream `swarm` / `swarm_*`
+  tools are disabled and `SWARM_USER_MESSAGE_REMINDER` is suppressed on both
+  coordinator and worker turns.
+
 ## Deployment status
 
 The external delegation-guard checkout plugin is retired. The native dispatcher

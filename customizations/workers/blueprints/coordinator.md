@@ -51,8 +51,8 @@ evidence matters, delegate final verification to a worker independent of the
 implementation. Judge coverage from the actual runner and observed tests;
 zero tests or unknown execution do not establish coverage.
 
-Advanced and Expert may use extraction for read-only facts from named inputs.
-Extraction does not replace independent verification.
+Coordinator, Advanced, and Expert may use extraction for read-only facts from
+named inputs. Extraction does not replace independent verification.
 
 For a blocker, provide a missing prerequisite, adjust the approach, or make the
 necessary decision and delegate its execution. Reassess repeated blockers rather

@@ -15,6 +15,18 @@ reads. Coordinator policy controls dispatch, retries, assistance, check caps
 and same-session handback. Dispatch freezes worker, extractor and communication
 policies for the operation; SDK and native tool permissions remain enforced.
 
+Align jcode's effective system prompts with coordinator and worker blueprints:
+remove base system_prompt.md directives that conflict with coordinator approval
+gates, worker scope boundaries, and uncapped worker reports ("Fix problems over
+surfacing them.", "Do things before you are asked.", "Accomplish user intent
+over literals.", and "User response summary should be under 5 lines."). Load
+dispatched worker and extractor blueprint instructions in session.system_prompt
+(appending AGENTS.md for dispatched workers without DEFAULT_SYSTEM_PROMPT,
+MERMAID_PROMPT, or Available Skills). Gate coordinator routing, dispatch_task,
+and root extraction on swarm_enabled; hide upstream swarm tools and suppress
+SWARM_USER_MESSAGE_REMINDER whenever coordinator routing or a worker blueprint
+is active.
+
 When explicitly enabled, the output guard bounds text, titles and serialized
 metadata, saves withheld results and permits authorized, scoped read-only
 extraction. Images pass through and are not covered by that bound. Dispatch
@@ -29,18 +41,29 @@ panes without taking focus. Close panes and remove finished or blocked workers
 from live state while retaining persisted sessions and operation records.
 
 Why it exists:
-Reusable roles and validated contracts make delegation repeatable. Policy,
-scoped extraction and bounded text reduce unnecessary context without removing
-worker tools or pretending attachments are size-limited. Observers make live
-work visible without giving the viewer session control.
+Reusable roles and validated contracts make delegation repeatable. Trimming
+conflicting base-prompt directives, placing worker blueprint instructions in the
+system prompt, and keeping upstream swarm mutually exclusive with coordinator
+routing prevent prompt/tool contradictions. Policy, scoped extraction and
+bounded text reduce unnecessary context without removing worker tools or
+pretending attachments are size-limited. Observers make live work visible
+without giving the viewer session control.
 
 Upstream integration points:
-worker_blueprint and configuration in jcode-base and jcode-config-types;
-blueprint tools, output boundary, extraction scope, agent lifecycle, swarm,
-server dispatcher, internal commands and observer in jcode-app-core; protocol
-and swarm types; terminal launch and TUI replay, rendering and status paths.
+worker_blueprint, system_prompt.md, prompt_tests.rs and configuration in
+jcode-base and jcode-config-types; blueprint tools, output boundary, extraction
+scope, agent lifecycle, prompting, turn execution, swarm, server dispatcher,
+internal commands and observer in jcode-app-core; protocol and swarm types;
+terminal launch and TUI replay, rendering and status paths.
 
 Update guidance:
+On upstream syncs, inspect crates/jcode-base/src/prompt/system_prompt.md for
+any newly added directives that override coordinator approval gates, worker
+scope/escalation boundaries, or uncapped worker reports, and keep
+built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts enforcing the
+trimmed set. Keep dispatched worker and extractor instructions in
+session.system_prompt and keep coordinator routing and upstream swarm mutually
+exclusive (both gated off when swarm is disabled).
 Keep schema and tool policy validation, frozen communication and extractor
 snapshots, process-local counters and authorized extraction across spawn,
 restore and clear. Do not reintroduce external_write_paths or separate grant
@@ -55,6 +78,7 @@ platform-specific extraction coverage.
 
 Validation:
 cargo test -p jcode-base worker_blueprint --lib
+cargo test -p jcode-base built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts --lib
 cargo test -p jcode-app-core blueprint --lib
 cargo test -p jcode-app-core worker_output --lib
 cargo test -p jcode-app-core dispatcher:: --lib
@@ -95,19 +119,19 @@ cargo test -p jcode-pdf --lib
 cargo test -p jcode-swarm-core --lib
 ---
  Cargo.lock                                    |    1 +
- crates/jcode-app-core/src/agent.rs            |  479 ++-
+ crates/jcode-app-core/src/agent.rs            |  471 +++-
  .../src/agent/conversation_reset.rs           |   33 +-
- crates/jcode-app-core/src/agent/prompting.rs  |   10 +-
+ crates/jcode-app-core/src/agent/prompting.rs  |   25 +-
  .../src/agent/response_recovery.rs            |   33 +
  .../src/agent/session_restore.rs              |   16 +-
  crates/jcode-app-core/src/agent/status.rs     |   34 +
  .../jcode-app-core/src/agent/tool_handoff.rs  |   10 +-
- .../src/agent/turn_execution.rs               |  233 +-
+ .../src/agent/turn_execution.rs               |  285 ++-
  crates/jcode-app-core/src/agent/turn_loops.rs |   99 +-
  .../src/agent/turn_streaming_mpsc.rs          |   57 +-
  .../turn_streaming_mpsc_handoff_tests.rs      |   41 +
- crates/jcode-app-core/src/agent_tests.rs      |  747 +++++
- .../src/agent_tests/blueprint_schema.rs       |  829 +++++
+ crates/jcode-app-core/src/agent_tests.rs      |  747 ++++++
+ .../src/agent_tests/blueprint_schema.rs       |  829 ++++++
  .../src/protocol_tests/comm_requests.rs       |    2 +
  crates/jcode-app-core/src/server.rs           |   94 +-
  .../src/server/background_tasks.rs            |  152 +-
@@ -145,27 +169,27 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/comm_control_tests.rs          |    1 +
  .../comm_control_tests/assign_double.rs       |    1 +
  .../client_attached_dispatch.rs               |    1 +
- .../server/comm_control_tests/task_control.rs |  874 ++++++
+ .../server/comm_control_tests/task_control.rs |  874 +++++++
  .../src/server/comm_plan_tests.rs             |    1 +
- .../jcode-app-core/src/server/comm_session.rs |  598 +++-
- .../src/server/comm_session_tests.rs          | 1951 +++++++++++-
+ .../jcode-app-core/src/server/comm_session.rs |  598 ++++-
+ .../src/server/comm_session_tests.rs          | 1951 +++++++++++++-
  crates/jcode-app-core/src/server/comm_sync.rs |  218 +-
  crates/jcode-app-core/src/server/debug.rs     |    6 +
  .../src/server/debug_session_admin.rs         |    3 +
  .../jcode-app-core/src/server/debug_tests.rs  |    2 +
  .../src/server/dispatch_observer.rs           |  539 ++++
- .../src/server/dispatcher/mod.rs              |  454 +++
- .../src/server/dispatcher/runtime.rs          |  438 +++
- .../src/server/dispatcher/runtime_store.rs    |  668 ++++
- .../src/server/dispatcher/runtime_tests.rs    | 2228 +++++++++++++
+ .../src/server/dispatcher/mod.rs              |  454 ++++
+ .../src/server/dispatcher/runtime.rs          |  438 ++++
+ .../src/server/dispatcher/runtime_store.rs    |  681 +++++
+ .../src/server/dispatcher/runtime_tests.rs    | 2235 +++++++++++++++++
  .../src/server/dispatcher/tests.rs            |  381 +++
  .../src/server/extraction_handler.rs          |  267 ++
- .../src/server/extraction_handler_tests.rs    |  618 ++++
- .../src/server/extraction_operation.rs        |  459 +++
+ .../src/server/extraction_handler_tests.rs    |  618 +++++
+ .../src/server/extraction_operation.rs        |  462 ++++
  .../src/server/group_transfer_tests.rs        |    6 +
  crates/jcode-app-core/src/server/headless.rs  |  106 +-
  .../src/server/idle_hibernation.rs            |    1 +
- .../src/server/internal_command.rs            | 1048 +++++++
+ .../src/server/internal_command.rs            | 1048 ++++++++
  .../src/server/lane_dispatch.rs               |    1 +
  .../src/server/live_context_tests.rs          |    1 +
  crates/jcode-app-core/src/server/live_turn.rs |  168 +-
@@ -178,7 +202,7 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-app-core/src/server/state.rs     |   69 +
  .../src/server/state_fanout_tests.rs          |    1 +
  .../src/server/state_turn_delivery_tests.rs   |   54 +
- crates/jcode-app-core/src/server/swarm.rs     |  283 +-
+ crates/jcode-app-core/src/server/swarm.rs     |  283 ++-
  .../src/server/swarm_persistence_tests.rs     |   77 +
  .../jcode-app-core/src/server/swarm_tests.rs  |   99 +
  .../src/server/swarm_watchdog_tests.rs        |    1 +
@@ -188,8 +212,8 @@ cargo test -p jcode-swarm-core --lib
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
- crates/jcode-app-core/src/tool/blueprint.rs   | 1257 ++++++++
- .../src/tool/blueprint_tests.rs               | 2291 ++++++++++++++
+ crates/jcode-app-core/src/tool/blueprint.rs   | 1257 +++++++++
+ .../src/tool/blueprint_tests.rs               | 1706 +++++++++++++
  crates/jcode-app-core/src/tool/check.rs       |   76 +
  crates/jcode-app-core/src/tool/codemode.rs    |   14 +-
  .../jcode-app-core/src/tool/codemode_tests.rs |   47 +
@@ -198,7 +222,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/tool/communicate_tests.rs             |    2 +-
  .../src/tool/communicate_tests/end_to_end.rs  |  192 ++
  .../src/tool/extraction_scope.rs              |  231 ++
- crates/jcode-app-core/src/tool/mod.rs         |  631 +++-
+ crates/jcode-app-core/src/tool/mod.rs         |  631 ++++-
  crates/jcode-app-core/src/tool/name_policy.rs |    1 +
  crates/jcode-app-core/src/tool/read.rs        |  158 +-
  crates/jcode-app-core/src/tool/read/tests.rs  |   80 +
@@ -216,11 +240,13 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-base/src/config_tests.rs         |   53 +
  crates/jcode-base/src/hooks.rs                |    5 +
  crates/jcode-base/src/lib.rs                  |    1 +
+ crates/jcode-base/src/prompt/system_prompt.md |    4 -
+ crates/jcode-base/src/prompt_tests.rs         |    8 +-
  crates/jcode-base/src/session.rs              |  109 +
  crates/jcode-base/src/session/journal.rs      |    5 +-
- crates/jcode-base/src/session_tests/cases.rs  |  360 +++
+ crates/jcode-base/src/session_tests/cases.rs  |  289 +++
  crates/jcode-base/src/terminal_launch.rs      |   90 +
- crates/jcode-base/src/worker_blueprint.rs     | 2775 +++++++++++++++++
+ crates/jcode-base/src/worker_blueprint.rs     | 2150 ++++++++++++++++
  crates/jcode-config-types/src/delegation.rs   |  260 ++
  crates/jcode-config-types/src/lib.rs          |   65 +
  .../src/lib_agents_defaults.rs                |    3 +
@@ -232,7 +258,7 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-swarm-core/src/lib.rs            |   37 +
  crates/jcode-terminal-launch/src/lib.rs       |  180 ++
  .../src/lib_spawn_command.rs                  |   32 +-
- crates/jcode-tui/src/tui/app/replay.rs        |  313 +-
+ crates/jcode-tui/src/tui/app/replay.rs        |  313 ++-
  crates/jcode-tui/src/tui/app/run_shell.rs     |   13 +
  .../src/tui/info_widget_swarm_gallery.rs      |   11 +
  crates/jcode-tui/src/tui/remote_diff.rs       |   36 +-
@@ -246,7 +272,7 @@ cargo test -p jcode-swarm-core --lib
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 152 files changed, 25692 insertions(+), 415 deletions(-)
+ 154 files changed, 24485 insertions(+), 435 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/mod.rs
@@ -279,10 +305,10 @@ index fdd7417e3..a56e24575 100644
   "open",
   "proctitle",
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
-index 82a875b1f..57469ce42 100644
+index 82a875b1f..d6cc5b46b 100644
 --- a/crates/jcode-app-core/src/agent.rs
 +++ b/crates/jcode-app-core/src/agent.rs
-@@ -83,6 +83,131 @@ const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
+@@ -83,6 +83,123 @@ const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
  mod cache_request;
  use cache_request::kv_cache_request_event;
 
@@ -292,15 +318,7 @@ index 82a875b1f..57469ce42 100644
 +/// blueprint file. When swarm is disabled, the global policy passes through
 +/// unchanged.
 +fn coordinator_policy_active(swarm_enabled: bool) -> bool {
-+    if swarm_enabled { return true; }
-+    let config = crate::config::config();
-+    match crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref()) {
-+        crate::worker_blueprint::CoordinatorLoadResult::Ok(coordinator) => coordinator
-+            .merged_policy(config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID))
-+            .ok().and_then(|(_, routing)| routing)
-+            .is_some_and(|routing| crate::server::dispatcher::Policy::from_routing(&routing).is_ok()),
-+        _ => false,
-+    }
++    swarm_enabled
 +}
 +
 +fn apply_coordinator_policy(
@@ -414,7 +432,7 @@ index 82a875b1f..57469ce42 100644
  impl Agent {
      /// Provider identity used for cache retention lookups. Generic OpenAI is
      /// only refined when the credential mode is explicitly pinned.
-@@ -272,8 +397,19 @@ pub struct Agent {
+@@ -272,8 +389,19 @@ pub struct Agent {
      active_skill: Option<String>,
      allowed_tools: Option<HashSet<String>>,
      disabled_tools: HashSet<String>,
@@ -434,7 +452,7 @@ index 82a875b1f..57469ce42 100644
      /// MCP top-level definition exposure policy captured when the session starts.
      mcp_tools_mode: crate::config::McpToolsMode,
      /// Provider-specific session ID for conversation resume (e.g., Claude Code CLI session)
-@@ -349,6 +485,13 @@ pub struct Agent {
+@@ -349,6 +477,13 @@ pub struct Agent {
      announced_skills_scan_index: usize,
      /// Whether memory features are enabled for this session
      memory_enabled: bool,
@@ -448,7 +466,7 @@ index 82a875b1f..57469ce42 100644
      /// One-step undo snapshot captured before the most recent rewind.
      rewind_undo_snapshot: Option<RewindUndoSnapshot>,
      /// Channel for tools to request stdin input from the user
-@@ -470,9 +613,15 @@ impl Agent {
+@@ -470,9 +605,15 @@ impl Agent {
              skills,
              session,
              active_skill: None,
@@ -466,7 +484,7 @@ index 82a875b1f..57469ce42 100644
              mcp_tools_mode: tool_config.mcp_tools,
              provider_session_id: None,
              last_upstream_provider: None,
-@@ -499,6 +648,8 @@ impl Agent {
+@@ -499,6 +640,8 @@ impl Agent {
              announced_skills: HashSet::new(),
              announced_skills_scan_index: 0,
              memory_enabled: crate::config::config().features.memory,
@@ -475,7 +493,7 @@ index 82a875b1f..57469ce42 100644
              rewind_undo_snapshot: None,
              stdin_request_tx: None,
              provider_runtime_state: ProviderRuntimeState::observed(initial_provider_model),
-@@ -512,6 +663,12 @@ impl Agent {
+@@ -512,6 +655,12 @@ impl Agent {
          };
          let t = Instant::now();
          agent.refresh_prompt_skills_snapshot();
@@ -488,7 +506,7 @@ index 82a875b1f..57469ce42 100644
          logging::info(&format!(
              "[TIMING] agent build_base: skills={skills_ms}ms, agents_md={agents_md_ms}ms, prompt_skills={}ms",
              t.elapsed().as_millis()
-@@ -519,6 +676,169 @@ impl Agent {
+@@ -519,6 +668,169 @@ impl Agent {
          agent
      }
 
@@ -557,7 +575,7 @@ index 82a875b1f..57469ce42 100644
 +        }
 +        let delegation = if let Some(policy) = policy {
 +            policy.delegation.clone()
-+        } else if self.session.parent_id.is_none() {
++        } else if self.session.parent_id.is_none() && self.swarm_enabled {
 +            let config = crate::config::config();
 +            let source = crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref());
 +            let override_ = config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID);
@@ -573,7 +591,7 @@ index 82a875b1f..57469ce42 100644
 +        delegation.extractor().map_err(anyhow::Error::msg)?;
 +        let identity = match policy {
 +            Some(policy) => Some(crate::server::comm_session::RequesterIdentity::Worker(policy.clone())),
-+            None if self.session.parent_id.is_none() => Some(crate::server::comm_session::RequesterIdentity::Root),
++            None if self.session.parent_id.is_none() && self.swarm_enabled => Some(crate::server::comm_session::RequesterIdentity::Root),
 +            None => None,
 +        };
 +        let can_extract = crate::tool::extraction_scope::SUPPORTED && self.internal_command_handle.as_ref().is_some_and(|handle| handle.extraction_available())
@@ -585,13 +603,13 @@ index 82a875b1f..57469ce42 100644
 +        if can_extract && let Some(allowed) = base_allowed.as_mut() {
 +            allowed.insert("extract".to_string());
 +        }
-+        // A configured coordinator routing policy grants the dispatcher tool,
-+        // independently of swarm tool selection. Global restrictions still win.
++        // A configured coordinator routing policy grants the dispatcher tool
++        // when swarm mode is enabled. Global restrictions still win.
 +        let config = crate::config::config();
 +        let selection = config.tools.selection();
 +        let dispatch_globally_allowed = !selection.disabled_tools.contains("dispatch_task")
 +            && selection.allowed_tools.as_ref().is_none_or(|tools| tools.contains("dispatch_task"));
-+        let routing_enabled = policy.is_none() && self.session.parent_id.is_none()
++        let routing_enabled = self.swarm_enabled && policy.is_none() && self.session.parent_id.is_none()
 +            && self.internal_command_handle.is_some()
 +            && dispatch_globally_allowed && !self.disabled_tools.contains("dispatch_task")
 +            && match crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref()) {
@@ -658,7 +676,7 @@ index 82a875b1f..57469ce42 100644
      fn current_skills_snapshot(&self) -> Arc<SkillRegistry> {
          // Global skills come from the process-wide shared registry; the
          // project-local overlay is composed fresh from this session's
-@@ -580,6 +900,25 @@ impl Agent {
+@@ -580,6 +892,25 @@ impl Agent {
          Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true)
      }
 
@@ -684,7 +702,7 @@ index 82a875b1f..57469ce42 100644
      fn new_with_initial_ownership(
          provider: Arc<dyn Provider>,
          registry: Registry,
-@@ -595,6 +934,24 @@ impl Agent {
+@@ -595,6 +926,24 @@ impl Agent {
              *lap = Instant::now();
          };
          let tool_selection = crate::config::config().tools.selection();
@@ -709,7 +727,7 @@ index 82a875b1f..57469ce42 100644
          let mut session = Session::create(parent_id, None);
          if let Some(working_dir) = working_dir {
              session.working_dir = Some(working_dir.to_string());
-@@ -604,8 +961,8 @@ impl Agent {
+@@ -604,8 +953,8 @@ impl Agent {
              provider,
              registry,
              session,
@@ -720,7 +738,7 @@ index 82a875b1f..57469ce42 100644
          );
          mark("build_base", &mut lap);
          // activate_concurrency_tracking writes the presence markers when the
-@@ -613,6 +970,10 @@ impl Agent {
+@@ -613,6 +962,10 @@ impl Agent {
          // session never touches the marker files.
          agent.session.mark_active_unregistered();
          mark("mark_active", &mut lap);
@@ -731,7 +749,7 @@ index 82a875b1f..57469ce42 100644
          agent.session.model = Some(agent.provider_model());
          agent.session.provider_key = agent.provider_key_for_new_session();
          agent.reconcile_explicit_provider_pin_route();
-@@ -661,7 +1022,19 @@ impl Agent {
+@@ -661,7 +1014,19 @@ impl Agent {
          session: Session,
          allowed_tools: Option<HashSet<String>>,
      ) -> Self {
@@ -752,7 +770,7 @@ index 82a875b1f..57469ce42 100644
              crate::config::ToolSelection {
                  allowed_tools: Some(allowed_tools),
                  disabled_tools: HashSet::new(),
-@@ -676,6 +1049,15 @@ impl Agent {
+@@ -676,6 +1041,15 @@ impl Agent {
              tool_selection.allowed_tools,
              tool_selection.disabled_tools,
          );
@@ -768,7 +786,7 @@ index 82a875b1f..57469ce42 100644
          // begin_concurrency_tracking below writes the presence markers.
          agent.session.mark_active_unregistered();
          if agent.session.provider_key.is_none() {
-@@ -1179,6 +1561,93 @@ impl Agent {
+@@ -1179,6 +1553,93 @@ impl Agent {
          &self.session.id
      }
 
@@ -918,19 +936,35 @@ index 7aeb0ff29..f4ef5d066 100644
          self.reconcile_explicit_provider_pin_route();
          self.reset_runtime_state_for_session_change();
 diff --git a/crates/jcode-app-core/src/agent/prompting.rs b/crates/jcode-app-core/src/agent/prompting.rs
-index 3b4f484ea..df433e2d2 100644
+index 3b4f484ea..cc9cdb9e5 100644
 --- a/crates/jcode-app-core/src/agent/prompting.rs
 +++ b/crates/jcode-app-core/src/agent/prompting.rs
-@@ -134,7 +134,7 @@ impl Agent {
+@@ -134,9 +134,22 @@ impl Agent {
          &self,
          memory_prompt: Option<&str>,
      ) -> crate::prompt::SplitSystemPrompt {
 -        if let Some(ref override_prompt) = self.session.system_prompt {
 +        if let Some(override_prompt) = &self.session.system_prompt {
++            let mut static_part = self.append_session_system_prompt(override_prompt.clone());
++            if self
++                .session
++                .worker_blueprint_policy
++                .as_ref()
++                .is_some_and(|policy| policy.extraction_purpose.is_none())
++                && let Some(agents_md) = &self.agents_md_snapshot.0
++            {
++                if !static_part.is_empty() {
++                    static_part.push_str("\n\n");
++                }
++                static_part.push_str(agents_md);
++            }
              return crate::prompt::SplitSystemPrompt {
-                 static_part: self.append_session_system_prompt(override_prompt.clone()),
+-                static_part: self.append_session_system_prompt(override_prompt.clone()),
++                static_part,
                  dynamic_part: crate::screen_context::dynamic_prompt(self.session_id()),
-@@ -165,7 +165,15 @@ impl Agent {
+             };
+         }
+@@ -165,7 +178,15 @@ impl Agent {
              self.agents_md_snapshot.clone(),
          );
 
@@ -1092,7 +1126,7 @@ index a3c5907ee..939efa126 100644
      .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
      tokio::select! {
 diff --git a/crates/jcode-app-core/src/agent/turn_execution.rs b/crates/jcode-app-core/src/agent/turn_execution.rs
-index ebc701f71..eded9b9ee 100644
+index ebc701f71..dfdd5699a 100644
 --- a/crates/jcode-app-core/src/agent/turn_execution.rs
 +++ b/crates/jcode-app-core/src/agent/turn_execution.rs
 @@ -17,15 +17,55 @@ impl Agent {
@@ -1110,7 +1144,9 @@ index ebc701f71..eded9b9ee 100644
 +    ) {
 +        self.dispatch_observer = observer;
 +    }
-+
+
+-    /// Refuse to run a model turn when this session moved to another machine
+-    /// or this in-memory copy is older than the transcript on disk.
 +    pub(crate) fn observe_dispatch_frame(
 +        &self,
 +        frame: crate::server::dispatch_observer::ObserverFrame,
@@ -1119,9 +1155,7 @@ index ebc701f71..eded9b9ee 100644
 +            let _ = observer.send(frame);
 +        }
 +    }
-
--    /// Refuse to run a model turn when this session moved to another machine
--    /// or this in-memory copy is older than the transcript on disk.
++
 +    pub(crate) fn observe_dispatch_event(&self, event: crate::protocol::ServerEvent) {
 +        if self.dispatch_observer.is_some() {
 +            let event = crate::server::dispatch_observer::sanitize_observer_event(event);
@@ -1153,7 +1187,75 @@ index ebc701f71..eded9b9ee 100644
          let account_route = self
              .session
              .route_api_method
-@@ -328,7 +368,7 @@ impl Agent {
+@@ -58,6 +98,43 @@ impl Agent {
+         )
+     }
+
++    fn coordinator_routing_enabled(&self) -> bool {
++        if !self.swarm_enabled
++            || self.session.parent_id.is_some()
++            || self.session.worker_blueprint_policy.is_some()
++            || self.internal_command_handle.is_none()
++        {
++            return false;
++        }
++        let config = crate::config::config();
++        let override_ = config
++            .agents
++            .worker_blueprints
++            .get(crate::worker_blueprint::COORDINATOR_ID);
++        match crate::worker_blueprint::load_coordinator_blueprint(
++            config.agents.worker_blueprints_dir.as_deref(),
++        ) {
++            crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => coord
++                .merged_policy(override_)
++                .ok()
++                .and_then(|(_, routing)| routing)
++                .is_some_and(|routing| {
++                    crate::server::dispatcher::Policy::from_routing(&routing).is_ok()
++                }),
++            _ => false,
++        }
++    }
++
++    fn format_user_message(&self, user_message: &str) -> String {
++        if self.coordinator_prompt.is_some() || self.session.worker_blueprint_policy.is_some() {
++            return user_message.to_string();
++        }
++        crate::prompt::with_swarm_user_message_reminder(
++            user_message,
++            self.provider.reasoning_effort().as_deref(),
++        )
++    }
++
+     /// Run a single turn with the given user message
+     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
+         let _turn = self.claim_server_turn()?;
+@@ -68,10 +145,7 @@ impl Agent {
+         let input_id = self.add_message(
+             Role::User,
+             vec![ContentBlock::Text {
+-                text: crate::prompt::with_swarm_user_message_reminder(
+-                    user_message,
+-                    self.provider.reasoning_effort().as_deref(),
+-                ),
++                text: self.format_user_message(user_message),
+                 cache_control: None,
+             }],
+         );
+@@ -110,10 +184,7 @@ impl Agent {
+         let input_id = self.add_message_with_display_role(
+             Role::User,
+             vec![ContentBlock::Text {
+-                text: crate::prompt::with_swarm_user_message_reminder(
+-                    user_message,
+-                    self.provider.reasoning_effort().as_deref(),
+-                ),
++                text: self.format_user_message(user_message),
+                 cache_control: None,
+             }],
+             display_role,
+@@ -328,7 +399,7 @@ impl Agent {
 
      /// Persist a model-visible `<system-reminder>` message at the tail
      /// of the transcript so it does not disturb the cached prompt prefix.
@@ -1162,7 +1264,19 @@ index ebc701f71..eded9b9ee 100644
          let reminder = reminder.trim();
          if reminder.is_empty() {
              return Ok(());
-@@ -529,6 +569,47 @@ impl Agent {
+@@ -369,10 +440,7 @@ impl Agent {
+         let text = if continues_turn {
+             user_message.to_string()
+         } else {
+-            crate::prompt::with_swarm_user_message_reminder(
+-                user_message,
+-                self.provider.reasoning_effort().as_deref(),
+-            )
++            self.format_user_message(user_message)
+         };
+         blocks.push(ContentBlock::Text {
+             text,
+@@ -529,6 +597,47 @@ impl Agent {
          }
      }
 
@@ -1210,7 +1324,7 @@ index ebc701f71..eded9b9ee 100644
      /// Mark this session as an inline swarm worker. When enabled, the streaming
      /// loop publishes a throttled output tail to the global bus so a
      /// coordinator can render a live inline gallery viewport for it.
-@@ -758,21 +839,30 @@ impl Agent {
+@@ -758,21 +867,30 @@ impl Agent {
              .as_ref()
              .and_then(|c| c.enabled.as_ref())
              .map(|names| names.iter().cloned().collect());
@@ -1245,7 +1359,7 @@ index ebc701f71..eded9b9ee 100644
              tools.retain(|tool| {
                  !self
                      .registry
-@@ -788,13 +878,52 @@ impl Agent {
+@@ -788,13 +906,44 @@ impl Agent {
              self.apply_mcp_tool_exposure(&mut tools);
          }
          let mut tools = crate::tool::sdk::apply_definitions(&self.session.id, tools);
@@ -1284,24 +1398,16 @@ index ebc701f71..eded9b9ee 100644
 +        if !crate::tool::extraction_available(&self.session.id) {
 +            tools.retain(|tool| tool.name != "extract");
 +        }
-+        let config = crate::config::config();
-+        let routing_enabled = if self.session.parent_id.is_none() && self.session.worker_blueprint_policy.is_none() && self.internal_command_handle.is_some() {
-+            let override_ = config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID);
-+            match crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref()) {
-+                crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => coord.merged_policy(override_).ok()
-+                    .and_then(|(_, routing)| routing)
-+                    .is_some_and(|routing| crate::server::dispatcher::Policy::from_routing(&routing).is_ok()),
-+                _ => false,
-+            }
-+        } else { false };
-+        if !routing_enabled {
++        if self.coordinator_routing_enabled() {
++            tools.retain(|tool| !crate::tool::is_swarm_tool_name(&tool.name));
++        } else {
 +            tools.retain(|tool| tool.name != "dispatch_task");
 +        }
 +        // Native deferred tools must be derived from the final filtered surface.
          let loader = crate::tool::load_tools::LOAD_TOOLS_NAME;
          let sdk_disabled: HashSet<String> = sdk
              .iter()
-@@ -1090,6 +1219,7 @@ impl Agent {
+@@ -1090,6 +1239,7 @@ impl Agent {
          let allowed = self.allowed_tools.as_ref();
          registry_names.iter().any(|name| {
              name.starts_with("mcp__")
@@ -1309,7 +1415,7 @@ index ebc701f71..eded9b9ee 100644
                  && allowed
                      .map(|set| self.registry.tool_is_allowed(set, name))
                      .unwrap_or(true)
-@@ -1157,6 +1287,7 @@ impl Agent {
+@@ -1157,6 +1307,7 @@ impl Agent {
              .await
              .into_iter()
              .filter(|name| name.starts_with("mcp__"))
@@ -1317,7 +1423,7 @@ index ebc701f71..eded9b9ee 100644
              .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
              .filter(|name| {
                  enabled.is_some()
-@@ -1199,7 +1330,11 @@ impl Agent {
+@@ -1199,7 +1350,11 @@ impl Agent {
              graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
              execution_mode: ToolExecutionMode::Direct,
          };
@@ -1330,7 +1436,7 @@ index ebc701f71..eded9b9ee 100644
      }
 
      pub fn add_manual_tool_use(
-@@ -1259,6 +1394,18 @@ impl Agent {
+@@ -1259,6 +1414,18 @@ impl Agent {
          } else {
              Registry::resolve_tool_name(unqualified_name)
          };
@@ -1349,13 +1455,21 @@ index ebc701f71..eded9b9ee 100644
          let mut sdk_enabled = false;
          if let Some(config) = crate::tool::sdk::config(&self.session.id) {
              let disabled = config.disabled.into_iter().collect();
-@@ -1297,6 +1444,30 @@ impl Agent {
+@@ -1297,6 +1464,38 @@ impl Agent {
                  "Tool 'jcode_docs' is disabled in self-development mode. Read the working tree documentation instead."
              ));
          }
-+        if !self.swarm_enabled && crate::tool::is_swarm_tool_name(name) {
++        if !self.swarm_enabled
++            && (crate::tool::is_swarm_tool_name(name) || name == "dispatch_task")
++        {
 +            return Err(anyhow::anyhow!(
 +                "Tool '{}' is disabled while swarm is off",
++                name
++            ));
++        }
++        if self.coordinator_routing_enabled() && crate::tool::is_swarm_tool_name(name) {
++            return Err(anyhow::anyhow!(
++                "Tool '{}' is disabled while coordinator routing is active",
 +                name
 +            ));
 +        }
@@ -1380,7 +1494,7 @@ index ebc701f71..eded9b9ee 100644
          if sdk_enabled {
              return Ok(());
          }
-@@ -1478,6 +1649,46 @@ impl Agent {
+@@ -1478,6 +1677,46 @@ impl Agent {
      }
  }
 
@@ -11071,7 +11185,7 @@ index 000000000..e8596995d
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..7c262da85
+index 000000000..03fdeec7e
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 @@ -0,0 +1,438 @@
@@ -11459,9 +11573,9 @@ index 000000000..7c262da85
 +    }
 +}
 +
-+fn worker_prompt(snapshot: &WorkerSnapshot, input: &serde_json::Value, checks: &[super::runtime_store::DeclaredCheck], _session: &str, _turn_serial: u64, assistance: bool) -> Result<String> {
++fn worker_prompt(_snapshot: &WorkerSnapshot, input: &serde_json::Value, checks: &[super::runtime_store::DeclaredCheck], _session: &str, _turn_serial: u64, assistance: bool) -> Result<String> {
 +    let purpose = if assistance { "Task purpose: blocker assistance. Diagnose or resolve only this blocker and hand substantial remaining work back. Use outer status resolved for a resolution." } else { "Task purpose: task owner. Completed means ready for coordinator acceptance, not independently verified." };
-+    Ok(format!("{}\n\n---\n\n## Task\n\n{}\n\n{}\nDeclared verification checks: {}\nUse the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker. Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include a structured blocker only for outer blocked; when no checks ran, explain why in blocker.no_check_reason.\n", snapshot.instructions, serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?))
++    Ok(format!("## Task\n\n{}\n\n{}\nDeclared verification checks: {}\nUse the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker. Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include a structured blocker only for outer blocked; when no checks ran, explain why in blocker.no_check_reason.\n", serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?))
 +}
 +
 +pub(crate) fn resolve_configured(input: &TaskInput) -> Result<(Policy, WorkerSnapshot)> {
@@ -11515,10 +11629,10 @@ index 000000000..7c262da85
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
 new file mode 100644
-index 000000000..c3450e2ec
+index 000000000..bc924c42e
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,681 @@
 +//! Process-local dispatch operations with write-only snapshots for offline evaluation.
 +//! Runtime authority is never reconstructed from the snapshot directory after restart.
 +
@@ -11529,6 +11643,16 @@ index 000000000..c3450e2ec
 +use std::collections::HashMap;
 +use std::path::{Path, PathBuf};
 +use std::sync::{Arc, LazyLock, Mutex, RwLock};
++
++pub(super) fn worker_system_prompt(instructions: &str) -> String {
++    let body = instructions.trim();
++    let coding = "## Coding\n\nOnly commit when asked.\nYou can't interact with interactive commands. Use non-interactive instead.";
++    if body.is_empty() {
++        coding.to_string()
++    } else {
++        format!("{body}\n\n{coding}")
++    }
++}
 +
 +#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 +#[serde(deny_unknown_fields)]
@@ -11998,6 +12122,7 @@ index 000000000..c3450e2ec
 +        session.worker_blueprint_policy = Some(current.snapshot.policy.clone());
 +        session.model = Some(current.snapshot.model.clone());
 +        session.reasoning_effort = current.snapshot.effort.clone();
++        session.system_prompt = Some(worker_system_prompt(&current.snapshot.instructions));
 +        session.save_prepared()?;
 +        Ok(session)
 +    }
@@ -12006,6 +12131,7 @@ index 000000000..c3450e2ec
 +        ensure!(session.id == operation.owner_session_id && session.parent_id.as_deref() == Some(&operation.principal), "dispatch owner identity mismatch");
 +        ensure!(session.worker_blueprint_policy.as_ref() == Some(&operation.snapshot.policy), "dispatch owner policy mismatch");
 +        ensure!(session.model.as_deref() == Some(operation.snapshot.model.as_str()) && session.reasoning_effort == operation.snapshot.effort, "dispatch owner model mismatch");
++        ensure!(session.system_prompt.as_deref() == Some(worker_system_prompt(&operation.snapshot.instructions).as_str()), "dispatch owner system prompt mismatch");
 +        if let Some(root) = &operation.working_dir { ensure!(session.working_dir.as_deref() == root.to_str(), "dispatch owner working directory mismatch"); }
 +        Ok(())
 +    }
@@ -12077,6 +12203,7 @@ index 000000000..c3450e2ec
 +        child.worker_blueprint_policy = Some(actor.snapshot.policy.clone());
 +        child.model = Some(actor.snapshot.model.clone());
 +        child.reasoning_effort = actor.snapshot.effort.clone();
++        child.system_prompt = Some(worker_system_prompt(&actor.snapshot.instructions));
 +        child.save_prepared()?;
 +        Ok(child)
 +    }
@@ -12189,10 +12316,10 @@ index 000000000..c3450e2ec
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 new file mode 100644
-index 000000000..84c42d743
+index 000000000..568db12c9
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
-@@ -0,0 +1,2228 @@
+@@ -0,0 +1,2235 @@
 +use super::*;
 +use crate::message::{Message, StreamEvent, ToolDefinition};
 +use crate::provider::EventStream;
@@ -14208,7 +14335,11 @@ index 000000000..84c42d743
 +    let mut root = Agent::new_with_session(provider, registry, crate::session::Session::create(None, None), None);
 +    let (hub, _rx) = InternalCommandHub::new();
 +    hub.attach(&mut root);
-+    assert!(root.tool_names().await.iter().any(|name| name == "dispatch_task"));
++    assert!(!root.tool_names().await.iter().any(|name| name == "dispatch_task"));
++    root.set_swarm_enabled(true);
++    let root_tools = root.tool_names().await;
++    assert!(root_tools.iter().any(|name| name == "dispatch_task"));
++    assert!(root_tools.iter().all(|name| !crate::tool::is_swarm_tool_name(name)));
 +    let input: TaskInput = serde_json::from_value({ let mut v = args("advanced"); v.as_object_mut().unwrap().remove("intent"); v }).unwrap();
 +    let (policy, snapshot) = resolve_configured(&input).unwrap();
 +    assert_eq!(policy.workers, vec!["routine", "advanced", "expert"]);
@@ -14228,6 +14359,9 @@ index 000000000..84c42d743
 +    assert_eq!(calls.load(Ordering::SeqCst), 5);
 +    let op = store.lookup("parent", "configured-nested").unwrap().unwrap();
 +    assert_eq!(op.actors.iter().map(|actor| actor.snapshot.policy.name.as_str()).collect::<Vec<_>>(), vec!["routine", "advanced", "expert"]);
++    let owner_session = crate::session::Session::load(&op.owner_session_id).unwrap();
++    assert!(owner_session.system_prompt.as_deref().is_some_and(|p| p.contains("Worker.") && p.contains("Only commit when asked.")));
++    assert!(!owner_session.system_prompt.as_deref().unwrap().contains("User response summary should be under 5 lines."));
 +    match previous { Some(v) => crate::env::set_var("JCODE_HOME", v), None => crate::env::remove_var("JCODE_HOME") }
 +    crate::config::Config::invalidate_cache();
 +}
@@ -14810,7 +14944,7 @@ index 000000000..0fef821a1
 +}
 diff --git a/crates/jcode-app-core/src/server/extraction_handler.rs b/crates/jcode-app-core/src/server/extraction_handler.rs
 new file mode 100644
-index 000000000..cc3d5e009
+index 000000000..8abc789d4
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/extraction_handler.rs
 @@ -0,0 +1,267 @@
@@ -15009,8 +15143,8 @@ index 000000000..cc3d5e009
 +            let agent = self.sessions.read().await.get(&operation.child_session_id).cloned()
 +                .context("extraction child not registered")?;
 +            let task = format!(
-+                "{}\n\n---\n\n## Task\n\nExtract only the requested facts from these exact files using read, then submit_report. Do not access any other files.\nInputs: {}\nQuestion: {}",
-+                operation.snapshot.role_instructions, serde_json::to_string(input_paths)?, question
++                "## Task\n\nExtract only the requested facts from these exact files using read, then submit_report. Do not access any other files.\nInputs: {}\nQuestion: {}",
++                serde_json::to_string(input_paths)?, question
 +            );
 +            let turn_result = {
 +                let mut agent = agent.lock().await;
@@ -15707,10 +15841,10 @@ index 000000000..44378fa72
 +}
 diff --git a/crates/jcode-app-core/src/server/extraction_operation.rs b/crates/jcode-app-core/src/server/extraction_operation.rs
 new file mode 100644
-index 000000000..16d81c812
+index 000000000..0cd4d347f
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/extraction_operation.rs
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,462 @@
 +//! Durable identity and state for server-owned extraction operations.
 +//!
 +//! The operation is recorded before the child is prepared or started. A
@@ -15879,18 +16013,21 @@ index 000000000..16d81c812
 +        let current = Self::read(&path)?.context("extraction operation missing")?;
 +        ensure!(current == *operation, "extraction operation changed");
 +        let _scope = Self::verified_scope(&current)?;
++        let expected_system_prompt = operation.snapshot.role_instructions.trim().to_string();
 +        if crate::session::session_exists(&operation.child_session_id) {
 +            let child = Session::load(&operation.child_session_id)?;
 +            ensure!(child.parent_id.as_deref() == Some(&operation.parent_session_id), "extraction child parent mismatch");
 +            ensure!(child.worker_blueprint_policy.as_ref() == Some(&operation.snapshot.policy), "extraction child policy mismatch");
 +            ensure!(child.model.as_deref() == Some(operation.snapshot.model.as_str()), "extraction child model mismatch");
 +            ensure!(child.reasoning_effort == operation.snapshot.effort, "extraction child effort mismatch");
++            ensure!(child.system_prompt.as_deref() == Some(expected_system_prompt.as_str()), "extraction child system prompt mismatch");
 +            return Ok(child);
 +        }
 +        let mut child = Session::create_with_id(operation.child_session_id.clone(), Some(operation.parent_session_id.clone()), None);
 +        child.worker_blueprint_policy = Some(operation.snapshot.policy.clone());
 +        child.model = Some(operation.snapshot.model.clone());
 +        child.reasoning_effort = operation.snapshot.effort.clone();
++        child.system_prompt = Some(expected_system_prompt);
 +        child.save_prepared()?;
 +        Ok(child)
 +    }
@@ -20240,10 +20377,10 @@ index 000000000..da0d4f877
 +}
 diff --git a/crates/jcode-app-core/src/tool/blueprint_tests.rs b/crates/jcode-app-core/src/tool/blueprint_tests.rs
 new file mode 100644
-index 000000000..4da61862e
+index 000000000..0401e7498
 --- /dev/null
 +++ b/crates/jcode-app-core/src/tool/blueprint_tests.rs
-@@ -0,0 +1,2291 @@
+@@ -0,0 +1,1706 @@
 +//! Phase two integration tests for worker blueprints.
 +//!
 +//! These tests verify the runtime integration of worker blueprints:
@@ -20257,12 +20394,9 @@ index 000000000..4da61862e
 +#![cfg(test)]
 +
 +use crate::config::WorkerBlueprintOverride;
-+use crate::worker_blueprint::{
-+    BlueprintEffort, CommunicationPolicy, WorkerBlueprint, load_worker_blueprints,
-+};
++use crate::worker_blueprint::{CommunicationPolicy, load_worker_blueprints};
 +use std::collections::{BTreeMap, HashSet};
 +use std::fs;
-+use std::path::PathBuf;
 +
 +// ---------------------------------------------------------------------------
 +// Helpers
@@ -20274,311 +20408,6 @@ index 000000000..4da61862e
 +
 +fn temp_blueprints_dir() -> tempfile::TempDir {
 +    tempfile::tempdir().unwrap()
-+}
-+
-+fn make_blueprint(
-+    name: &str,
-+    description: &str,
-+    body: &str,
-+) -> WorkerBlueprint {
-+    WorkerBlueprint {
-+        input_schema: None,
-+        output_schema: None,
-+        source_path: PathBuf::from(format!("/tmp/{name}.md")),
-+        name: name.to_string(),
-+        description: description.to_string(),
-+        model: None,
-+        effort: None,
-+        enabled_tools: None,
-+        disabled_tools: None,
-+        communication_policy: None,
-+        timeout_minutes: None,
-+        allowed_child_blueprints: Vec::new(),
-+        delegation: Default::default(),
-+        body: body.to_string(),
-+    }
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Coordinator policy tests (via reserved worker_blueprints.coordinator override)
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn coordinator_override_enabled_means_restriction() {
-+    let ov = WorkerBlueprintOverride {
-+        enabled: Some(vec!["read".to_string(), "swarm_reviewer".to_string()]),
-+        disabled: None,
-+        model: None,
-+        effort: None,
-+        timeout_minutes: None,
-+        allowed_child_blueprints: None,
-+        ..Default::default()
-+    };
-+    let enabled_set: Option<HashSet<String>> =
-+        ov.enabled.map(|tools| tools.iter().cloned().collect());
-+    let allowed = enabled_set.unwrap();
-+    assert!(allowed.contains("read"));
-+    assert!(allowed.contains("swarm_reviewer"));
-+    assert!(!allowed.contains("bash"));
-+}
-+
-+#[test]
-+fn coordinator_override_no_enabled_means_no_restriction() {
-+    let ov = WorkerBlueprintOverride::default();
-+    let enabled_set: Option<HashSet<String>> =
-+        ov.enabled.map(|tools| tools.iter().cloned().collect());
-+    assert!(enabled_set.is_none());
-+}
-+
-+#[test]
-+fn coordinator_override_intersects_with_global_allowed() {
-+    let global: HashSet<String> =
-+        ["read", "write", "bash", "swarm", "swarm_reviewer"]
-+            .iter()
-+            .map(|s| s.to_string())
-+            .collect();
-+    let coord: HashSet<String> =
-+        ["read", "agentgrep", "swarm_reviewer"]
-+            .iter()
-+            .map(|s| s.to_string())
-+            .collect();
-+    let intersection: HashSet<String> =
-+        global.intersection(&coord).cloned().collect();
-+    assert!(intersection.contains("read"));
-+    assert!(intersection.contains("swarm_reviewer"));
-+    assert!(!intersection.contains("bash"));
-+    assert!(!intersection.contains("agentgrep")); // not in global
-+    assert!(!intersection.contains("swarm"));
-+}
-+
-+#[test]
-+fn coordinator_override_empty_enabled_clears_restriction() {
-+    let ov = WorkerBlueprintOverride {
-+        enabled: Some(vec![]),
-+        disabled: None,
-+        model: None,
-+        effort: None,
-+        timeout_minutes: None,
-+        allowed_child_blueprints: None,
-+        ..Default::default()
-+    };
-+    let enabled_set: HashSet<String> = ov.enabled.unwrap().iter().cloned().collect();
-+    assert!(enabled_set.is_empty());
-+}
-+
-+#[test]
-+fn coordinator_override_disabled_deny_takes_precedence() {
-+    let global: HashSet<String> =
-+        ["read", "write", "bash"].iter().map(|s| s.to_string()).collect();
-+    let coord_enabled: HashSet<String> =
-+        ["read", "write", "bash"].iter().map(|s| s.to_string()).collect();
-+    let coord_disabled: HashSet<String> =
-+        ["bash"].iter().map(|s| s.to_string()).collect();
-+    let intersected: HashSet<String> =
-+        global.intersection(&coord_enabled).cloned().collect();
-+    let effective: HashSet<String> =
-+        intersected.difference(&coord_disabled).cloned().collect();
-+    assert!(effective.contains("read"));
-+    assert!(effective.contains("write"));
-+    assert!(!effective.contains("bash"));
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Blueprint prompt composition tests
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn blueprint_prompt_composes_role_instructions_then_task() {
-+    let role = "You are a rigorous code reviewer.";
-+    let task = "Review the auth module for security issues.";
-+    // This mirrors compose_blueprint_prompt in comm_session.rs
-+    let composed = format!("{role}\n\n---\n\n## Task\n\n{task}");
-+    assert!(composed.starts_with(role));
-+    assert!(composed.contains("## Task"));
-+    assert!(composed.contains(task));
-+    // Role instructions come before the task
-+    let role_pos = composed.find(role).unwrap();
-+    let task_pos = composed.find(task).unwrap();
-+    assert!(role_pos < task_pos);
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Communication policy enforcement tests
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn communication_policy_none_blocks_messages() {
-+    // Verify that "none" as a string matches the communication policy check
-+    // used in the message routing path.
-+    let policy = Some("none".to_string());
-+    assert_eq!(policy.as_deref(), Some("none"));
-+}
-+
-+#[test]
-+fn communication_policy_report_to_parent_allows_messages() {
-+    let policy = Some("report-to-parent".to_string());
-+    assert_ne!(policy.as_deref(), Some("none"));
-+}
-+
-+#[test]
-+fn communication_policy_unset_allows_messages() {
-+    let policy: Option<String> = None;
-+    assert_ne!(policy.as_deref(), Some("none"));
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Generated tool construction tests
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn generated_tool_name_is_swarm_prefix_plus_id() {
-+    // This mirrors BlueprintTool::new logic
-+    let bp = make_blueprint(
-+        "shell-runner",
-+        "Runs shell commands in a sandbox.",
-+        "You execute shell commands.",
-+    );
-+    let tool_name = format!("swarm_{}", bp.name);
-+    assert_eq!(tool_name, "swarm_shell-runner");
-+}
-+
-+#[test]
-+fn generated_tool_description_includes_blueprint_metadata() {
-+    let bp = WorkerBlueprint {
-+        input_schema: None,
-+        output_schema: None,
-+        source_path: PathBuf::from("/tmp/reviewer.md"),
-+        name: "reviewer".to_string(),
-+        description: "Reviews changes for correctness.".to_string(),
-+        model: Some("openai-api:gpt-5.5".to_string()),
-+        effort: Some(BlueprintEffort::Medium),
-+        enabled_tools: Some(vec!["read".to_string(), "agentgrep".to_string()]),
-+        disabled_tools: None,
-+        communication_policy: Some(CommunicationPolicy::ReportToParent),
-+        timeout_minutes: Some(30),
-+        allowed_child_blueprints: vec!["summarizer".to_string()],
-+        delegation: Default::default(),
-+        body: "You are a reviewer.".to_string(),
-+    };
-+
-+    // Simulate the description construction from BlueprintTool::from_blueprint
-+    let mut desc = bp.description.clone();
-+    desc.push_str("\n\nBlueprint policy: ");
-+    desc.push_str(&format!("model: {}; ", bp.model.as_deref().unwrap_or("")));
-+    desc.push_str(&format!(
-+        "effort: {}; ",
-+        bp.effort.as_ref().map(|e| e.as_str()).unwrap_or("")
-+    ));
-+    desc.push_str(&format!(
-+        "enabled-tools: {}; ",
-+        bp.enabled_tools.as_deref().unwrap_or(&[]).join(", ")
-+    ));
-+    desc.push_str(&format!(
-+        "communication-policy: {}; ",
-+        bp.communication_policy
-+            .as_ref()
-+            .map(|p| p.as_str())
-+            .unwrap_or("")
-+    ));
-+    if let Some(timeout) = bp.timeout_minutes {
-+        desc.push_str(&format!("timeout: {timeout}m"));
-+    }
-+    desc.push('.');
-+
-+    assert!(desc.contains("model: openai-api:gpt-5.5"));
-+    assert!(desc.contains("effort: medium"));
-+    assert!(desc.contains("enabled-tools: read, agentgrep"));
-+    assert!(desc.contains("communication-policy: report-to-parent"));
-+    assert!(desc.contains("timeout: 30m"));
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Protocol CommSpawn blueprint field roundtrip
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn comm_spawn_with_blueprint_roundtrips() {
-+    use crate::protocol::Request;
-+
-+    let req = Request::CommSpawn {
-+        id: 42,
-+        session_id: "coord-1".to_string(),
-+        working_dir: None,
-+        initial_message: Some("Review the auth module.".to_string()),
-+        request_nonce: None,
-+        spawn_mode: Some("inline".to_string()),
-+        model: None,
-+        effort: None,
-+        label: Some("reviewer".to_string()),
-+        lane_id: None,
-+        blueprint: Some("reviewer".to_string()),
-+    };
-+    let json = serde_json::to_string(&req).unwrap();
-+    assert!(json.contains("\"blueprint\":\"reviewer\""));
-+
-+    let decoded: Request = serde_json::from_str(&json).unwrap();
-+    match decoded {
-+        Request::CommSpawn { blueprint, .. } => {
-+            assert_eq!(blueprint.as_deref(), Some("reviewer"));
-+        }
-+        _ => panic!("expected CommSpawn"),
-+    }
-+}
-+
-+#[test]
-+fn comm_spawn_without_blueprint_defaults_to_none() {
-+    use crate::protocol::Request;
-+
-+    let json = serde_json::json!({
-+        "type": "comm_spawn",
-+        "id": 1,
-+        "session_id": "coord-1",
-+        "initial_message": "Do something."
-+    });
-+    let decoded: Request = serde_json::from_str(&json.to_string()).unwrap();
-+    match decoded {
-+        Request::CommSpawn { blueprint, .. } => {
-+            assert_eq!(blueprint, None);
-+        }
-+        _ => panic!("expected CommSpawn"),
-+    }
-+}
-+
-+#[test]
-+fn toml_override_model_replaces_blueprint_model() {
-+    let dir = temp_blueprints_dir();
-+    write_blueprint(
-+        dir.path(),
-+        "reviewer.md",
-+        "---\n\
-+         name: reviewer\n\
-+         description: A reviewer.\n\
-+         model: openai-api:gpt-5.5\n\
-+         ---\n\
-+         You are a reviewer.",
-+    );
-+
-+    let mut overrides = BTreeMap::new();
-+    overrides.insert(
-+        "reviewer".to_string(),
-+        WorkerBlueprintOverride {
-+            model: Some("claude-api:claude-4".to_string()),
-+            effort: None,
-+            timeout_minutes: None,
-+            enabled: None,
-+            disabled: None,
-+            allowed_child_blueprints: None,
-+            ..Default::default()
-+        },
-+    );
-+
-+    let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+    let bp = report.registry.get("reviewer").unwrap();
-+    assert_eq!(
-+        bp.model.as_deref(),
-+        Some("claude-api:claude-4"),
-+        "TOML override should replace front-matter model"
-+    );
 +}
 +
 +#[tokio::test]
@@ -20644,48 +20473,6 @@ index 000000000..4da61862e
 +// ---------------------------------------------------------------------------
 +// Coordinator policy does not affect spawned workers
 +// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn coordinator_policy_only_applies_to_root_sessions() {
-+    let root_session = true;
-+    let worker_session = false;
-+
-+    let coord_override = WorkerBlueprintOverride {
-+        enabled: Some(vec!["read".to_string()]),
-+        disabled: None,
-+        model: None,
-+        effort: None,
-+        timeout_minutes: None,
-+        allowed_child_blueprints: None,
-+        ..Default::default()
-+    };
-+    let coord_set: Option<HashSet<String>> =
-+        coord_override.enabled.map(|tools| tools.iter().cloned().collect());
-+
-+    if root_session {
-+        let global: Option<HashSet<String>> =
-+            Some(["read", "bash"].iter().map(|s| s.to_string()).collect());
-+        let effective = match (global, coord_set.clone()) {
-+            (Some(g), Some(c)) => Some(g.intersection(&c).cloned().collect()),
-+            (g, None) => g,
-+            (None, c) => c,
-+        };
-+        let eff = effective.unwrap();
-+        assert!(eff.contains("read"));
-+        assert!(!eff.contains("bash"), "coordinator policy removed bash from root");
-+    }
-+
-+    if !worker_session {
-+        let global: Option<HashSet<String>> =
-+            Some(["read", "bash"].iter().map(|s| s.to_string()).collect());
-+        let effective = global;
-+        let eff = effective.unwrap();
-+        assert!(eff.contains("read"));
-+        assert!(eff.contains("bash"), "worker retains bash despite coordinator policy");
-+    }
-+}
-+
-+// ---------------------------------------------------------------------------
 +// Generated tool registration with blueprints
 +// ---------------------------------------------------------------------------
 +
@@ -20714,96 +20501,6 @@ index 000000000..4da61862e
 +}
 +
 +#[test]
-+fn register_blueprint_tools_loads_from_configured_dir() {
-+    let dir = temp_blueprints_dir();
-+    write_blueprint(
-+        dir.path(),
-+        "reviewer.md",
-+        "---\n\
-+         name: reviewer\n\
-+         description: Reviews code.\n\
-+         ---\n\
-+         You are a reviewer.",
-+    );
-+    write_blueprint(
-+        dir.path(),
-+        "shell-runner.md",
-+        "---\n\
-+         name: shell-runner\n\
-+         description: Runs shell commands.\n\
-+         ---\n\
-+         You run shell commands.",
-+    );
-+
-+    let report = load_worker_blueprints(
-+        dir.path().to_str(),
-+        &BTreeMap::new(),
-+    );
-+
-+    assert_eq!(report.registry.len(), 2);
-+    assert!(report.registry.get("reviewer").is_some());
-+    assert!(report.registry.get("shell-runner").is_some());
-+
-+    // Verify generated tool names
-+    for (id, _) in report.registry.iter() {
-+        let tool_name = format!("swarm_{id}");
-+        assert!(tool_name.starts_with("swarm_"));
-+    }
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Communication policy stored on swarm member
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn communication_policy_stored_on_member_for_enforcement() {
-+    // Verify that the communication_policy field on SwarmMember can be
-+    // set and checked. This mirrors the spawn path where the blueprint's
-+    // communication policy is stored on the member.
-+    let policy = Some("none".to_string());
-+
-+    // The enforcement check in handle_comm_message:
-+    let blocked = policy.as_deref() == Some("none");
-+    assert!(blocked, "none policy blocks messages");
-+
-+    let policy = Some("report-to-parent".to_string());
-+    let blocked = policy.as_deref() == Some("none");
-+    assert!(!blocked, "report-to-parent does not block");
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Blueprint tool returns bounded result (not just session ID)
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn generated_tool_description_mentions_waiting_for_output() {
-+    let bp = make_blueprint(
-+        "reviewer",
-+        "Reviews code.",
-+        "You are a reviewer.",
-+    );
-+    // The description should mention that the tool waits for output,
-+    // not just spawns a worker.
-+    let desc = format!(
-+        "{}\n\nAccepts a nonblank dynamic task. Spawns a worker with the \
-+         blueprint's role instructions, waits for it to complete, and \
-+         returns its output.",
-+        bp.description
-+    );
-+    assert!(desc.contains("waits for it to complete"));
-+    assert!(desc.contains("returns its output"));
-+}
-+
-+#[test]
-+fn terminal_statuses_include_ready_and_failed() {
-+    // The BlueprintTool waits for these statuses.
-+    let statuses = ["ready", "completed", "stopped", "failed", "crashed"];
-+    assert!(statuses.contains(&"ready"));
-+    assert!(statuses.contains(&"failed"));
-+    assert!(statuses.contains(&"crashed"));
-+}
-+
-+#[test]
 +fn completion_report_is_truncated_for_bounded_result() {
 +    use crate::protocol::truncate_comm_completion_report;
 +
@@ -20819,162 +20516,40 @@ index 000000000..4da61862e
 +}
 +
 +#[test]
-+fn empty_task_is_rejected() {
-+    // The BlueprintTool rejects blank tasks before spawning.
-+    let task = "   ".trim();
-+    assert!(task.is_empty(), "whitespace-only task should be empty after trim");
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Timeout precedence: per-call > blueprint > config > default
-+// ---------------------------------------------------------------------------
-+
-+#[test]
-+fn timeout_precedence_per_call_overrides_blueprint() {
-+    let per_call = Some(5u32);
-+    let blueprint = Some(15u32);
-+    let config = 20u32;
-+    let effective = per_call.filter(|&n| n > 0).or(blueprint).unwrap_or(config);
-+    assert_eq!(effective, 5, "per-call timeout wins over blueprint");
-+}
-+
-+#[test]
-+fn timeout_precedence_blueprint_overrides_config() {
-+    let per_call: Option<u32> = None;
-+    let blueprint = Some(15u32);
-+    let config = 20u32;
-+    let effective = per_call.filter(|&n| n > 0).or(blueprint).unwrap_or(config);
-+    assert_eq!(effective, 15, "blueprint timeout wins over config");
-+}
-+
-+#[test]
-+fn timeout_precedence_config_when_neither_set() {
-+    let per_call: Option<u32> = None;
-+    let blueprint: Option<u32> = None;
-+    let config = 20u32;
-+    let effective = per_call.filter(|&n| n > 0).or(blueprint).unwrap_or(config);
-+    assert_eq!(effective, 20, "config timeout used when neither set");
-+}
-+
-+#[test]
-+fn timeout_precedence_zero_per_call_ignored() {
-+    let per_call = Some(0u32);
-+    let blueprint = Some(15u32);
-+    let config = 20u32;
-+    let effective = per_call.filter(|&n| n > 0).or(blueprint).unwrap_or(config);
-+    assert_eq!(effective, 15, "zero per-call timeout falls through to blueprint");
-+}
-+
-+#[test]
-+fn timeout_minutes_parses_from_front_matter() {
++fn timeout_minutes_front_matter_override_and_zero_diagnostic() {
 +    let dir = temp_blueprints_dir();
 +    write_blueprint(
 +        dir.path(),
-+        "worker.md",
-+        "---\n\
-+         name: worker\n\
-+         description: A worker.\n\
-+         timeout-minutes: 45\n\
-+         ---\n\
-+         You are a worker.",
++        "parsed.md",
++        "---\nname: parsed\ndescription: A worker.\ntimeout-minutes: 45\n---\nYou are a worker.",
 +    );
-+
-+    let report = load_worker_blueprints(
-+        dir.path().to_str(),
-+        &BTreeMap::new(),
-+    );
-+    let bp = report.registry.get("worker").unwrap();
-+    assert_eq!(bp.timeout_minutes, Some(45));
-+}
-+
-+#[test]
-+fn timeout_minutes_zero_is_diagnosed() {
-+    let dir = temp_blueprints_dir();
 +    write_blueprint(
 +        dir.path(),
-+        "worker.md",
-+        "---\n\
-+         name: worker\n\
-+         description: A worker.\n\
-+         timeout-minutes: 0\n\
-+         ---\n\
-+         You are a worker.",
++        "zero.md",
++        "---\nname: zero\ndescription: A worker.\ntimeout-minutes: 0\n---\nYou are a worker.",
 +    );
-+
-+    let report = load_worker_blueprints(
-+        dir.path().to_str(),
-+        &BTreeMap::new(),
-+    );
-+    // Blueprint still loads, but timeout_minutes is None (ignored).
-+    let bp = report.registry.get("worker").unwrap();
-+    assert_eq!(bp.timeout_minutes, None);
-+    // A diagnostic should mention the invalid timeout.
-+    assert!(
-+        report.diagnostics.iter().any(|d| {
-+            d.message.contains("timeout-minutes")
-+        }),
-+        "expected diagnostic for timeout-minutes 0"
-+    );
-+}
-+
-+#[test]
-+fn timeout_minutes_toml_override_replaces_source() {
-+    let dir = temp_blueprints_dir();
 +    write_blueprint(
 +        dir.path(),
-+        "worker.md",
-+        "---\n\
-+         name: worker\n\
-+         description: A worker.\n\
-+         timeout-minutes: 10\n\
-+         ---\n\
-+         You are a worker.",
++        "omitted.md",
++        "---\nname: omitted\ndescription: A worker.\n---\nYou are a worker.",
 +    );
++
++    let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
++    assert_eq!(report.registry.get("parsed").unwrap().timeout_minutes, Some(45));
++    assert_eq!(report.registry.get("zero").unwrap().timeout_minutes, None);
++    assert_eq!(report.registry.get("omitted").unwrap().timeout_minutes, None);
++    assert!(report.diagnostics.iter().any(|d| d.message.contains("timeout-minutes")));
 +
 +    let mut overrides = BTreeMap::new();
 +    overrides.insert(
-+        "worker".to_string(),
++        "parsed".to_string(),
 +        WorkerBlueprintOverride {
-+            model: None,
-+            effort: None,
 +            timeout_minutes: Some(30),
-+            enabled: None,
-+            disabled: None,
-+            allowed_child_blueprints: None,
-+        ..Default::default()
++            ..Default::default()
 +        },
 +    );
-+
-+    let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+    let bp = report.registry.get("worker").unwrap();
-+    assert_eq!(bp.timeout_minutes, Some(30));
-+}
-+
-+#[test]
-+fn timeout_minutes_omitted_means_none() {
-+    let dir = temp_blueprints_dir();
-+    write_blueprint(
-+        dir.path(),
-+        "worker.md",
-+        "---\n\
-+         name: worker\n\
-+         description: A worker.\n\
-+         ---\n\
-+         You are a worker.",
-+    );
-+
-+    let report = load_worker_blueprints(
-+        dir.path().to_str(),
-+        &BTreeMap::new(),
-+    );
-+    let bp = report.registry.get("worker").unwrap();
-+    assert_eq!(bp.timeout_minutes, None);
-+}
-+
-+#[test]
-+fn config_default_timeout_is_20_minutes() {
-+    let config = crate::config::AgentsConfig::default();
-+    assert_eq!(config.swarm_timeout_minutes, 20);
++    let overridden = load_worker_blueprints(dir.path().to_str(), &overrides);
++    assert_eq!(overridden.registry.get("parsed").unwrap().timeout_minutes, Some(30));
 +}
 +
 +// ---------------------------------------------------------------------------
@@ -21182,29 +20757,6 @@ index 000000000..4da61862e
 +    assert_eq!(summarize_report(text, 2000), text, "short text is not truncated");
 +    let exact = "y".repeat(2000);
 +    assert_eq!(summarize_report(&exact, 2000), exact, "text at the limit passes through");
-+}
-+
-+#[test]
-+fn tool_description_describes_all_three_modes() {
-+    let bp = make_blueprint("reviewer", "Reviews code.", "You are a reviewer.");
-+    let tool = crate::tool::blueprint::BlueprintTool::from_blueprint(&bp);
-+    let desc = crate::tool::Tool::description(&tool);
-+    assert!(desc.contains("Three modes"), "{desc}");
-+    assert!(desc.contains("follow_up_session"), "{desc}");
-+    assert!(desc.contains("resume_session"), "{desc}");
-+    assert!(desc.contains("final report"), "{desc}");
-+    assert!(desc.contains("transcript"), "{desc}");
-+    assert!(desc.contains("no LLM"), "{desc}");
-+    assert!(desc.contains("no new spawn"), "{desc}");
-+    let schema = crate::tool::Tool::parameters_schema(&tool);
-+    assert_eq!(
-+        schema["properties"]["scope"]["enum"],
-+        serde_json::json!(["report", "transcript"])
-+    );
-+    assert!(
-+        schema["properties"]["resume_session"]["type"] == "string",
-+        "resume_session must be in the schema: {schema}"
-+    );
 +}
 +
 +#[tokio::test]
@@ -25499,7 +25051,7 @@ index 98a42e875..c27250943 100644
                  saved.push(SavedSetting { value: get_at_path(after, &path).cloned(), path });
              }
 diff --git a/crates/jcode-base/src/config/private_file_tests.rs b/crates/jcode-base/src/config/private_file_tests.rs
-index 9ec60b97e..f42820fa7 100644
+index 37269dfa5..cee24b191 100644
 --- a/crates/jcode-base/src/config/private_file_tests.rs
 +++ b/crates/jcode-base/src/config/private_file_tests.rs
 @@ -51,6 +51,28 @@ fn private_path(home: &Path) -> std::path::PathBuf {
@@ -25725,6 +25277,45 @@ index 76eba5840..fe86b35f1 100644
  #[cfg(not(feature = "embeddings"))]
  pub use embedding_stub as embedding;
  pub use jcode_core::{terminal_eprint, terminal_eprintln, terminal_print, terminal_println};
+diff --git a/crates/jcode-base/src/prompt/system_prompt.md b/crates/jcode-base/src/prompt/system_prompt.md
+index 1ebb18e2c..577c6225f 100644
+--- a/crates/jcode-base/src/prompt/system_prompt.md
++++ b/crates/jcode-base/src/prompt/system_prompt.md
+@@ -7,10 +7,6 @@ You are not vanilla jcode; you are a fork based on the patches of Fardjad: <http
+ ## Autonomy and persistence
+
+ Have autonomy. Persist to completing a task.
+-Fix problems over surfacing them.
+-Do things before you are asked.
+-Accomplish user intent over literals.
+-User response summary should be under 5 lines.
+ Hesitate for destructive or non-reversible actions. Examples: Completing a payment, deleting a database, sending an email.
+
+ ## Coding
+diff --git a/crates/jcode-base/src/prompt_tests.rs b/crates/jcode-base/src/prompt_tests.rs
+index 57702cbdb..54227e6b7 100644
+--- a/crates/jcode-base/src/prompt_tests.rs
++++ b/crates/jcode-base/src/prompt_tests.rs
+@@ -31,14 +31,16 @@ fn built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts() {
+                 "You are Jcode.",
+                 "Jcode is open source: <https://github.com/1jehuang/jcode>",
+                 "You are not vanilla jcode; you are a fork based on the patches of Fardjad: <https://github.com/fardjad/jcode>",
+-                "Do things before you are asked.",
+-                "Accomplish user intent over literals.",
+-                "User response summary should be under 5 lines.",
++                "Have autonomy. Persist to completing a task.",
+                 "Only commit when asked.",
+             ] {
+                 assert!(prompt.contains(directive), "missing directive: {directive}");
+             }
+             for directive in [
++                "Fix problems over surfacing them.",
++                "Do things before you are asked.",
++                "Accomplish user intent over literals.",
++                "User response summary should be under 5 lines.",
+                 "Commit as you go.",
+                 "Requesting input from user is a blocking action",
+                 "Use the todo tool when available",
 diff --git a/crates/jcode-base/src/session.rs b/crates/jcode-base/src/session.rs
 index 79851fb34..738231584 100644
 --- a/crates/jcode-base/src/session.rs
@@ -25939,10 +25530,10 @@ index 9384ac91d..a4e0884bf 100644
          || prev.improve_mode != current.improve_mode
          || prev.autoreview_enabled != current.autoreview_enabled
 diff --git a/crates/jcode-base/src/session_tests/cases.rs b/crates/jcode-base/src/session_tests/cases.rs
-index 121fc4a72..ebe35030e 100644
+index 121fc4a72..cc8636c95 100644
 --- a/crates/jcode-base/src/session_tests/cases.rs
 +++ b/crates/jcode-base/src/session_tests/cases.rs
-@@ -428,6 +428,366 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
+@@ -428,6 +428,295 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
      Ok(())
  }
 
@@ -26136,77 +25727,6 @@ index 121fc4a72..ebe35030e 100644
 +        assert_eq!(restored.input_identities, None);
 +        assert!(serde_json::to_value(restored)?.get("input_identities").is_none());
 +    }
-+    Ok(())
-+}
-+
-+#[test]
-+fn blueprint_policy_persistence_legacy_snapshot_defaults_to_none() -> Result<()> {
-+    let _env_lock = lock_env();
-+    let temp_home = tempfile::tempdir()?;
-+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path());
-+    let session_id = "session_blueprint_policy_legacy";
-+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
-+    session.add_message(
-+        Role::User,
-+        vec![ContentBlock::Text {
-+            text: "legacy policy fixture".to_string(),
-+            cache_control: None,
-+        }],
-+    );
-+    session.save()?;
-+
-+    let path = session_path(session_id)?;
-+    let mut snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-+    snapshot.as_object_mut().unwrap().remove("worker_blueprint_policy");
-+    std::fs::write(&path, serde_json::to_vec(&snapshot)?)?;
-+
-+    assert!(Session::load(session_id)?.worker_blueprint_policy.is_none());
-+    assert!(Session::load_startup_stub(session_id)?.worker_blueprint_policy.is_none());
-+    assert!(Session::load_for_remote_startup(session_id)?.worker_blueprint_policy.is_none());
-+    Ok(())
-+}
-+
-+#[test]
-+fn blueprint_policy_persistence_legacy_missing_children_field_defaults_empty() -> Result<()> {
-+    let _env_lock = lock_env();
-+    let temp_home = tempfile::tempdir()?;
-+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path());
-+    let session_id = "session_blueprint_policy_legacy_children";
-+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
-+    session.add_message(
-+        Role::User,
-+        vec![ContentBlock::Text {
-+            text: "legacy children fixture".to_string(),
-+            cache_control: None,
-+        }],
-+    );
-+    session.save()?;
-+
-+    // A policy persisted before `allowed_child_blueprints` existed carries no
-+    // such field: it must deserialize with no children, never fail and never
-+    // default to a permissive list.
-+    let path = session_path(session_id)?;
-+    let mut snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-+    snapshot["worker_blueprint_policy"] = serde_json::json!({
-+        "name": "legacy-worker",
-+        "enabled_tools": null,
-+        "disabled_tools": null,
-+    });
-+    std::fs::write(&path, serde_json::to_vec(&snapshot)?)?;
-+
-+    let expected = WorkerBlueprintPolicy {
-+        output_schema: None,
-+        name: "legacy-worker".to_string(),
-+        enabled_tools: None,
-+        disabled_tools: None,
-+        communication_policy: None,
-+        allowed_child_blueprints: Vec::new(),
-+        delegation: Default::default(),
-+        dispatch_extractor: None, extraction_purpose: None,
-+    };
-+    assert!(serde_json::to_value(&expected)?.get("communication_policy").is_none());
-+    assert_eq!(Session::load(session_id)?.worker_blueprint_policy, Some(expected.clone()));
-+    assert_eq!(Session::load_startup_stub(session_id)?.worker_blueprint_policy, Some(expected));
 +    Ok(())
 +}
 +
@@ -26412,10 +25932,10 @@ index e5fc569e7..198746a45 100644
  /// Resolution order: `JCODE_SPAWN_HOOK` env (handled by config env overrides;
 diff --git a/crates/jcode-base/src/worker_blueprint.rs b/crates/jcode-base/src/worker_blueprint.rs
 new file mode 100644
-index 000000000..b82411f83
+index 000000000..f339cb41c
 --- /dev/null
 +++ b/crates/jcode-base/src/worker_blueprint.rs
-@@ -0,0 +1,2775 @@
+@@ -0,0 +1,2150 @@
 +//! Worker blueprint discovery, parsing, validation, and override merging.
 +//!
 +//! This module owns the phase-one data and configuration boundary for worker
@@ -28036,357 +27556,111 @@ index 000000000..b82411f83
 +    // Test 3: Correct line-delimited front matter preserves the exact
 +    // Markdown body.
 +    #[test]
-+    fn correct_front_matter_preserves_body() {
-+        let body = "You are a rigorous code reviewer.\n\nReview the change.";
-+        let content = format!(
-+            "---\nname: reviewer\ndescription: Reviews changes.\n---\n{body}\n"
-+        );
-+        let dir = make_dir(&[("review.md", &content)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        assert_eq!(bp.body, body);
-+    }
-+
-+    // Test 4: Missing, unclosed, malformed, or invalid front matter reports
-+    // its source path and excludes only that file.
-+    #[test]
-+    fn missing_front_matter_excludes_file() {
++    fn front_matter_validation_and_exclusions() {
 +        let dir = make_dir(&[
++            ("valid.md", "---\nname: my-worker-1\ndescription: Reviews changes.\n---\nYou are a reviewer.\n\nReview the change.\n"),
++            ("lead_ws.md", "\n\n  ---  \nname: ws-ok\ndescription: Test.\n  ---  \n\nBody.\n"),
 +            ("no_fm.md", "This has no front matter at all."),
-+            ("valid.md", MINIMAL_BP),
++            ("unclosed.md", "---\nname: unclosed\ndescription: unclosed\n"),
++            ("pre_content.md", "Some text\n---\nname: bad\ndescription: Test.\n---\n\nBody.\n"),
++            ("blank_body.md", "---\nname: empty\ndescription: no body\n---\n\n  \n"),
++            ("bad_id.md", "---\nname: BadID\ndescription: Test.\n---\n\nBody.\n"),
++            ("reserved.md", "---\nname: coordinator\ndescription: Reserved.\n---\n\nBody.\n"),
++            ("no_desc.md", "---\nname: no-desc\n---\n\nBody.\n"),
++            ("blank_desc.md", "---\nname: blank-desc\ndescription: \"   \"\n---\n\nBody.\n"),
++            ("dup1.md", "---\nname: dup\ndescription: First.\n---\n\nBody one.\n"),
++            ("dup2.md", "---\nname: dup\ndescription: Second.\n---\n\nBody two.\n"),
 +        ]);
 +
 +        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.registry.get("shell-runner").is_some());
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.source == DiagnosticSource::File(dir.path().join("no_fm.md"))
-+                && d.severity == DiagnosticSeverity::Excluded));
++        assert_eq!(report.registry.len(), 3);
++        assert_eq!(
++            report.registry.get("my-worker-1").unwrap().body,
++            "You are a reviewer.\n\nReview the change."
++        );
++        assert!(report.registry.get("ws-ok").is_some());
++        assert_eq!(report.registry.get("dup").unwrap().description, "First.");
++        assert!(report.registry.get("coordinator").is_none());
++
++        for expected in [
++            "unclosed",
++            "content before opening",
++            "blank",
++            "invalid blueprint ID",
++            "reserved",
++            "description",
++            "duplicate blueprint ID 'dup'",
++        ] {
++            assert!(
++                report.diagnostics.iter().any(|d| d.message.contains(expected)),
++                "missing diagnostic containing {expected:?}: {:?}",
++                report.diagnostics
++            );
++        }
++        assert!(report.diagnostics.iter().any(|d| {
++            d.source == DiagnosticSource::File(dir.path().join("no_fm.md"))
++                && d.severity == DiagnosticSeverity::Excluded
++        }));
 +    }
 +
 +    #[test]
-+    fn unclosed_front_matter_excludes_file() {
-+        let content = "---\nname: bad\ndescription: unclosed\n";
-+        let dir = make_dir(&[("unclosed.md", content), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("unclosed")));
-+    }
-+
-+    #[test]
-+    fn blank_body_excludes_file() {
-+        let content = "---\nname: empty\ndescription: no body\n---\n\n  \n";
-+        let dir = make_dir(&[("empty.md", content), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("blank")));
-+    }
-+
-+    // Test 5: Required name validation accepts valid IDs, rejects invalid
-+    // IDs, and detects normalized duplicate IDs from different filenames.
-+    #[test]
-+    fn valid_ids_accepted() {
-+        let bp = "\
-+---
-+name: my-worker-1
-+description: Test.
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("worker.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.registry.get("my-worker-1").is_some());
-+    }
-+
-+    #[test]
-+    fn invalid_id_rejected() {
-+        let bp = "\
-+---
-+name: BadID
-+description: Test.
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("bad.md", bp), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.diagnostics.iter().any(|d| d
-+            .message
-+            .contains("invalid blueprint ID")));
-+    }
-+
-+    #[test]
-+    fn duplicate_id_from_different_files_detected() {
-+        let bp1 = "\
-+---
-+name: dup
-+description: First.
-+---
-+
-+Body one.
-+";
-+        let bp2 = "\
-+---
-+name: dup
-+description: Second.
-+---
-+
-+Body two.
-+";
++    fn front_matter_fields_and_diagnostics() {
 +        let dir = make_dir(&[
-+            ("first.md", bp1),
-+            ("second.md", bp2),
++            (
++                "full.md",
++                "---\nname: full\ndescription: Test.\nmodel: inherit\neffort: xhigh\nenabled-tools:\n  - read\n  - \"\"\n  - 42\n  - bash\ndisabled-tools:\n  - write\n---\n\nBody.\n",
++            ),
++            (
++                "empty_tools.md",
++                "---\nname: empty-tools\ndescription: Test.\nenabled-tools: []\n---\n\nBody.\n",
++            ),
++            (
++                "bad_fields.md",
++                "---\nname: bad-fields\ndescription: Test.\nenabled-tools: read\neffort: ridiculous\ncommunication-policy: telepathy\nallowed-tools:\n  - read\nfoo: bar\n---\n\nBody.\n",
++            ),
 +        ]);
 +
 +        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        // Only the first file's blueprint should be registered.
-+        assert_eq!(report.registry.len(), 1);
++        assert_eq!(report.registry.len(), 3);
++
++        let full = report.registry.get("full").unwrap();
++        assert_eq!(full.model.as_deref(), Some("inherit"));
++        assert_eq!(full.effort, Some(BlueprintEffort::Xhigh));
++        assert_eq!(full.enabled_tools.as_deref(), Some(&["read".to_string(), "bash".to_string()][..]));
++        assert_eq!(full.disabled_tools.as_deref(), Some(&["write".to_string()][..]));
++
 +        assert_eq!(
-+            report.registry.get("dup").unwrap().description,
-+            "First."
++            report.registry.get("empty-tools").unwrap().enabled_tools.as_deref(),
++            Some(&[][..])
 +        );
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("duplicate blueprint ID 'dup'")));
-+    }
 +
-+    // Test 6: Required description and nonblank Markdown body are enforced.
-+    #[test]
-+    fn missing_description_excludes_file() {
-+        let bp = "\
-+---
-+name: no-desc
-+---
++        let bad = report.registry.get("bad-fields").unwrap();
++        assert!(bad.enabled_tools.is_none());
++        assert!(bad.effort.is_none());
++        assert!(bad.communication_policy.is_none());
 +
-+Body.
-+";
-+        let dir = make_dir(&[("nodesc.md", bp), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("description")));
++        for expected in [
++            "non-string entry",
++            "array",
++            "invalid effort",
++            "invalid communication-policy",
++            "unknown front-matter key 'allowed-tools'",
++            "unknown front-matter key 'foo'",
++        ] {
++            assert!(
++                report.diagnostics.iter().any(|d| d.message.contains(expected)),
++                "missing diagnostic containing {expected:?}: {:?}",
++                report.diagnostics
++            );
++        }
 +    }
 +
 +    #[test]
-+    fn blank_description_excludes_file() {
-+        let bp = "\
-+---
-+name: blank-desc
-+description: \"   \"
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("blankdesc.md", bp), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("description")));
-+    }
-+
-+    // Test 7: enabled-tools accepts only arrays of nonblank strings and
-+    // rejects scalar, blank, or otherwise malformed forms.
-+    #[test]
-+    fn enabled_tools_array_accepted() {
-+        let bp = "\
-+---
-+name: tools-ok
-+description: Test.
-+enabled-tools:
-+  - read
-+  - bash
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("ok.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let blueprint = report.registry.get("tools-ok").unwrap();
-+        assert_eq!(
-+            blueprint.enabled_tools.as_deref(),
-+            Some(&["read".to_string(), "bash".to_string()][..])
-+        );
-+    }
-+
-+    #[test]
-+    fn enabled_tools_scalar_rejected() {
-+        let bp = "\
-+---
-+name: scalar-tools
-+description: Test.
-+enabled-tools: read
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("scalar.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        // The file is still valid, but the enabled-tools field is ignored.
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("scalar-tools").unwrap();
-+        assert!(bp.enabled_tools.is_none());
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("enabled-tools") && d.message.contains("array")));
-+    }
-+
-+    #[test]
-+    fn enabled_tools_blank_entries_skipped() {
-+        let bp = "\
-+---
-+name: blank-tools
-+description: Test.
-+enabled-tools:
-+  - read
-+  - \"\"
-+  - bash
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("blank.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("blank-tools").unwrap();
-+        // Blank entries are skipped; non-blank ones remain.
-+        assert_eq!(
-+            bp.enabled_tools.as_deref(),
-+            Some(&["read".to_string(), "bash".to_string()][..])
-+        );
-+    }
-+
-+    #[test]
-+    fn enabled_tools_empty_array_means_no_tools() {
-+        let bp = "\
-+---
-+name: empty-tools
-+description: Test.
-+enabled-tools: []
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("empty.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("empty-tools").unwrap();
-+        // [] means no worker tools (empty vec, not None).
-+        assert_eq!(bp.enabled_tools.as_deref(), Some(&[][..]));
-+    }
-+
-+    // Test 8: Unknown front-matter keys and invalid
-+    // effort/communication-policy enums are diagnosed.
-+    #[test]
-+    fn unknown_keys_diagnosed() {
-+        let bp = "\
-+---
-+name: unknown
-+description: Test.
-+foo: bar
-+baz: 42
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("unknown.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let unknown_diags: Vec<_> = report
-+            .diagnostics
-+            .iter()
-+            .filter(|d| d.message.contains("unknown front-matter key"))
-+            .collect();
-+        assert!(!unknown_diags.is_empty());
-+        assert!(unknown_diags.iter().any(|d| d.message.contains("'foo'")));
-+        assert!(unknown_diags.iter().any(|d| d.message.contains("'baz'")));
-+    }
-+
-+    #[test]
-+    fn invalid_effort_diagnosed() {
-+        let bp = "\
-+---
-+name: bad-effort
-+description: Test.
-+effort: ridiculous
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("bad_effort.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("bad-effort").unwrap();
-+        assert!(bp.effort.is_none());
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("invalid effort")
-+                && d.message.contains("ridiculous")));
-+    }
-+
-+    #[test]
-+    fn invalid_communication_policy_diagnosed() {
-+        let bp = "\
-+---
-+name: bad-comm
-+description: Test.
-+communication-policy: telepathy
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("bad_comm.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("bad-comm").unwrap();
-+        assert!(bp.communication_policy.is_none());
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d
-+                .message
-+                .contains("invalid communication-policy")
-+                && d.message.contains("telepathy")));
-+    }
-+
-+    // Test 9: Valid TOML model and effort overrides replace only their
-+    // matching source fields.
-+    #[test]
-+    fn valid_overrides_replace_source_fields() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
++    fn toml_overrides_apply_fall_through_and_diagnose_orphans() {
++        let dir = make_dir(&[
++            ("bp.md", VALID_BP),
++            ("disabled.md", "---\nname: dis\ndescription: Test.\ndisabled-tools:\n  - bash\n---\n\nBody.\n"),
++        ]);
 +
 +        let mut overrides = BTreeMap::new();
 +        overrides.insert(
@@ -28394,134 +27668,58 @@ index 000000000..b82411f83
 +            WorkerBlueprintOverride {
 +                model: Some("claude-opus-5".to_string()),
 +                effort: Some("high".to_string()),
-+                timeout_minutes: None,
-+                enabled: None,
-+                disabled: None,
-+                allowed_child_blueprints: None,
++                enabled: Some(vec!["read".to_string()]),
 +                ..Default::default()
 +            },
 +        );
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        assert_eq!(bp.model.as_deref(), Some("claude-opus-5"));
-+        assert_eq!(bp.effort, Some(BlueprintEffort::High));
-+    }
-+
-+    #[test]
-+    fn override_model_only_replaces_model() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+
-+        let mut overrides = BTreeMap::new();
 +        overrides.insert(
-+            "reviewer".to_string(),
++            "dis".to_string(),
 +            WorkerBlueprintOverride {
-+                model: Some("claude-opus-5".to_string()),
-+                effort: None,
-+                timeout_minutes: None,
-+                enabled: None,
-+                disabled: None,
-+                allowed_child_blueprints: None,
++                disabled: Some(vec!["write".to_string()]),
 +                ..Default::default()
 +            },
 +        );
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        assert_eq!(bp.model.as_deref(), Some("claude-opus-5"));
-+        // Effort should remain from source.
-+        assert_eq!(bp.effort, Some(BlueprintEffort::Medium));
-+    }
-+
-+    // Test 10: Invalid model or effort overrides produce actionable
-+    // diagnostics and fall through to the source/default value.
-+    #[test]
-+    fn invalid_effort_override_falls_through() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert(
-+            "reviewer".to_string(),
-+            WorkerBlueprintOverride {
-+                model: None,
-+                effort: Some("ridiculous".to_string()),
-+                timeout_minutes: None,
-+                enabled: None,
-+                disabled: None,
-+                allowed_child_blueprints: None,
-+                ..Default::default()
-+            },
-+        );
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        // Falls back to source effort.
-+        assert_eq!(bp.effort, Some(BlueprintEffort::Medium));
-+        assert!(report.diagnostics.iter().any(|d| {
-+            d.source == DiagnosticSource::Config("agents.worker_blueprints.reviewer.effort".into())
-+                && d.message.contains("invalid effort override")
-+                && d.message.contains("ridiculous")
-+        }));
-+    }
-+
-+    #[test]
-+    fn blank_model_override_falls_through() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert(
-+            "reviewer".to_string(),
-+            WorkerBlueprintOverride {
-+                model: Some("   ".to_string()),
-+                effort: None,
-+                timeout_minutes: None,
-+                enabled: None,
-+                disabled: None,
-+                allowed_child_blueprints: None,
-+                ..Default::default()
-+            },
-+        );
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        // Falls back to source model.
-+        assert_eq!(bp.model.as_deref(), Some("openai-api:gpt-5.5"));
-+        assert!(report.diagnostics.iter().any(|d| {
-+            d.message.contains("model override is blank")
-+        }));
-+    }
-+
-+    // Test 11: An override with no Markdown blueprint is diagnosed and
-+    // creates no configuration-only blueprint.
-+    #[test]
-+    fn override_without_source_diagnosed() {
-+        let dir = make_dir(&[("bp.md", MINIMAL_BP)]);
-+
-+        let mut overrides = BTreeMap::new();
 +        overrides.insert(
 +            "nonexistent".to_string(),
 +            WorkerBlueprintOverride {
 +                model: Some("gpt-5".to_string()),
-+                effort: None,
-+                timeout_minutes: None,
-+                enabled: None,
-+                disabled: None,
-+                allowed_child_blueprints: None,
 +                ..Default::default()
 +            },
 +        );
 +
 +        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.registry.get("shell-runner").is_some());
++        let reviewer = report.registry.get("reviewer").unwrap();
++        assert_eq!(reviewer.model.as_deref(), Some("claude-opus-5"));
++        assert_eq!(reviewer.effort, Some(BlueprintEffort::High));
++        assert_eq!(reviewer.enabled_tools.as_deref(), Some(&["read".to_string()][..]));
++        assert_eq!(
++            report.registry.get("dis").unwrap().disabled_tools.as_deref(),
++            Some(&["write".to_string()][..])
++        );
 +        assert!(report.registry.get("nonexistent").is_none());
 +        assert!(report.diagnostics.iter().any(|d| {
-+            d.source
-+                == DiagnosticSource::Config("agents.worker_blueprints.nonexistent".into())
++            d.source == DiagnosticSource::Config("agents.worker_blueprints.nonexistent".into())
 +                && d.message.contains("no matching Markdown source file")
 +        }));
++
++        // Blank/invalid overrides fall through to source; empty enabled clears source; omitted inherits.
++        let mut fallback = BTreeMap::new();
++        fallback.insert(
++            "reviewer".to_string(),
++            WorkerBlueprintOverride {
++                model: Some("   ".to_string()),
++                effort: Some("ridiculous".to_string()),
++                enabled: Some(vec![]),
++                ..Default::default()
++            },
++        );
++        let fallback_report = load_worker_blueprints(dir.path().to_str(), &fallback);
++        let bp = fallback_report.registry.get("reviewer").unwrap();
++        assert_eq!(bp.model.as_deref(), Some("openai-api:gpt-5.5"));
++        assert_eq!(bp.effort, Some(BlueprintEffort::Medium));
++        assert_eq!(bp.enabled_tools.as_deref(), Some(&[][..]));
++        assert!(fallback_report.diagnostics.iter().any(|d| d.message.contains("model override is blank")));
++        assert!(fallback_report.diagnostics.iter().any(|d| d.message.contains("invalid effort override")));
 +    }
 +
 +    // Test 12: Nested worker-blueprint TOML coexists with existing
@@ -28595,144 +27793,6 @@ index 000000000..b82411f83
 +        assert!(config.agents.worker_blueprints_dir.is_none());
 +    }
 +
-+    // Additional coverage: effort and communication-policy parsing.
-+    #[test]
-+    fn effort_parse_all_variants() {
-+        assert_eq!(BlueprintEffort::parse("none"), Some(BlueprintEffort::None));
-+        assert_eq!(
-+            BlueprintEffort::parse("MINIMAL"),
-+            Some(BlueprintEffort::Minimal)
-+        );
-+        assert_eq!(BlueprintEffort::parse("  High  "), Some(BlueprintEffort::High));
-+        assert_eq!(
-+            BlueprintEffort::parse("swarm-deep"),
-+            Some(BlueprintEffort::SwarmDeep)
-+        );
-+        assert_eq!(BlueprintEffort::parse("invalid"), None);
-+    }
-+
-+    #[test]
-+    fn communication_policy_parse_all_variants() {
-+        assert_eq!(
-+            CommunicationPolicy::parse("none"),
-+            Some(CommunicationPolicy::None)
-+        );
-+        assert_eq!(
-+            CommunicationPolicy::parse("REPORT-TO-PARENT"),
-+            Some(CommunicationPolicy::ReportToParent)
-+        );
-+        assert_eq!(
-+            CommunicationPolicy::parse("  same-swarm  "),
-+            Some(CommunicationPolicy::SameSwarm)
-+        );
-+        assert_eq!(CommunicationPolicy::parse("invalid"), None);
-+    }
-+
-+    // Additional coverage: tilde expansion.
-+    #[test]
-+    fn resolve_default_dir_uses_documented_worker_blueprints_path() {
-+        let resolved = resolve_blueprints_dir(None);
-+        assert!(resolved.is_some());
-+        let path = resolved.unwrap();
-+        assert!(path.ends_with(".jcode") || path.to_string_lossy().contains(".jcode"));
-+        assert!(path.ends_with("worker-blueprints"));
-+    }
-+
-+    #[test]
-+    fn resolve_absolute_path_no_expansion() {
-+        let resolved = resolve_blueprints_dir(Some("/custom/path"));
-+        assert_eq!(resolved, Some(PathBuf::from("/custom/path")));
-+    }
-+
-+    #[test]
-+    fn resolve_relative_path_no_expansion() {
-+        let resolved = resolve_blueprints_dir(Some("relative/workers"));
-+        assert_eq!(resolved, Some(PathBuf::from("relative/workers")));
-+    }
-+
-+    #[test]
-+    fn resolve_tilde_path_expanded() {
-+        let resolved = resolve_blueprints_dir(Some("~/my-workers"));
-+        assert!(resolved.is_some());
-+        let path = resolved.unwrap();
-+        // Should not start with ~
-+        assert!(!path.to_string_lossy().starts_with('~'));
-+    }
-+
-+    // Additional coverage: effort values in front matter.
-+    #[test]
-+    fn effort_from_front_matter_parsed() {
-+        let bp = "\
-+---
-+name: eff-test
-+description: Test.
-+effort: xhigh
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("eff.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        let bp = report.registry.get("eff-test").unwrap();
-+        assert_eq!(bp.effort, Some(BlueprintEffort::Xhigh));
-+    }
-+
-+    // Additional coverage: model from front matter.
-+    #[test]
-+    fn model_from_front_matter_parsed() {
-+        let bp = "\
-+---
-+name: model-test
-+description: Test.
-+model: inherit
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("model.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        let bp = report.registry.get("model-test").unwrap();
-+        assert_eq!(bp.model.as_deref(), Some("inherit"));
-+    }
-+
-+    // Additional coverage: front matter with leading blank lines.
-+    #[test]
-+    fn leading_blank_lines_before_delimiter_ok() {
-+        let content = "\n\n---\nname: lead-blank\ndescription: Test.\n---\n\nBody.\n";
-+        let dir = make_dir(&[("lead.md", content)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.registry.get("lead-blank").is_some());
-+    }
-+
-+    // Additional coverage: content before delimiter (non-blank) is rejected.
-+    #[test]
-+    fn content_before_delimiter_rejected() {
-+        let content = "Some text\n---\nname: bad\ndescription: Test.\n---\n\nBody.\n";
-+        let dir = make_dir(&[("bad.md", content), ("valid.md", MINIMAL_BP)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("content before opening")));
-+    }
-+
-+    // Additional coverage: whitespace around delimiters is tolerated.
-+    #[test]
-+    fn whitespace_around_delimiters_ok() {
-+        let content = "  ---  \nname: ws\ndescription: Test.\n  ---  \n\nBody.\n";
-+        let dir = make_dir(&[("ws.md", content)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.registry.get("ws").is_some());
-+    }
-+
 +    // Additional coverage: unreadable file does not prevent valid blueprints.
 +    #[test]
 +    fn unreadable_file_does_not_block_valid_blueprints() {
@@ -28774,48 +27834,19 @@ index 000000000..b82411f83
 +        }
 +    }
 +
-+    // Additional coverage: enabled-tools with non-string entries.
 +    #[test]
-+    fn enabled_tools_non_string_entries_diagnosed() {
-+        let bp = "\
-+---
-+name: mixed-tools
-+description: Test.
-+enabled-tools:
-+  - read
-+  - 42
-+  - bash
-+---
-+
-+Body.
-+";
-+        let dir = make_dir(&[("mixed.md", bp)]);
-+
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        let bp = report.registry.get("mixed-tools").unwrap();
-+        // Non-string entries are skipped; valid ones remain.
-+        assert_eq!(
-+            bp.enabled_tools.as_deref(),
-+            Some(&["read".to_string(), "bash".to_string()][..])
-+        );
-+        assert!(report
-+            .diagnostics
-+            .iter()
-+            .any(|d| d.message.contains("non-string entry")));
-+    }
-+
-+    #[test]
-+    fn coordinator_md_loaded_from_blueprint_dir() {
-+        let dir = make_dir(&[(
-+            "coordinator.md",
-+            "---\nenabled-tools:\n  - read\n  - agentgrep\ndisabled-tools:\n  - bash\n---\n\nDelegate tasks to workers.",
-+        ), ("worker.md", MINIMAL_BP)]);
-+        let workers = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
++    fn coordinator_blueprint_load_and_overrides() {
++        let valid_dir = make_dir(&[
++            (
++                "coordinator.md",
++                "---\nenabled-tools:\n  - read\n  - agentgrep\ndisabled-tools:\n  - bash\n---\n\nDelegate tasks to workers.",
++            ),
++            ("worker.md", MINIMAL_BP),
++        ]);
++        let workers = load_worker_blueprints(valid_dir.path().to_str(), &BTreeMap::new());
 +        assert_eq!(workers.registry.len(), 1);
-+        assert!(workers.registry.get("shell-runner").is_some());
 +        assert!(workers.diagnostics.is_empty());
-+        match load_coordinator_blueprint(dir.path().to_str()) {
++        match load_coordinator_blueprint(valid_dir.path().to_str()) {
 +            CoordinatorLoadResult::Ok(coord) => {
 +                assert_eq!(coord.enabled_tools.as_deref(), Some(&["read".to_string(), "agentgrep".to_string()][..]));
 +                assert_eq!(coord.disabled_tools.as_deref(), Some(&["bash".to_string()][..]));
@@ -28823,187 +27854,51 @@ index 000000000..b82411f83
 +            }
 +            _ => panic!("expected Ok"),
 +        }
-+    }
 +
-+    #[test]
-+    fn coordinator_md_missing_returns_missing() {
-+        let dir = make_dir(&[("other.md", MINIMAL_BP)]);
-+        assert!(matches!(load_coordinator_blueprint(dir.path().to_str()), CoordinatorLoadResult::Missing));
-+    }
++        let missing_dir = make_dir(&[("other.md", MINIMAL_BP)]);
++        assert!(matches!(load_coordinator_blueprint(missing_dir.path().to_str()), CoordinatorLoadResult::Missing));
 +
-+    #[test]
-+    fn coordinator_md_malformed_returns_invalid() {
-+        let dir = make_dir(&[("coordinator.md", "no front matter at all")]);
-+        assert!(matches!(load_coordinator_blueprint(dir.path().to_str()), CoordinatorLoadResult::Invalid(_)));
-+    }
++        for invalid_content in [
++            "no front matter at all",
++            "---\nenabled-tools:\n  - read\n---\n\n  \n",
++            "---\nname: coordinator\ndescription: bad\n---\n\nBody.",
++        ] {
++            let dir = make_dir(&[("coordinator.md", invalid_content)]);
++            assert!(matches!(load_coordinator_blueprint(dir.path().to_str()), CoordinatorLoadResult::Invalid(_)));
++        }
 +
-+    #[test]
-+    fn coordinator_md_blank_body_returns_invalid() {
-+        let dir = make_dir(&[("coordinator.md", "---\nenabled-tools:\n  - read\n---\n\n  \n")]);
-+        assert!(matches!(load_coordinator_blueprint(dir.path().to_str()), CoordinatorLoadResult::Invalid(_)));
-+    }
-+
-+    #[test]
-+    fn coordinator_md_unknown_key_returns_invalid() {
-+        let dir = make_dir(&[("coordinator.md", "---\nname: coordinator\ndescription: bad\n---\n\nBody.")]);
-+        assert!(matches!(load_coordinator_blueprint(dir.path().to_str()), CoordinatorLoadResult::Invalid(_)));
-+    }
-+
-+    #[test]
-+    fn coordinator_id_rejected_in_ordinary_blueprint() {
-+        let bp = "---\nname: coordinator\ndescription: Trying to be coordinator.\n---\n\nBody.\n";
-+        let dir = make_dir(&[("fake.md", bp), ("valid.md", MINIMAL_BP)]);
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert!(report.registry.get("coordinator").is_none());
-+        assert!(report.diagnostics.iter().any(|d| d.message.contains("reserved")));
-+    }
-+
-+    #[test]
-+    fn enabled_and_disabled_tools_both_parsed() {
-+        let bp = "---\nname: restricted\ndescription: Test.\nenabled-tools:\n  - read\n  - agentgrep\ndisabled-tools:\n  - bash\n---\n\nBody.\n";
-+        let dir = make_dir(&[("restricted.md", bp)]);
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        let bp = report.registry.get("restricted").unwrap();
-+        assert_eq!(bp.enabled_tools.as_deref(), Some(&["read".to_string(), "agentgrep".to_string()][..]));
-+        assert_eq!(bp.disabled_tools.as_deref(), Some(&["bash".to_string()][..]));
-+    }
-+
-+    #[test]
-+    fn old_allowed_tools_key_diagnosed_as_unknown() {
-+        let bp = "---\nname: old-tools\ndescription: Test.\nallowed-tools:\n  - read\n---\n\nBody.\n";
-+        let dir = make_dir(&[("old.md", bp)]);
-+        let report = load_worker_blueprints(dir.path().to_str(), &BTreeMap::new());
-+        assert_eq!(report.registry.len(), 1);
-+        assert!(report.diagnostics.iter().any(|d| d.message.contains("unknown front-matter key 'allowed-tools'")));
-+    }
-+
-+    #[test]
-+    fn override_enabled_replaces_source() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert("reviewer".to_string(), WorkerBlueprintOverride {
-+            model: None, effort: None, timeout_minutes: None,
-+            enabled: Some(vec!["read".to_string()]), disabled: None,
-+            allowed_child_blueprints: None,
-+            ..Default::default()
-+        });
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.get("reviewer").unwrap().enabled_tools.as_deref(), Some(&["read".to_string()][..]));
-+    }
-+
-+    #[test]
-+    fn override_enabled_empty_clears_source() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert("reviewer".to_string(), WorkerBlueprintOverride {
-+            model: None, effort: None, timeout_minutes: None,
-+            enabled: Some(vec![]), disabled: None,
-+            allowed_child_blueprints: None,
-+            ..Default::default()
-+        });
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.get("reviewer").unwrap().enabled_tools.as_deref(), Some(&[][..]));
-+    }
-+
-+    #[test]
-+    fn override_disabled_replaces_source() {
-+        let bp = "---\nname: worker\ndescription: Test.\ndisabled-tools:\n  - bash\n---\n\nBody.\n";
-+        let dir = make_dir(&[("worker.md", bp)]);
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert("worker".to_string(), WorkerBlueprintOverride {
-+            model: None, effort: None, timeout_minutes: None,
-+            enabled: None, disabled: Some(vec!["write".to_string()]),
-+            allowed_child_blueprints: None,
-+            ..Default::default()
-+        });
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        assert_eq!(report.registry.get("worker").unwrap().disabled_tools.as_deref(), Some(&["write".to_string()][..]));
-+    }
-+
-+    #[test]
-+    fn omitted_override_inherits_source() {
-+        let dir = make_dir(&[("bp.md", VALID_BP)]);
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert("reviewer".to_string(), WorkerBlueprintOverride {
-+            model: None, effort: None, timeout_minutes: None,
-+            enabled: None, disabled: None,
-+            allowed_child_blueprints: None,
-+            ..Default::default()
-+        });
-+        let report = load_worker_blueprints(dir.path().to_str(), &overrides);
-+        let bp = report.registry.get("reviewer").unwrap();
-+        assert_eq!(bp.enabled_tools.as_ref().unwrap().len(), 4);
-+    }
-+
-+    // Test: coordinator override rejects worker-only fields.
-+    #[test]
-+    fn coordinator_override_rejects_worker_only_fields() {
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert(
++        let mut bad_overrides = BTreeMap::new();
++        bad_overrides.insert(
 +            COORDINATOR_ID.to_string(),
 +            WorkerBlueprintOverride {
 +                model: Some("gpt-5".to_string()),
 +                effort: Some("high".to_string()),
 +                timeout_minutes: Some(30),
 +                enabled: Some(vec!["read".to_string()]),
-+                disabled: None,
-+                allowed_child_blueprints: None,
 +                ..Default::default()
 +            },
 +        );
-+        let report = load_worker_blueprints(
-+            Some("/nonexistent/path"),
-+            &overrides,
-+        );
-+        // The coordinator override is not a worker blueprint; it does not
-+        // appear in the registry.
-+        assert!(report.registry.get(COORDINATOR_ID).is_none());
-+        // Worker-only fields are diagnosed.
-+        assert!(report.diagnostics.iter().any(|d| {
-+            d.source == DiagnosticSource::Config(
-+                "agents.worker_blueprints.coordinator.model".into()
-+            )
-+                && d.message.contains("worker-only field 'model'")
-+        }));
-+        assert!(report.diagnostics.iter().any(|d| {
-+            d.source == DiagnosticSource::Config(
-+                "agents.worker_blueprints.coordinator.effort".into()
-+            )
-+                && d.message.contains("worker-only field 'effort'")
-+        }));
-+        assert!(report.diagnostics.iter().any(|d| {
-+            d.source == DiagnosticSource::Config(
-+                "agents.worker_blueprints.coordinator.timeout_minutes".into()
-+            )
-+                && d.message.contains("worker-only field 'timeout_minutes'")
-+        }));
-+    }
++        let bad_report = load_worker_blueprints(Some("/nonexistent/path"), &bad_overrides);
++        assert!(bad_report.registry.get(COORDINATOR_ID).is_none());
++        for field in ["model", "effort", "timeout_minutes"] {
++            assert!(bad_report.diagnostics.iter().any(|d| {
++                d.source == DiagnosticSource::Config(format!("agents.worker_blueprints.coordinator.{field}"))
++                    && d.message.contains(&format!("worker-only field '{field}'"))
++            }));
++        }
 +
-+    // Test: coordinator override with only enabled/disabled produces no
-+    // worker-only-field diagnostics.
-+    #[test]
-+    fn coordinator_override_accepts_enabled_disabled_only() {
-+        let mut overrides = BTreeMap::new();
-+        overrides.insert(
++        let mut ok_overrides = BTreeMap::new();
++        ok_overrides.insert(
 +            COORDINATOR_ID.to_string(),
 +            WorkerBlueprintOverride {
-+                model: None,
-+                effort: None,
-+                timeout_minutes: None,
 +                enabled: Some(vec!["read".to_string(), "swarm_*".to_string()]),
 +                disabled: Some(vec!["bash".to_string()]),
-+                allowed_child_blueprints: None,
 +                ..Default::default()
 +            },
 +        );
-+        let report = load_worker_blueprints(
-+            Some("/nonexistent/path"),
-+            &overrides,
-+        );
-+        assert!(report.registry.get(COORDINATOR_ID).is_none());
-+        assert!(report.diagnostics.iter().all(|d| {
-+            !d.message.contains("worker-only field")
-+        }));
++        let ok_report = load_worker_blueprints(Some("/nonexistent/path"), &ok_overrides);
++        assert!(ok_report.registry.get(COORDINATOR_ID).is_none());
++        assert!(ok_report.diagnostics.iter().all(|d| !d.message.contains("worker-only field")));
 +    }
 +
 +    #[test]

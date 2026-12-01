@@ -29,7 +29,7 @@ output-schema:
   additionalProperties: false
   required: [status, outcome, findings, files_changed, checks, unresolved]
   properties:
-    status: {enum: [done, partial, blocked, needs_decision], description: "done only when the assigned work is ready for acceptance; blocked or needs_decision when unable to proceed."}
+    status: {enum: [done, blocked, needs_decision], description: "done only when the assigned work is ready for acceptance; blocked or needs_decision when unable to proceed."}
     outcome: {type: string}
     findings: {type: string, description: All material facts with evidence. No length cap.}
     files_changed: {type: array, items: {type: string}}

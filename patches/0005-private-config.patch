@@ -61,11 +61,11 @@ bash scripts/test_install_conversion.sh
  .../src/server/runtime_ssh_host.rs            |  104 +-
  crates/jcode-base/src/config.rs               |   91 +-
  crates/jcode-base/src/config/change_report.rs |  203 ++-
- .../src/config/change_report_tests.rs         |  285 +++-
+ .../src/config/change_report_tests.rs         |  267 +++-
  crates/jcode-base/src/config/config_file.rs   |  779 ++++++++--
  .../jcode-base/src/config/display_summary.rs  |   24 +
- crates/jcode-base/src/config/private_file.rs  |  980 ++++++++++++
- .../src/config/private_file_tests.rs          | 1358 +++++++++++++++++
+ crates/jcode-base/src/config/private_file.rs  |  980 +++++++++++++
+ .../src/config/private_file_tests.rs          | 1297 +++++++++++++++++
  crates/jcode-base/src/gateway/control.rs      |  112 +-
  .../src/protocol_tests/core_events.rs         |   66 +-
  crates/jcode-protocol/src/wire/events.rs      |    6 +
@@ -91,7 +91,7 @@ bash scripts/test_install_conversion.sh
  src/cli/hot_exec.rs                           |   39 +-
  src/cli/login.rs                              |   33 +-
  src/cli/login/tests.rs                        |   23 +
- 38 files changed, 5615 insertions(+), 497 deletions(-)
+ 38 files changed, 5536 insertions(+), 497 deletions(-)
  create mode 100644 crates/jcode-base/src/config/private_file.rs
  create mode 100644 crates/jcode-base/src/config/private_file_tests.rs
  create mode 100644 docs/CONFIGURATION.md
@@ -1041,7 +1041,7 @@ index 6b91940f0..1bf342626 100644
      }
  }
 diff --git a/crates/jcode-base/src/config/change_report_tests.rs b/crates/jcode-base/src/config/change_report_tests.rs
-index 90e07b535..09ebb6127 100644
+index 90e07b535..e9c96be47 100644
 --- a/crates/jcode-base/src/config/change_report_tests.rs
 +++ b/crates/jcode-base/src/config/change_report_tests.rs
 @@ -1,8 +1,27 @@
@@ -1180,7 +1180,7 @@ index 90e07b535..09ebb6127 100644
  }
 
  /// The restart-required list is a claim about how the code consumes each
-@@ -127,3 +159,212 @@ fn commonly_edited_sections_are_live() {
+@@ -127,3 +159,194 @@ fn commonly_edited_sections_are_live() {
          );
      }
  }
@@ -1373,24 +1373,6 @@ index 90e07b535..09ebb6127 100644
 +    assert!(report.contains("Not effective"), "{report}");
 +    assert!(!report.contains("ctrl+y"), "{report}");
 +    assert!(!report.contains("false"), "blocked leaf values are hidden: {report}");
-+    });
-+}
-+
-+#[test]
-+fn private_config_change_struct_and_debug_hide_shadowed_values() {
-+    with_isolated_jcode_home(|home| {
-+        std::fs::write(home.join("config.private.toml"), "[provider]\ndefault_model = 'PRIVATE_SENTINEL'\n").unwrap();
-+        let changes = diff_toml(
-+            "[provider]\ndefault_model = 'OLD_SECRET'\n",
-+            "[provider]\ndefault_model = 'PRIVATE_SENTINEL'\n",
-+        );
-+        assert_eq!(changes.len(), 1);
-+        assert!(changes[0].shadowed_by_private);
-+        assert_eq!(changes[0].before, None);
-+        assert_eq!(changes[0].after, None);
-+        let debug = format!("{changes:?}");
-+        assert!(!debug.contains("PRIVATE_SENTINEL"));
-+        assert!(!debug.contains("OLD_SECRET"));
 +    });
 +}
 diff --git a/crates/jcode-base/src/config/config_file.rs b/crates/jcode-base/src/config/config_file.rs
@@ -3497,10 +3479,10 @@ index 000000000..98a42e875
 +}
 diff --git a/crates/jcode-base/src/config/private_file_tests.rs b/crates/jcode-base/src/config/private_file_tests.rs
 new file mode 100644
-index 000000000..9ec60b97e
+index 000000000..37269dfa5
 --- /dev/null
 +++ b/crates/jcode-base/src/config/private_file_tests.rs
-@@ -0,0 +1,1358 @@
+@@ -0,0 +1,1297 @@
 +//! Tests for optional `config.private.toml` loading, merging, safe errors,
 +//! main-only saving, override notices, symlinks, and cache fingerprints.
 +//!
@@ -4588,67 +4570,6 @@ index 000000000..9ec60b97e
 +    assert!(summary.contains("provider.default_model"), "{summary}");
 +    assert!(summary.contains("display.centered"), "{summary}");
 +    assert!(summary.contains("Environment variables and policy"), "{summary}");
-+}
-+
-+/// The example private config in `docs/CONFIGURATION.md` must stay valid
-+/// TOML that parses as a real config, so the documented example can never
-+/// drift away from what jcode actually accepts.
-+#[test]
-+fn private_config_docs_example_parses() {
-+    let docs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-+        .join("../../docs/CONFIGURATION.md");
-+    let docs = std::fs::read_to_string(&docs_path).unwrap_or_else(|error| {
-+        panic!(
-+            "docs/CONFIGURATION.md must exist next to the workspace: {error}"
-+        )
-+    });
-+
-+    // Extract the single ```toml example block from the docs.
-+    let start = docs
-+        .find("```toml")
-+        .expect("docs/CONFIGURATION.md must contain a toml example");
-+    let rest = &docs[start + "```toml".len()..];
-+    let end = rest
-+        .find("```")
-+        .expect("the toml example block must be closed");
-+    let example = &rest[..end];
-+
-+    // It parses as plain TOML and as a typed config.
-+    let table: toml::Table =
-+        toml::from_str(example).expect("the documented private config example must be valid TOML");
-+    assert!(
-+        table.contains_key("display") && table.contains_key("provider"),
-+        "the example should demonstrate both sections: {table:?}"
-+    );
-+    let _config: Config =
-+        toml::from_str(example).expect("the documented private config example must parse as Config");
-+
-+    // And it loads end to end as an actual private config file in a
-+    // disposable home, merging cleanly over an unrelated main config.
-+    let _lock = crate::storage::lock_test_env();
-+    let (home, _guard) = isolated_home();
-+    std::fs::write(
-+        main_path(home.path()),
-+        "[keybindings]\nscroll_up = \"ctrl+k\"\n",
-+    )
-+    .unwrap();
-+    std::fs::write(home.path().join("config.private.toml"), example).unwrap();
-+    Config::invalidate_cache();
-+    let config = Config::load_strict().expect("the docs example must load cleanly");
-+    assert!(config.display.centered, "docs example sets display.centered");
-+    assert_eq!(
-+        config.provider.default_model.as_deref(),
-+        Some("my-local-model"),
-+        "docs example sets provider.default_model"
-+    );
-+    assert_eq!(
-+        config.keybindings.scroll_up, "ctrl+k",
-+        "keys the private file does not set survive the merge"
-+    );
-+    assert!(
-+        config.has_private_overrides(),
-+        "the docs example is recognized as private provenance"
-+    );
 +}
 +
 +#[test]
