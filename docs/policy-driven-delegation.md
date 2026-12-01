@@ -18,10 +18,17 @@ routing:
     default: {action: return}
 ```
 
-A task may start with any appropriate tier, including Advanced or Expert. The
-dispatcher follows an explicit tier hint when present, otherwise the configured
-order. It does not require a cheapest-first pipeline. Policy and worker
-definitions are snapshotted for the task.
+A task may start with any appropriate tier, including Advanced or Expert.
+`dispatch_task` requires an explicit, case-sensitive `worker` ID from
+`routing.workers`; it does not fall back to the first configured worker. The
+configured order governs later budgeted capability assistance, not initial
+dispatch. Policy and worker definitions are snapshotted for the task.
+
+Every worker listed in `routing.workers` must have a concrete `model` (not
+`inherit` or empty) in front matter or `[agents.worker_blueprints.<id>]`.
+`dispatch_task` validates all routed workers at admission and does not fall
+back to `agents.swarm_model`. A missing model on any routed tier rejects the
+dispatch even if the task targets another tier.
 
 Worker IDs match routing entries exactly and are case-sensitive. A rejected ID
 reports the configured eligible IDs.

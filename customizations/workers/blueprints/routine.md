@@ -13,7 +13,7 @@ input-schema:
     blocker_id: {type: [string, "null"], description: Blocker being worked on, or null.}
     source_session_id: {type: [string, "null"], description: Session handing work over, or null.}
     objective: {type: string, description: One concrete outcome or factual question.}
-    mode: {enum: [read-only, edit, extract], description: "extract: read only the named inputs and report anything missing."}
+    mode: {enum: [read-only, edit], description: "Task mode for dispatch_task. Use the native extract tool for verified read-only extraction."}
     inputs: {type: array, items: {type: string}, description: Paths, symbols, commits, or error text to inspect.}
     allowed_paths: {type: array, items: {type: string}, description: Files the worker may change. Empty when read-only.}
     non_goals: {type: array, items: {type: string}}

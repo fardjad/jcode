@@ -57,15 +57,18 @@ may fall through to defaults. Unknown keys are diagnosed and ignored.
 nonfatal: a bad worker file does not prevent valid workers from loading.
 
 The special `coordinator.md` derives its reserved ID from its filename, not a
-`name` key. It supplies a coordinator prompt segment and tool policy but never
-generates `swarm_coordinator`. Its YAML front matter declares `enabled-tools`
-and `disabled-tools`. A malformed file disables swarm without a partial
-surface; a missing file warns but permits swarm without that prompt or policy.
+`name` key. It supplies a coordinator prompt segment, tool policy, and optional
+`routing` and `delegation` policies, and never generates `swarm_coordinator`. A
+malformed file disables swarm without a partial surface; a missing file warns
+but permits swarm without that prompt or policy.
 
-The shipped coordinator permits `read`, `write`, `todo`, `skill_manage`, and
-`swarm_*`, and explicitly denies generic `swarm`. Its planning-only boundary
-is described in [AGENTS.md](../AGENTS.md); plan-only reads and writes are
-prompt discipline, not a sandbox.
+The shipped coordinator permits `read`, `write`, `todo`, and `skill_manage` in
+front matter, and receives native `dispatch_task` and `extract` grants from its
+`routing` and `delegation` policies when `features.swarm` is enabled. While
+coordinator routing is active, upstream `swarm` and generated `swarm_<id>`
+tools are disabled. Its planning-only boundary is described in
+[AGENTS.md](../AGENTS.md); plan-only reads and writes are prompt discipline,
+not a sandbox.
 
 ## Structured contracts
 
@@ -133,7 +136,7 @@ allowed_child_blueprints = ["summarizer"]
 An omitted override inherits the front matter; invalid values are diagnosed
 and fall through. `enabled = []` clears the override's enabled restriction,
 unlike `enabled-tools: []` in front matter. The reserved coordinator override
-accepts only `enabled` and `disabled`.
+accepts `enabled`, `disabled`, `delegation`, and `routing`.
 
 Tool policy is combined with global `[tools]` restrictions: a blueprint cannot
 restore a globally disabled tool. Exact names, aliases, `*`/`all`, anchored

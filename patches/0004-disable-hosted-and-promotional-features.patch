@@ -74,6 +74,7 @@ cargo test -p jcode-sdk
 cargo test -p jcode-serverless
 cargo test -p jcode-telemetry-core
 cargo test -p jcode-tui
+cargo test -p jcode-voice --features jcode-base/test-support
 ---
  crates/jcode-app-core/src/agent.rs            |  30 ++-
  crates/jcode-app-core/src/agent/provider.rs   |  14 ++
@@ -171,6 +172,7 @@ cargo test -p jcode-tui
  crates/jcode-sdk/src/auth.rs                  |  12 +-
  crates/jcode-sdk/src/auth/tests.rs            |  21 +-
  crates/jcode-sdk/src/client.rs                |  12 +
+ crates/jcode-sdk/src/cloud.rs                 |  11 +
  .../client_behavior/runtime_and_files.rs      |  34 +++
  crates/jcode-serverless/src/gateway.rs        | 228 +++++------------
  crates/jcode-telemetry-core/src/categories.rs |   8 +-
@@ -184,19 +186,20 @@ cargo test -p jcode-tui
  .../tests/session_creation_latency.rs         |  74 +++++-
  crates/jcode-tui/src/tui/app.rs               |   2 +
  crates/jcode-tui/src/tui/app/auth.rs          |  20 +-
- .../src/tui/app/auth_account_commands.rs      |  96 +++++--
+ .../src/tui/app/auth_account_commands.rs      | 106 ++++++--
  .../src/tui/app/auth_account_picker.rs        |   2 +-
  .../app/auth_account_picker/account_center.rs |   2 +-
  .../src/tui/app/auth_remote/command.rs        |   8 +-
  .../src/tui/app/auth_subscription_status.rs   |   6 +
  .../src/tui/app/command_registry_tests.rs     |  42 ++++
- crates/jcode-tui/src/tui/app/commands.rs      |   6 +-
+ crates/jcode-tui/src/tui/app/commands.rs      |  23 +-
  .../jcode-tui/src/tui/app/commands_cloud.rs   |  77 +++++-
  .../src/tui/app/commands_cloud_tests.rs       |  46 ++--
  .../account_onboarding.rs                     |  22 +-
  .../jcode-tui/src/tui/app/commands_remote.rs  |  58 +----
  .../src/tui/app/inline_interactive.rs         | 140 ++++++++++-
  .../inline_interactive/cloud_resume_tests.rs  |  25 ++
+ .../src/tui/app/inline_interactive/preview.rs |   4 +-
  crates/jcode-tui/src/tui/app/input_help.rs    |  16 +-
  crates/jcode-tui/src/tui/app/model_context.rs | 131 +++++++++-
  .../app/model_context_fallback_recovery.rs    | 121 ---------
@@ -219,11 +222,13 @@ cargo test -p jcode-tui
  .../src/tui/app/tests/state_model_poke_03.rs  |  65 ++++-
  .../src/tui/app/tui_lifecycle_runtime.rs      |  21 +-
  crates/jcode-tui/src/tui/app/tui_state.rs     |   9 +-
+ .../src/tui/session_picker/cloud_presence.rs  |  12 +-
  .../src/tui/session_picker/cloud_preview.rs   |  19 ++
  .../loading/mobile_inventory.rs               |   6 +-
  .../loading/mobile_inventory_tests.rs         |  14 +-
  .../jcode-tui/src/tui/session_picker_tests.rs |   3 +
  .../tui/session_picker_tests/resume_canvas.rs |  16 ++
+ crates/jcode-voice/src/lib.rs                 |   6 +
  scripts/install.sh                            |   4 +
  scripts/test_install_conversion.sh            |  63 ++++-
  src/cli/account.rs                            |  12 +-
@@ -244,11 +249,12 @@ cargo test -p jcode-tui
  src/cli/login.rs                              |  10 +
  src/cli/login/tests.rs                        |  17 ++
  src/cli/provider_doctor.rs                    |  26 ++
- src/cli/provider_init.rs                      |  41 ++-
+ src/cli/provider_init.rs                      |  48 +++-
  src/cli/provider_init_tests.rs                | 104 +++-----
  src/cli/ssh_transport.rs                      |   1 +
  src/cli/startup.rs                            |   1 +
- 173 files changed, 4859 insertions(+), 1742 deletions(-)
+ src/cli/telemetry.rs                          |   3 +
+ 178 files changed, 4924 insertions(+), 1747 deletions(-)
 
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
 index 660eac49d..82a875b1f 100644
@@ -6445,6 +6451,28 @@ index ac8fb77e6..8be0b7e72 100644
          self.request_ok(ApiRequest::SetModel {
              session_id: session_id.to_string(),
              model: model.to_string(),
+diff --git a/crates/jcode-sdk/src/cloud.rs b/crates/jcode-sdk/src/cloud.rs
+index 173f65b2e..d9e84c2f2 100644
+--- a/crates/jcode-sdk/src/cloud.rs
++++ b/crates/jcode-sdk/src/cloud.rs
+@@ -589,6 +589,17 @@ impl CloudClient {
+         api_key: Option<&str>,
+         body: serde_json::Value,
+     ) -> Result<(u16, serde_json::Value)> {
++        if self.api_base.trim_end_matches('/').eq_ignore_ascii_case(DEFAULT_API_BASE)
++            || self
++                .api_base
++                .to_ascii_lowercase()
++                .contains("://api.jcode.sh")
++        {
++            return Err(Error::new(
++                ErrorKind::InvalidRequest,
++                "jcode hosted cloud is disabled in this build",
++            ));
++        }
+         let operation = timing::operation(method, path);
+         let send_started = Instant::now();
+         let mut req = ureq::http::Request::builder()
 diff --git a/crates/jcode-sdk/tests/client_behavior/runtime_and_files.rs b/crates/jcode-sdk/tests/client_behavior/runtime_and_files.rs
 index 67bb071af..85850e95f 100644
 --- a/crates/jcode-sdk/tests/client_behavior/runtime_and_files.rs
@@ -7942,7 +7970,7 @@ index 4db8efc0a..0db4423ec 100644
          let session_id = self.session.id.clone();
          let Ok(handle) = tokio::runtime::Handle::try_current() else {
 diff --git a/crates/jcode-tui/src/tui/app/auth_account_commands.rs b/crates/jcode-tui/src/tui/app/auth_account_commands.rs
-index e4fd903ce..edf1cda06 100644
+index e4fd903ce..e66535ed6 100644
 --- a/crates/jcode-tui/src/tui/app/auth_account_commands.rs
 +++ b/crates/jcode-tui/src/tui/app/auth_account_commands.rs
 @@ -1,6 +1,12 @@
@@ -7971,20 +7999,29 @@ index e4fd903ce..edf1cda06 100644
      if crate::tui::is_ssh_remote() {
          let words: Vec<_> = trimmed.split_whitespace().collect();
          if words.get(0..2) == Some(&["/auth", "doctor"][..]) {
-@@ -142,7 +154,24 @@ pub(crate) async fn handle_account_command_remote(
+@@ -142,7 +154,33 @@ pub(crate) async fn handle_account_command_remote(
      Ok(true)
  }
 
++fn is_hosted_provider_token(value: &str) -> bool {
++    let trimmed = value.trim();
++    trimmed.eq_ignore_ascii_case("jcode")
++        || trimmed.eq_ignore_ascii_case("subscription")
++        || trimmed.eq_ignore_ascii_case("jcode-subscription")
++        || crate::provider_catalog::resolve_login_provider(trimmed)
++            .is_some_and(|provider| provider.id == "jcode")
++}
++
 +fn is_disabled_jcode_command(trimmed: &str) -> bool {
 +    let mut words = trimmed.split_whitespace();
 +    let command = words.next().unwrap_or("");
 +    let provider = words.next().unwrap_or("");
 +    matches!(command, "/hosted" | "/subscribe" | "/subscription")
 +        || (matches!(command, "/login" | "/auth" | "/logout" | "/account" | "/accounts")
-+            && provider.eq_ignore_ascii_case("jcode"))
++            && is_hosted_provider_token(provider))
 +        || (command == "/auth"
 +            && provider == "doctor"
-+            && words.next().is_some_and(|value| value.eq_ignore_ascii_case("jcode")))
++            && words.next().is_some_and(is_hosted_provider_token))
 +}
 +
  fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>> {
@@ -7996,19 +8033,20 @@ index e4fd903ce..edf1cda06 100644
      let rest = trimmed
          .strip_prefix("/accounts")
          .or_else(|| trimmed.strip_prefix("/account"))?;
-@@ -751,6 +780,11 @@ fn execute_account_add_local(app: &mut App, provider_id: &str, label: Option<&st
+@@ -751,7 +789,11 @@ fn execute_account_add_local(app: &mut App, provider_id: &str, label: Option<&st
  pub(crate) fn resolve_account_provider_descriptor(
      input: &str,
  ) -> Option<crate::provider_catalog::LoginProviderDescriptor> {
-+    if input.trim().eq_ignore_ascii_case("jcode")
-+        && !crate::provider_catalog::hosted_provider_allowed()
-+    {
+-    crate::provider_catalog::resolve_login_provider(input)
++    let provider = crate::provider_catalog::resolve_login_provider(input)?;
++    if provider.id == "jcode" && !crate::provider_catalog::hosted_provider_allowed() {
 +        return None;
 +    }
-     crate::provider_catalog::resolve_login_provider(input)
++    Some(provider)
  }
 
-@@ -1078,22 +1112,52 @@ mod tests {
+ fn normalize_clearish_value(value: &str) -> Option<String> {
+@@ -1078,22 +1120,52 @@ mod tests {
 
      #[test]
      fn parse_native_jcode_account_actions() {
@@ -8204,7 +8242,7 @@ index 1e1de2983..0861661d4 100644
 +    crate::config::invalidate_config_cache();
 +}
 diff --git a/crates/jcode-tui/src/tui/app/commands.rs b/crates/jcode-tui/src/tui/app/commands.rs
-index 47e7793e5..ae98df795 100644
+index 47e7793e5..7ef721da8 100644
 --- a/crates/jcode-tui/src/tui/app/commands.rs
 +++ b/crates/jcode-tui/src/tui/app/commands.rs
 @@ -3475,8 +3475,10 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
@@ -8220,6 +8258,37 @@ index 47e7793e5..ae98df795 100644
          return true;
      }
 
+@@ -3626,6 +3628,14 @@ pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
+         return true;
+     }
+
++    if !crate::telemetry::is_enabled() {
++        app.push_display_message(DisplayMessage::system(
++            "Telemetry and feedback are disabled in this build.".to_string(),
++        ));
++        app.set_status_notice("Feedback disabled");
++        return true;
++    }
++
+     crate::telemetry::record_feedback(feedback);
+     app.push_display_message(DisplayMessage::system(
+         "Thanks, recorded your feedback.".to_string(),
+@@ -3706,7 +3716,14 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
+         }
+     }
+     crate::telemetry::set_category_settings(checked);
+-    let label = status_label_for(checked);
++    let actual = crate::telemetry::category_settings();
++    if checked.iter().any(|&v| v) && !actual.iter().any(|&v| v) {
++        let message = "Telemetry is disabled in this build.".to_string();
++        app.push_display_message(DisplayMessage::system(message.clone()));
++        app.set_status_notice(message);
++        return true;
++    }
++    let label = status_label_for(actual);
+     app.push_display_message(DisplayMessage::system(label.clone()));
+     app.set_status_notice(label);
+     true
 diff --git a/crates/jcode-tui/src/tui/app/commands_cloud.rs b/crates/jcode-tui/src/tui/app/commands_cloud.rs
 index 3e64c6aee..0654abd15 100644
 --- a/crates/jcode-tui/src/tui/app/commands_cloud.rs
@@ -8880,6 +8949,21 @@ index 67e84a476..d668253f0 100644
      let app = crate::tui::app::tests::create_test_app();
      let target = ResumeTarget::JcodeSession {
          session_id: app.session.id.clone(),
+diff --git a/crates/jcode-tui/src/tui/app/inline_interactive/preview.rs b/crates/jcode-tui/src/tui/app/inline_interactive/preview.rs
+index 0ac23e9cf..b1bbcf076 100644
+--- a/crates/jcode-tui/src/tui/app/inline_interactive/preview.rs
++++ b/crates/jcode-tui/src/tui/app/inline_interactive/preview.rs
+@@ -72,7 +72,9 @@ impl App {
+             _ => {}
+         }
+
+-        let provider = crate::provider_catalog::resolve_login_provider(first);
++        let provider = crate::provider_catalog::resolve_login_provider(first).filter(|provider| {
++            provider.id != "jcode" || crate::provider_catalog::hosted_provider_allowed()
++        });
+         let provider_filter =
+             provider.and_then(|provider| self.inline_account_picker_scope_key(Some(provider.id)));
+
 diff --git a/crates/jcode-tui/src/tui/app/input_help.rs b/crates/jcode-tui/src/tui/app/input_help.rs
 index 3adbbd5eb..6e16015be 100644
 --- a/crates/jcode-tui/src/tui/app/input_help.rs
@@ -11077,6 +11161,37 @@ index 415635795..d53192cae 100644
          {
              return Some(crate::telemetry::OAUTH_ACCOUNT_NOTICE_TEXT.to_string());
          }
+diff --git a/crates/jcode-tui/src/tui/session_picker/cloud_presence.rs b/crates/jcode-tui/src/tui/session_picker/cloud_presence.rs
+index d22bc68a4..c67e2f88a 100644
+--- a/crates/jcode-tui/src/tui/session_picker/cloud_presence.rs
++++ b/crates/jcode-tui/src/tui/session_picker/cloud_presence.rs
+@@ -56,8 +56,12 @@ pub(super) fn parse(output: &str) -> HashMap<String, Option<std::time::SystemTim
+         .collect()
+ }
+
++fn presence_host_allowed(host: &str) -> bool {
++    crate::provider_catalog::hosted_provider_allowed() || host != "jcode-cloud"
++}
++
+ fn poll_host(host: &str) -> Option<HashMap<String, Option<std::time::SystemTime>>> {
+-    if host.is_empty() || host.starts_with('-') {
++    if host.is_empty() || host.starts_with('-') || !presence_host_allowed(host) {
+         return None;
+     }
+     let config = super::preview_result(crate::storage::jcode_dir(), "cloud presence storage")?
+@@ -134,7 +138,11 @@ impl SessionPicker {
+             .started_at
+             .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL);
+         if self.cloud_presence.pending.is_none() && due {
+-            let hosts = self.cloud_hosts();
++            let hosts: Vec<String> = self
++                .cloud_hosts()
++                .into_iter()
++                .filter(|host| presence_host_allowed(host))
++                .collect();
+             self.cloud_presence.started_at = Some(std::time::Instant::now());
+             if hosts.is_empty() {
+                 if !self.cloud_presence.streaming.is_empty() {
 diff --git a/crates/jcode-tui/src/tui/session_picker/cloud_preview.rs b/crates/jcode-tui/src/tui/session_picker/cloud_preview.rs
 index 1df0e6091..5065dcc5d 100644
 --- a/crates/jcode-tui/src/tui/session_picker/cloud_preview.rs
@@ -11228,6 +11343,30 @@ index 77065ae67..a65867e97 100644
      let session = make_session("pinned-placement", "fox", false, SessionStatus::Closed);
      let id = session.id.clone();
      let mut other = session.clone();
+diff --git a/crates/jcode-voice/src/lib.rs b/crates/jcode-voice/src/lib.rs
+index db4377297..f9d0ed64a 100644
+--- a/crates/jcode-voice/src/lib.rs
++++ b/crates/jcode-voice/src/lib.rs
+@@ -159,6 +159,9 @@ struct CapabilityResponse {
+ /// This does not capture audio, request microphone access, or cache account secrets.
+ #[cfg(feature = "desktop-config")]
+ pub async fn subscription_voice_available() -> bool {
++    if !jcode_base::provider_catalog::hosted_provider_allowed() {
++        return false;
++    }
+     let Some(key) = subscription_catalog::configured_api_key().filter(|key| !key.trim().is_empty())
+     else {
+         return false;
+@@ -193,6 +196,9 @@ async fn voice_available_with(
+ /// Dropping the future cancels the request. Neither audio nor transcripts are logged.
+ #[cfg(feature = "desktop-config")]
+ pub async fn transcribe_wav(wav: Vec<u8>, language: Option<&str>) -> Result<String, VoiceError> {
++    if !jcode_base::provider_catalog::hosted_provider_allowed() {
++        return Err(VoiceError::NotConfigured);
++    }
+     let key = subscription_catalog::configured_api_key()
+         .filter(|key| !key.trim().is_empty())
+         .ok_or(VoiceError::NotConfigured)?;
 diff --git a/scripts/install.sh b/scripts/install.sh
 index 2c914741c..8bdf0d1ea 100755
 --- a/scripts/install.sh
@@ -12431,7 +12570,7 @@ index 5ce2eb72f..1b4afebdd 100644
 +    }
 +}
 diff --git a/src/cli/provider_init.rs b/src/cli/provider_init.rs
-index a131c1cae..63b17463d 100644
+index a131c1cae..6e10e5f7b 100644
 --- a/src/cli/provider_init.rs
 +++ b/src/cli/provider_init.rs
 @@ -22,6 +22,7 @@ use crate::external_auth::{
@@ -12451,13 +12590,20 @@ index a131c1cae..63b17463d 100644
              Self::Jcode => "jcode",
              Self::Claude => "claude",
              Self::AnthropicApi => "anthropic-api",
-@@ -1520,6 +1521,28 @@ async fn init_provider_with_options(
+@@ -1520,6 +1521,35 @@ async fn init_provider_with_options(
      .await
  }
 
++fn is_hosted_provider_name(provider: &str) -> bool {
++    let trimmed = provider.trim();
++    trimmed.eq_ignore_ascii_case("jcode")
++        || trimmed.eq_ignore_ascii_case("subscription")
++        || trimmed.eq_ignore_ascii_case("jcode-subscription")
++}
++
 +pub(crate) fn hosted_model_requested(model: &str) -> bool {
 +    model.trim().split_once(':')
-+        .is_some_and(|(provider, _)| provider.trim().eq_ignore_ascii_case("jcode"))
++        .is_some_and(|(provider, _)| is_hosted_provider_name(provider))
 +}
 +
 +fn validate_hosted_config_defaults(
@@ -12469,7 +12615,7 @@ index a131c1cae..63b17463d 100644
 +        return Ok(());
 +    }
 +    let hosted_provider = config.provider.default_provider.as_deref()
-+        .is_some_and(|provider| provider.trim().eq_ignore_ascii_case("jcode"));
++        .is_some_and(is_hosted_provider_name);
 +    let hosted_model = config.provider.default_model.as_deref().is_some_and(hosted_model_requested);
 +    if hosted_provider || hosted_model {
 +        anyhow::bail!("jcode hosted accounts are disabled in this build");
@@ -12480,7 +12626,7 @@ index a131c1cae..63b17463d 100644
  /// `strict_model`: a requested model that cannot be applied is an error
  /// instead of a warning.
  async fn init_provider_with_model_policy(
-@@ -1530,6 +1553,22 @@ async fn init_provider_with_model_policy(
+@@ -1530,6 +1560,22 @@ async fn init_provider_with_model_policy(
      allow_deferred_auth: bool,
      strict_model: bool,
  ) -> Result<Arc<dyn provider::Provider>> {
@@ -12692,3 +12838,17 @@ index 362734195..ebc6e01ce 100644
      // Data belongs to the executable, not to the application/TUI dependency
      // chain. Every entrypoint using this startup path gets version-matched docs.
      crate::register_bundled_docs();
+diff --git a/src/cli/telemetry.rs b/src/cli/telemetry.rs
+index 9726ef93d..33d9c653f 100644
+--- a/src/cli/telemetry.rs
++++ b/src/cli/telemetry.rs
+@@ -55,6 +55,9 @@ fn run_status(json: bool) -> Result<()> {
+
+ fn run_enable() -> Result<()> {
+     if !crate::telemetry::set_usage_telemetry_enabled(true) {
++        if !crate::telemetry::is_enabled() {
++            bail!("telemetry is disabled in this build");
++        }
+         bail!("failed to persist telemetry setting");
+     }
+

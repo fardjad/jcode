@@ -52,6 +52,8 @@ cargo test -p jcode provider_setup --lib
 cargo test -p jcode-base private_config_raw_explicit_outcome_reports_repeated_requests_without_sibling_overreach --lib
 cargo test -p jcode-app-core private_config_set_preserves_links_and_reports_blocked_changes --lib
 bash scripts/test_install_conversion.sh
+cargo test -p jcode-setup-hints --lib
+cargo test -p jcode-app-core config_edit_notice --lib
 ---
  .../src/server/client_actions.rs              |   21 +-
  .../src/server/client_lifecycle.rs            |   20 +-
@@ -59,16 +61,19 @@ bash scripts/test_install_conversion.sh
  .../src/server/runtime_commands.rs            |   46 +-
  .../src/server/runtime_special_commands.rs    |   73 +-
  .../src/server/runtime_ssh_host.rs            |  104 +-
+ .../src/tool/config_edit_notice.rs            |   53 +-
  crates/jcode-base/src/config.rs               |   91 +-
  crates/jcode-base/src/config/change_report.rs |  203 ++-
  .../src/config/change_report_tests.rs         |  267 +++-
- crates/jcode-base/src/config/config_file.rs   |  779 ++++++++--
+ crates/jcode-base/src/config/config_file.rs   |  788 ++++++++--
  .../jcode-base/src/config/display_summary.rs  |   24 +
- crates/jcode-base/src/config/private_file.rs  |  980 +++++++++++++
- .../src/config/private_file_tests.rs          | 1297 +++++++++++++++++
+ crates/jcode-base/src/config/private_file.rs  |  980 ++++++++++++
+ .../src/config/private_file_tests.rs          | 1308 +++++++++++++++++
  crates/jcode-base/src/gateway/control.rs      |  112 +-
  .../src/protocol_tests/core_events.rs         |   66 +-
  crates/jcode-protocol/src/wire/events.rs      |    6 +
+ crates/jcode-setup-hints/src/lib.rs           |   70 +-
+ .../jcode-setup-hints/src/macos_terminal.rs   |    7 +-
  .../src/tui/app/auth_account_commands.rs      |  121 +-
  crates/jcode-tui/src/tui/app/commands.rs      |  187 ++-
  .../jcode-tui/src/tui/app/commands_colors.rs  |  120 +-
@@ -91,7 +96,7 @@ bash scripts/test_install_conversion.sh
  src/cli/hot_exec.rs                           |   39 +-
  src/cli/login.rs                              |   33 +-
  src/cli/login/tests.rs                        |   23 +
- 38 files changed, 5536 insertions(+), 497 deletions(-)
+ 41 files changed, 5652 insertions(+), 531 deletions(-)
  create mode 100644 crates/jcode-base/src/config/private_file.rs
  create mode 100644 crates/jcode-base/src/config/private_file_tests.rs
  create mode 100644 docs/CONFIGURATION.md
@@ -614,6 +619,102 @@ index 908667549..514d63c29 100644
      #[test]
      fn maintenance_results_are_host_owned_and_do_not_claim_reload() {
          let (session, event) = maintenance_event(crate::bus::SessionUpdateStatus::ReadyToReload {
+diff --git a/crates/jcode-app-core/src/tool/config_edit_notice.rs b/crates/jcode-app-core/src/tool/config_edit_notice.rs
+index 8202519d1..5db5fbc5f 100644
+--- a/crates/jcode-app-core/src/tool/config_edit_notice.rs
++++ b/crates/jcode-app-core/src/tool/config_edit_notice.rs
+@@ -32,12 +32,21 @@ fn is_active_config_file(path: &Path) -> bool {
+     comparable(path) == comparable(&config_path)
+ }
+
++fn is_active_private_config_file(path: &Path) -> bool {
++    let Some(private_path) = crate::config::Config::private_path() else {
++        return false;
++    };
++    comparable(path) == comparable(&private_path)
++}
++
+ /// Report appended to a tool result after a write to the active config file.
+ ///
+ /// Returns `None` for non-config files and for edits that changed no settings
+ /// (comments or formatting), so ordinary writes stay untouched.
+ pub fn config_edit_notice(path: &Path, before: &str, after: &str) -> Option<String> {
+-    if !is_active_config_file(path) {
++    let is_main = is_active_config_file(path);
++    let is_private = !is_main && is_active_private_config_file(path);
++    if !is_main && !is_private {
+         return None;
+     }
+     // Force the next config() call to re-read instead of waiting out the
+@@ -57,7 +66,11 @@ pub fn config_edit_notice(path: &Path, before: &str, after: &str) -> Option<Stri
+         ));
+     }
+
+-    let summary = crate::config::change_report::summarize_toml_change(before, after)?;
++    let summary = if is_private {
++        crate::config::change_report::summarize_private_change_labels(before, after)?
++    } else {
++        crate::config::change_report::summarize_toml_change(before, after)?
++    };
+     Some(format!("\n\n{summary}"))
+ }
+
+@@ -87,29 +100,45 @@ fn read_config_text(path: &Path) -> String {
+ pub struct ConfigEditWatch {
+     path: Option<std::path::PathBuf>,
+     before: String,
++    private_path: Option<std::path::PathBuf>,
++    private_before: String,
+ }
+
+ impl ConfigEditWatch {
+-    /// Snapshot the active config file before a tool runs.
++    /// Snapshot the active config files before a tool runs.
+     pub fn begin() -> Self {
+         let path = crate::config::Config::path();
+         let before = match path.as_deref() {
+             Some(path) => read_config_text(path),
+             None => String::new(),
+         };
+-        Self { path, before }
++        let private_path = crate::config::Config::private_path();
++        let private_before = match private_path.as_deref() {
++            Some(path) => read_config_text(path),
++            None => String::new(),
++        };
++        Self {
++            path,
++            before,
++            private_path,
++            private_before,
++        }
+     }
+
+-    /// Append a change report if the config file changed while the tool ran.
++    /// Append a change report if either config file changed while the tool ran.
+     pub fn finish(self, body: &mut String) {
+-        let Some(path) = self.path else {
+-            return;
+-        };
+-        let after = read_config_text(&path);
+-        if after == self.before {
+-            return;
++        if let Some(path) = self.path {
++            let after = read_config_text(&path);
++            if after != self.before {
++                append_config_edit_notice(body, &path, &self.before, &after);
++            }
++        }
++        if let Some(private_path) = self.private_path {
++            let after = read_config_text(&private_path);
++            if after != self.private_before {
++                append_config_edit_notice(body, &private_path, &self.private_before, &after);
++            }
+         }
+-        append_config_edit_notice(body, &path, &self.before, &after);
+     }
+ }
+
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
 index 32e397012..9beb5ecd2 100644
 --- a/crates/jcode-base/src/config.rs
@@ -1376,7 +1477,7 @@ index 90e07b535..e9c96be47 100644
 +    });
 +}
 diff --git a/crates/jcode-base/src/config/config_file.rs b/crates/jcode-base/src/config/config_file.rs
-index c30e07d2a..bddd00096 100644
+index c30e07d2a..baaa76bd9 100644
 --- a/crates/jcode-base/src/config/config_file.rs
 +++ b/crates/jcode-base/src/config/config_file.rs
 @@ -4,8 +4,9 @@ use std::path::PathBuf;
@@ -1411,7 +1512,7 @@ index c30e07d2a..bddd00096 100644
      }
 
      /// Get the config file path
-@@ -28,75 +38,255 @@ impl Config {
+@@ -28,75 +38,264 @@ impl Config {
 
      /// Load config from file, with environment variable overrides
      pub fn load() -> Self {
@@ -1498,6 +1599,15 @@ index c30e07d2a..bddd00096 100644
 +
 +        let mut merged = main_doc.clone().unwrap_or_default();
 +        if let Some(private_doc) = &private_doc {
++            if private_doc
++                .get("display")
++                .and_then(toml::Value::as_table)
++                .is_some_and(|d| d.contains_key("diff_mode") && !d.contains_key("show_diffs"))
++                && let Some(main_display) =
++                    merged.get_mut("display").and_then(toml::Value::as_table_mut)
++            {
++                main_display.remove("show_diffs");
++            }
 +            super::private_file::merge_tables(&mut merged, private_doc);
 +        }
 +
@@ -1688,7 +1798,7 @@ index c30e07d2a..bddd00096 100644
      }
 
      /// Mark the process-cached config as stale and notify dependent caches.
-@@ -111,200 +301,430 @@ impl Config {
+@@ -111,200 +310,430 @@ impl Config {
 
      /// Persist a worker-model default (`/agents global`). None clears it.
      pub fn set_agent_model_default(target: &str, model: Option<&str>) -> anyhow::Result<()> {
@@ -2205,7 +2315,7 @@ index c30e07d2a..bddd00096 100644
      }
 
      /// Persist the baked global launch-hotkey mapping.
-@@ -316,16 +736,32 @@ impl Config {
+@@ -316,16 +745,32 @@ impl Config {
          entries: Vec<jcode_config_types::LaunchHotkeyEntry>,
          enabled: bool,
      ) -> anyhow::Result<()> {
@@ -2240,7 +2350,7 @@ index c30e07d2a..bddd00096 100644
      }
 
      /// One-time bake of per-repo launch hotkeys from session history.
-@@ -509,9 +945,18 @@ impl Config {
+@@ -509,9 +954,18 @@ impl Config {
          if content.ends_with('\n') {
              new_content.push('\n');
          }
@@ -2260,7 +2370,7 @@ index c30e07d2a..bddd00096 100644
                  write_marker();
                  crate::logging::info(
                      "Migrated legacy swarm_spawn_mode \"visible\" to \"inline\" in config.toml",
-@@ -594,9 +1039,18 @@ impl Config {
+@@ -594,9 +1048,18 @@ impl Config {
          if content.ends_with('\n') {
              new_content.push('\n');
          }
@@ -2280,7 +2390,7 @@ index c30e07d2a..bddd00096 100644
                  write_marker();
                  crate::logging::info(
                      "Migrated idle_animation \"true\" to \"false\" in config.toml",
-@@ -661,15 +1115,15 @@ impl Config {
+@@ -661,15 +1124,15 @@ impl Config {
      /// cannot use the throttled [`config()`] snapshot. Re-parsing config.toml
      /// on every call was the alternative, and a single auth probe makes a dozen
      /// of these checks (~0.5ms of TOML parsing each, on the TUI's first frame).
@@ -2301,7 +2411,7 @@ index c30e07d2a..bddd00096 100644
              std::env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
          );
          if let Ok(guard) = TRUSTED_EXTERNAL_AUTH_MEMO.lock()
-@@ -722,6 +1176,17 @@ impl Config {
+@@ -722,6 +1185,17 @@ impl Config {
      }
 
      pub fn allow_external_auth_source(source_id: &str) -> anyhow::Result<()> {
@@ -2319,7 +2429,7 @@ index c30e07d2a..bddd00096 100644
          let source_id = Self::normalize_external_auth_source_id(source_id);
          if source_id.is_empty() {
              anyhow::bail!("External auth source id cannot be empty");
-@@ -737,20 +1202,34 @@ impl Config {
+@@ -737,20 +1211,34 @@ impl Config {
              cfg.auth.trusted_external_sources.push(source_id.clone());
              cfg.auth.trusted_external_sources.sort();
              cfg.auth.trusted_external_sources.dedup();
@@ -2360,7 +2470,7 @@ index c30e07d2a..bddd00096 100644
          let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
          let mut cfg = Self::load_for_update()?;
          if !cfg
-@@ -762,19 +1241,34 @@ impl Config {
+@@ -762,19 +1250,34 @@ impl Config {
              cfg.auth.trusted_external_source_paths.push(entry.clone());
              cfg.auth.trusted_external_source_paths.sort();
              cfg.auth.trusted_external_source_paths.dedup();
@@ -2401,7 +2511,7 @@ index c30e07d2a..bddd00096 100644
          let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
          let mut cfg = Self::load_for_update()?;
          let before = cfg.auth.trusted_external_source_paths.len();
-@@ -782,21 +1276,33 @@ impl Config {
+@@ -782,21 +1285,33 @@ impl Config {
              .trusted_external_source_paths
              .retain(|value| !value.trim().eq_ignore_ascii_case(&entry));
          if cfg.auth.trusted_external_source_paths.len() != before {
@@ -2438,7 +2548,7 @@ index c30e07d2a..bddd00096 100644
          }
          let mut cfg = Self::load_for_update()?;
          let before = cfg.auth.trusted_external_sources.len();
-@@ -804,13 +1310,14 @@ impl Config {
+@@ -804,13 +1319,14 @@ impl Config {
              .trusted_external_sources
              .retain(|value| !value.trim().eq_ignore_ascii_case(&source_id));
          if cfg.auth.trusted_external_sources.len() != before {
@@ -3479,10 +3589,10 @@ index 000000000..98a42e875
 +}
 diff --git a/crates/jcode-base/src/config/private_file_tests.rs b/crates/jcode-base/src/config/private_file_tests.rs
 new file mode 100644
-index 000000000..37269dfa5
+index 000000000..280695785
 --- /dev/null
 +++ b/crates/jcode-base/src/config/private_file_tests.rs
-@@ -0,0 +1,1297 @@
+@@ -0,0 +1,1308 @@
 +//! Tests for optional `config.private.toml` loading, merging, safe errors,
 +//! main-only saving, override notices, symlinks, and cache fingerprints.
 +//!
@@ -4741,6 +4851,17 @@ index 000000000..37269dfa5
 +}
 +
 +#[test]
++fn private_config_diff_mode_overrides_main_legacy_show_diffs() {
++    let _lock = crate::storage::lock_test_env();
++    let (home, _guard) = isolated_home();
++    let _diff_env = EnvGuard::remove("JCODE_DIFF_MODE");
++    std::fs::write(main_path(home.path()), "[display]\nshow_diffs = false\n").unwrap();
++    std::fs::write(private_path(home.path()), "[display]\ndiff_mode = 'inline'\n").unwrap();
++    let config = Config::load_strict().unwrap();
++    assert_eq!(config.display.diff_mode, DiffDisplayMode::Inline);
++}
++
++#[test]
 +fn private_config_modern_diff_update_removes_main_legacy_override() {
 +    let _lock = crate::storage::lock_test_env();
 +    let (home, _guard) = isolated_home();
@@ -5032,11 +5153,137 @@ index 415c75e24..22749e2bb 100644
      },
 
      /// Streaming text delta
+diff --git a/crates/jcode-setup-hints/src/lib.rs b/crates/jcode-setup-hints/src/lib.rs
+index 64d55a04a..fcfb690e4 100644
+--- a/crates/jcode-setup-hints/src/lib.rs
++++ b/crates/jcode-setup-hints/src/lib.rs
+@@ -311,11 +311,42 @@ fn mac_hotkey_plan_file() -> Result<PathBuf> {
+     Ok(mac_hotkey_support_dir()?.join("plan.json"))
+ }
+
+-/// Load the `[launch_hotkeys]` table from `~/.jcode/config.toml`.
++fn merge_toml_tables(base: &mut toml::Table, overlay: toml::Table) {
++    for (key, value) in overlay {
++        match (base.get_mut(&key), value) {
++            (Some(toml::Value::Table(base_table)), toml::Value::Table(overlay_table)) => {
++                merge_toml_tables(base_table, overlay_table);
++            }
++            (_, value) => {
++                base.insert(key, value);
++            }
++        }
++    }
++}
++
++pub(crate) fn read_merged_config_table(dir: &std::path::Path) -> Option<toml::Table> {
++    let main_text = std::fs::read_to_string(dir.join("config.toml")).ok();
++    let private_text = std::fs::read_to_string(dir.join("config.private.toml")).ok();
++    if main_text.is_none() && private_text.is_none() {
++        return None;
++    }
++    let mut merged = match main_text {
++        Some(text) => toml::from_str::<toml::Table>(&text).ok()?,
++        None => toml::Table::new(),
++    };
++    if let Some(text) = private_text {
++        let overlay = toml::from_str::<toml::Table>(&text).ok()?;
++        merge_toml_tables(&mut merged, overlay);
++    }
++    Some(merged)
++}
++
++/// Load the `[launch_hotkeys]` table from `~/.jcode/config.toml` and optional
++/// `~/.jcode/config.private.toml`.
+ ///
+-/// Returns the default (empty -> built-in 3 hotkeys) when the file is missing or
+-/// the section is absent. Best-effort: a malformed config falls back to default
+-/// rather than blocking hotkey install.
++/// Returns the default (empty -> built-in 3 hotkeys) when the files are missing
++/// or the section is absent. Best-effort: a malformed config falls back to
++/// default rather than blocking hotkey install.
+ fn load_launch_hotkeys_config() -> jcode_config_types::LaunchHotkeysConfig {
+     #[derive(serde::Deserialize, Default)]
+     struct Wrapper {
+@@ -326,22 +357,22 @@ fn load_launch_hotkeys_config() -> jcode_config_types::LaunchHotkeysConfig {
+         return Default::default();
+     };
+     let path = dir.join("config.toml");
++    let private_path = dir.join("config.private.toml");
+     // Startup calls this several times (hotkey notice, resolve, install
+-    // checks), each a full TOML parse of config.toml. Memoize on the file's
+-    // path, mtime and length so edits are still picked up immediately.
+-    type Key = (
+-        std::path::PathBuf,
+-        Option<std::time::SystemTime>,
+-        Option<u64>,
+-    );
++    // checks), each a full TOML parse of config.toml. Memoize on both files'
++    // paths, mtimes and lengths so edits are still picked up immediately.
++    type FileStamp = (Option<std::time::SystemTime>, Option<u64>);
++    type Key = (std::path::PathBuf, FileStamp, FileStamp);
+     static MEMO: std::sync::Mutex<Option<(Key, jcode_config_types::LaunchHotkeysConfig)>> =
+         std::sync::Mutex::new(None);
+-    let metadata = std::fs::metadata(&path).ok();
+-    let key: Key = (
+-        path.clone(),
+-        metadata.as_ref().and_then(|meta| meta.modified().ok()),
+-        metadata.as_ref().map(std::fs::Metadata::len),
+-    );
++    let stamp = |p: &std::path::Path| -> FileStamp {
++        let meta = std::fs::metadata(p).ok();
++        (
++            meta.as_ref().and_then(|m| m.modified().ok()),
++            meta.as_ref().map(std::fs::Metadata::len),
++        )
++    };
++    let key: Key = (path.clone(), stamp(&path), stamp(&private_path));
+     if !cfg!(test)
+         && let Ok(guard) = MEMO.lock()
+         && let Some((cached_key, config)) = guard.as_ref()
+@@ -349,10 +380,11 @@ fn load_launch_hotkeys_config() -> jcode_config_types::LaunchHotkeysConfig {
+     {
+         return config.clone();
+     }
+-    let Ok(text) = std::fs::read_to_string(&path) else {
++    let Some(merged) = read_merged_config_table(&dir) else {
+         return Default::default();
+     };
+-    let config = toml::from_str::<Wrapper>(&text)
++    let config = toml::Value::Table(merged)
++        .try_into::<Wrapper>()
+         .map(|w| w.launch_hotkeys)
+         .unwrap_or_default();
+     if let Ok(mut guard) = MEMO.lock() {
+diff --git a/crates/jcode-setup-hints/src/macos_terminal.rs b/crates/jcode-setup-hints/src/macos_terminal.rs
+index 6172bcb45..9e49a3ae8 100644
+--- a/crates/jcode-setup-hints/src/macos_terminal.rs
++++ b/crates/jcode-setup-hints/src/macos_terminal.rs
+@@ -105,7 +105,8 @@ pub(super) fn effective_macos_terminal() -> MacTerminalKind {
+         .unwrap_or_else(detect_macos_terminal)
+ }
+
+-/// Read `[terminal] preferred` from `~/.jcode/config.toml`, if present and valid.
++/// Read `[terminal] preferred` from `~/.jcode/config.toml` and optional
++/// `~/.jcode/config.private.toml`, if present and valid.
+ fn config_preferred_macos_terminal() -> Option<MacTerminalKind> {
+     #[derive(Deserialize, Default)]
+     struct Wrapper {
+@@ -113,8 +114,8 @@ fn config_preferred_macos_terminal() -> Option<MacTerminalKind> {
+         terminal: jcode_config_types::TerminalConfig,
+     }
+     let dir = storage::jcode_dir().ok()?;
+-    let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
+-    let wrapper = toml::from_str::<Wrapper>(&text).ok()?;
++    let merged = crate::read_merged_config_table(&dir)?;
++    let wrapper = toml::Value::Table(merged).try_into::<Wrapper>().ok()?;
+     let preferred = wrapper.terminal.preferred?;
+     MacTerminalKind::from_cli_value(&preferred)
+ }
 diff --git a/crates/jcode-tui/src/tui/app/auth_account_commands.rs b/crates/jcode-tui/src/tui/app/auth_account_commands.rs
-index edf1cda06..bb692b155 100644
+index e66535ed6..51d98b100 100644
 --- a/crates/jcode-tui/src/tui/app/auth_account_commands.rs
 +++ b/crates/jcode-tui/src/tui/app/auth_account_commands.rs
-@@ -827,8 +827,13 @@ fn save_default_provider_setting(app: &mut App, provider: Option<&str>) {
+@@ -835,8 +835,13 @@ fn save_default_provider_setting(app: &mut App, provider: Option<&str>) {
              return;
          }
      };
@@ -5052,7 +5299,7 @@ index edf1cda06..bb692b155 100644
              let label = provider.as_deref().unwrap_or("auto");
              app.set_status_notice(format!("Default provider: {}", label));
              app.push_display_message(DisplayMessage::system(format!(
-@@ -844,8 +849,11 @@ fn save_default_provider_setting(app: &mut App, provider: Option<&str>) {
+@@ -852,8 +857,11 @@ fn save_default_provider_setting(app: &mut App, provider: Option<&str>) {
  }
 
  fn save_default_model_setting(app: &mut App, model: Option<&str>) {
@@ -5066,7 +5313,7 @@ index edf1cda06..bb692b155 100644
              let label = model.unwrap_or("(provider default)");
              app.set_status_notice(format!("Default model: {}", label));
              app.push_display_message(DisplayMessage::system(format!(
-@@ -868,14 +876,36 @@ fn save_openai_transport_setting_local(app: &mut App, value: Option<&str>) {
+@@ -876,14 +884,36 @@ fn save_openai_transport_setting_local(app: &mut App, value: Option<&str>) {
          ));
          return;
      }
@@ -5111,7 +5358,7 @@ index edf1cda06..bb692b155 100644
          }
          Err(err) => app.push_display_message(DisplayMessage::error(format!(
              "Failed to save OpenAI transport: {}",
-@@ -906,8 +936,17 @@ fn save_openai_effort_setting_local(app: &mut App, value: Option<&str>) {
+@@ -914,8 +944,17 @@ fn save_openai_effort_setting_local(app: &mut App, value: Option<&str>) {
          )));
          return;
      }
@@ -5131,7 +5378,7 @@ index edf1cda06..bb692b155 100644
              let label = value.unwrap_or("(provider default)");
              app.set_status_notice(format!("Effort: {}", label));
              app.push_display_message(DisplayMessage::system(format!(
-@@ -928,15 +967,37 @@ pub(crate) fn save_openai_fast_setting_local(app: &mut App, enabled: bool) {
+@@ -936,15 +975,37 @@ pub(crate) fn save_openai_fast_setting_local(app: &mut App, enabled: bool) {
      // "/fast default off" look like it never saved anything (issue #506). The
      // OpenAI runtime already treats "off" as disabling the tier.
      let value = if enabled { "priority" } else { "off" };
@@ -5178,7 +5425,7 @@ index edf1cda06..bb692b155 100644
          }
          Err(err) => app.push_display_message(DisplayMessage::error(format!(
              "Failed to save OpenAI fast mode: {}",
-@@ -962,11 +1023,19 @@ fn save_copilot_premium_setting(app: &mut App, mode: Option<&str>) {
+@@ -970,11 +1031,19 @@ fn save_copilot_premium_setting(app: &mut App, mode: Option<&str>) {
      };
      app.provider.set_premium_mode(premium_mode);
      let result = match mode {
@@ -5202,7 +5449,7 @@ index edf1cda06..bb692b155 100644
                  PremiumMode::Normal => "normal",
                  PremiumMode::OnePerSession => "one premium per session",
 diff --git a/crates/jcode-tui/src/tui/app/commands.rs b/crates/jcode-tui/src/tui/app/commands.rs
-index ae98df795..7d6ae4977 100644
+index 7ef721da8..1be0206d9 100644
 --- a/crates/jcode-tui/src/tui/app/commands.rs
 +++ b/crates/jcode-tui/src/tui/app/commands.rs
 @@ -2780,6 +2780,50 @@ fn parse_on_off_value(raw: &str) -> Option<bool> {

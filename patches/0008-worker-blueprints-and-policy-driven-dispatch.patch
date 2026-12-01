@@ -119,8 +119,8 @@ cargo test -p jcode-pdf --lib
 cargo test -p jcode-swarm-core --lib
 ---
  Cargo.lock                                    |    1 +
- crates/jcode-app-core/src/agent.rs            |  471 +++-
- .../src/agent/conversation_reset.rs           |   33 +-
+ crates/jcode-app-core/src/agent.rs            |  509 +++-
+ .../src/agent/conversation_reset.rs           |   41 +-
  crates/jcode-app-core/src/agent/prompting.rs  |   25 +-
  .../src/agent/response_recovery.rs            |   33 +
  .../src/agent/session_restore.rs              |   16 +-
@@ -179,7 +179,7 @@ cargo test -p jcode-swarm-core --lib
  .../jcode-app-core/src/server/debug_tests.rs  |    2 +
  .../src/server/dispatch_observer.rs           |  539 ++++
  .../src/server/dispatcher/mod.rs              |  454 ++++
- .../src/server/dispatcher/runtime.rs          |  438 ++++
+ .../src/server/dispatcher/runtime.rs          |  441 ++++
  .../src/server/dispatcher/runtime_store.rs    |  681 +++++
  .../src/server/dispatcher/runtime_tests.rs    | 2235 +++++++++++++++++
  .../src/server/dispatcher/tests.rs            |  381 +++
@@ -212,7 +212,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
- crates/jcode-app-core/src/tool/blueprint.rs   | 1257 +++++++++
+ crates/jcode-app-core/src/tool/blueprint.rs   | 1258 ++++++++++
  .../src/tool/blueprint_tests.rs               | 1706 +++++++++++++
  crates/jcode-app-core/src/tool/check.rs       |   76 +
  crates/jcode-app-core/src/tool/codemode.rs    |   14 +-
@@ -272,7 +272,7 @@ cargo test -p jcode-swarm-core --lib
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 154 files changed, 24485 insertions(+), 435 deletions(-)
+ 154 files changed, 24534 insertions(+), 436 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/mod.rs
@@ -305,7 +305,7 @@ index fdd7417e3..a56e24575 100644
   "open",
   "proctitle",
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
-index 82a875b1f..d6cc5b46b 100644
+index 82a875b1f..1a16e6a18 100644
 --- a/crates/jcode-app-core/src/agent.rs
 +++ b/crates/jcode-app-core/src/agent.rs
 @@ -83,6 +83,123 @@ const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
@@ -749,7 +749,7 @@ index 82a875b1f..d6cc5b46b 100644
          agent.session.model = Some(agent.provider_model());
          agent.session.provider_key = agent.provider_key_for_new_session();
          agent.reconcile_explicit_provider_pin_route();
-@@ -661,7 +1014,19 @@ impl Agent {
+@@ -661,13 +1014,40 @@ impl Agent {
          session: Session,
          allowed_tools: Option<HashSet<String>>,
      ) -> Self {
@@ -770,7 +770,29 @@ index 82a875b1f..d6cc5b46b 100644
              crate::config::ToolSelection {
                  allowed_tools: Some(allowed_tools),
                  disabled_tools: HashSet::new(),
-@@ -676,6 +1041,15 @@ impl Agent {
+             }
+         } else {
+-            crate::config::config().tools.selection()
++            let is_root = session.parent_id.is_none();
++            let swarm_enabled = crate::config::config().features.swarm;
++            let global = crate::config::config().tools.selection();
++            crate::config::ToolSelection {
++                allowed_tools: effective_root_allowed_tools(
++                    &registry,
++                    global.allowed_tools,
++                    swarm_enabled,
++                    is_root,
++                ),
++                disabled_tools: effective_root_disabled_tools(
++                    global.disabled_tools,
++                    swarm_enabled,
++                    is_root,
++                ),
++            }
+         };
+         let mut agent = Self::build_base(
+             provider,
+@@ -676,6 +1056,15 @@ impl Agent {
              tool_selection.allowed_tools,
              tool_selection.disabled_tools,
          );
@@ -786,7 +808,7 @@ index 82a875b1f..d6cc5b46b 100644
          // begin_concurrency_tracking below writes the presence markers.
          agent.session.mark_active_unregistered();
          if agent.session.provider_key.is_none() {
-@@ -1179,6 +1553,93 @@ impl Agent {
+@@ -1179,6 +1568,114 @@ impl Agent {
          &self.session.id
      }
 
@@ -797,9 +819,28 @@ index 82a875b1f..d6cc5b46b 100644
 +        self.session = session;
 +        self.internal_command_handle = self.internal_command_handle.as_ref()
 +            .and_then(|handle| handle.rebind(&self.session.id));
-+        self.coordinator_prompt = if self.session.parent_id.is_none()
-+            && coordinator_policy_active(self.swarm_enabled)
-+        {
++        let selection = crate::config::config().tools.selection();
++        let is_root = self.session.parent_id.is_none()
++            && self.session.worker_blueprint_policy.is_none();
++        if is_root {
++            self.base_allowed_tools = effective_root_allowed_tools(
++                &self.registry,
++                selection.allowed_tools,
++                self.swarm_enabled,
++                true,
++            );
++            self.base_disabled_tools = effective_root_disabled_tools(
++                selection.disabled_tools.clone(),
++                self.swarm_enabled,
++                true,
++            );
++            self.global_disabled_tools = selection.disabled_tools;
++        } else {
++            self.base_allowed_tools = selection.allowed_tools;
++            self.base_disabled_tools = selection.disabled_tools.clone();
++            self.global_disabled_tools = selection.disabled_tools;
++        }
++        self.coordinator_prompt = if is_root && coordinator_policy_active(self.swarm_enabled) {
 +            load_coordinator_prompt_body()
 +        } else {
 +            None
@@ -840,6 +881,8 @@ index 82a875b1f..d6cc5b46b 100644
 +            self.global_disabled_tools = previous.global_disabled_tools.clone();
 +            self.swarm_enabled = previous.swarm_enabled;
 +            self.coordinator_prompt = None;
++        } else if self.swarm_enabled != previous.swarm_enabled {
++            self.set_swarm_enabled(previous.swarm_enabled);
 +        }
 +        self.extraction_scope = previous.extraction_scope.clone();
 +        let policy = self.session.worker_blueprint_policy.clone();
@@ -881,20 +924,23 @@ index 82a875b1f..d6cc5b46b 100644
      /// restored sessions. It must not set the CLI canary/reload flags.
      pub fn is_desktop_selfdev(&self) -> bool {
 diff --git a/crates/jcode-app-core/src/agent/conversation_reset.rs b/crates/jcode-app-core/src/agent/conversation_reset.rs
-index 7aeb0ff29..f4ef5d066 100644
+index 7aeb0ff29..decf35d9a 100644
 --- a/crates/jcode-app-core/src/agent/conversation_reset.rs
 +++ b/crates/jcode-app-core/src/agent/conversation_reset.rs
-@@ -7,6 +7,9 @@ impl Agent {
+@@ -7,6 +7,12 @@ impl Agent {
          let preserve_testing_build = self.session.testing_build.clone();
          let preserve_debug = self.session.is_debug;
          let preserve_working_dir = self.session.working_dir.clone();
 +        let preserve_parent_id = self.session.parent_id.clone();
 +        let preserve_worker_policy = self.session.worker_blueprint_policy.clone();
 +        let preserve_extraction_scope = self.extraction_scope.clone();
++        let preserve_base_allowed = self.base_allowed_tools.clone();
++        let preserve_base_disabled = self.base_disabled_tools.clone();
++        let preserve_global_disabled = self.global_disabled_tools.clone();
 
          self.session.mark_closed();
          self.finish_concurrency_tracking();
-@@ -21,16 +24,34 @@ impl Agent {
+@@ -21,16 +27,39 @@ impl Agent {
          new_session.testing_build = preserve_testing_build;
          new_session.is_debug = preserve_debug;
          new_session.working_dir = preserve_working_dir;
@@ -904,6 +950,11 @@ index 7aeb0ff29..f4ef5d066 100644
 
 -        self.session = new_session;
 +        self.replace_session(new_session);
++        if self.session.parent_id.is_some() || self.session.worker_blueprint_policy.is_some() {
++            self.base_allowed_tools = preserve_base_allowed;
++            self.base_disabled_tools = preserve_base_disabled;
++            self.global_disabled_tools = preserve_global_disabled;
++        }
 +        self.extraction_scope = preserve_extraction_scope;
          self.provider.set_session_id(&self.session.id);
          self.begin_concurrency_tracking();
@@ -1126,7 +1177,7 @@ index a3c5907ee..939efa126 100644
      .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
      tokio::select! {
 diff --git a/crates/jcode-app-core/src/agent/turn_execution.rs b/crates/jcode-app-core/src/agent/turn_execution.rs
-index ebc701f71..dfdd5699a 100644
+index ebc701f71..f94b0f6cf 100644
 --- a/crates/jcode-app-core/src/agent/turn_execution.rs
 +++ b/crates/jcode-app-core/src/agent/turn_execution.rs
 @@ -17,15 +17,55 @@ impl Agent {
@@ -1291,7 +1342,7 @@ index ebc701f71..dfdd5699a 100644
 +            return;
 +        }
 +        self.swarm_enabled = enabled;
-+        if self.session.parent_id.is_none() {
++        if self.session.parent_id.is_none() && self.session.worker_blueprint_policy.is_none() {
 +            let selection = crate::config::config().tools.selection();
 +            self.base_allowed_tools = super::effective_root_allowed_tools(
 +                &self.registry,
@@ -1311,11 +1362,11 @@ index ebc701f71..dfdd5699a 100644
 +                self.fail_closed_tool_policy();
 +            }
 +            // Load or clear the coordinator prompt for root sessions.
-+            if enabled {
-+                self.coordinator_prompt = super::load_coordinator_prompt_body();
++            self.coordinator_prompt = if super::coordinator_policy_active(enabled) {
++                super::load_coordinator_prompt_body()
 +            } else {
-+                self.coordinator_prompt = None;
-+            }
++                None
++            };
 +        }
 +        self.locked_tools = None;
 +        self.cache_tracker.reset();
@@ -11185,10 +11236,10 @@ index 000000000..e8596995d
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..03fdeec7e
+index 000000000..2f727d65c
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,441 @@
 +//! Server adapter for dispatcher owners and bounded blocker consultations.
 +
 +use super::runtime_store::{DispatchOperation, Phase, RuntimeStore, TaskInput, WorkerSnapshot};
@@ -11456,6 +11507,9 @@ index 000000000..03fdeec7e
 +                        ensure!(!crate::tool::tool_name_is_disabled(&denied, name)
 +                            && allowed.as_ref().is_none_or(|set| crate::tool::tool_name_is_allowed(set, name)), "assistance lacks owner-authorized tool {name}");
 +                    }
++                    if !input.checks.is_empty() {
++                        ensure!(!crate::tool::tool_name_is_disabled(&denied, "check"), "assistance lacks owner-authorized tool check");
++                    }
 +                    operation = self.store.reserve_assistance(&resolved, snapshot)?;
 +                    let actor = operation.actors.iter().find(|actor| actor.session_id == operation.active_session_id).context("assistance actor missing")?;
 +                    let purpose = actor.purpose.as_ref().context("assistance purpose missing")?;
@@ -11575,7 +11629,7 @@ index 000000000..03fdeec7e
 +
 +fn worker_prompt(_snapshot: &WorkerSnapshot, input: &serde_json::Value, checks: &[super::runtime_store::DeclaredCheck], _session: &str, _turn_serial: u64, assistance: bool) -> Result<String> {
 +    let purpose = if assistance { "Task purpose: blocker assistance. Diagnose or resolve only this blocker and hand substantial remaining work back. Use outer status resolved for a resolution." } else { "Task purpose: task owner. Completed means ready for coordinator acceptance, not independently verified." };
-+    Ok(format!("## Task\n\n{}\n\n{}\nDeclared verification checks: {}\nUse the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker. Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include a structured blocker only for outer blocked; when no checks ran, explain why in blocker.no_check_reason.\n", serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?))
++    Ok(format!("## Task\n\n{}\n\n{}\nDeclared verification checks: {}\nUse the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker. Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include a structured blocker only for outer blocked; on outer blocked, if blocker.checks is empty, explain why in blocker.no_check_reason. For completed or resolved reports without checks, leave result.checks empty.\n", serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?))
 +}
 +
 +pub(crate) fn resolve_configured(input: &TaskInput) -> Result<(Policy, WorkerSnapshot)> {
@@ -11592,18 +11646,18 @@ index 000000000..03fdeec7e
 +    let mut snapshots = std::collections::BTreeMap::new();
 +    for worker in &policy.workers {
 +    let bp = registry.registry.get(worker).with_context(|| format!("routing references unavailable or invalid worker {worker}"))?;
-+    let original = bp.output_schema.as_ref().context("worker output schema missing")?.value.clone();
-+    let model = bp.model.as_ref().filter(|m| !m.trim().is_empty() && m.as_str() != "inherit").context("worker requires a concrete model")?.clone();
++    let original = bp.output_schema.as_ref().with_context(|| format!("worker {worker} output schema missing"))?.value.clone();
++    let model = bp.model.as_ref().filter(|m| !m.trim().is_empty() && m.as_str() != "inherit").with_context(|| format!("worker {worker} requires a concrete model"))?.clone();
 +    let selection = config.tools.selection();
 +    ensure!(!selection.disabled_tools.contains("submit_report") && selection.allowed_tools.as_ref().is_none_or(|s| s.contains("submit_report")), "submit_report globally disallowed");
-+    ensure!(!bp.disabled_tools.as_ref().is_some_and(|v| v.iter().any(|s| s == "submit_report")) && bp.enabled_tools.as_ref().is_none_or(|v| v.iter().any(|s| s == "submit_report")), "worker submit_report disallowed");
-+    if !input.checks.is_empty() {
++    ensure!(!bp.disabled_tools.as_ref().is_some_and(|v| v.iter().any(|s| s == "submit_report")) && bp.enabled_tools.as_ref().is_none_or(|v| v.iter().any(|s| s == "submit_report")), "worker {worker} submit_report disallowed");
++    if !input.checks.is_empty() && worker == &input.worker {
 +        ensure!(!["check", "bash"].iter().any(|name| crate::tool::tool_name_is_disabled(&selection.disabled_tools, name)) && selection.allowed_tools.as_ref().is_none_or(|s| crate::tool::tool_name_is_allowed(s, "bash")), "native check or bash globally disallowed");
 +        let worker_disabled: std::collections::HashSet<String> = bp.disabled_tools.as_ref().map(|v| v.iter().cloned().collect()).unwrap_or_default();
 +        let worker_enabled: Option<std::collections::HashSet<String>> = bp.enabled_tools.as_ref().map(|v| v.iter().cloned().collect());
-+        ensure!(!["check", "bash"].iter().any(|name| crate::tool::tool_name_is_disabled(&worker_disabled, name)) && worker_enabled.as_ref().is_none_or(|s| crate::tool::tool_name_is_allowed(s, "bash")), "worker native check or bash disallowed");
++        ensure!(!["check", "bash"].iter().any(|name| crate::tool::tool_name_is_disabled(&worker_disabled, name)) && worker_enabled.as_ref().is_none_or(|s| crate::tool::tool_name_is_allowed(s, "bash")), "worker {worker} native check or bash disallowed");
 +    }
-+    let input_schema = bp.input_schema.as_ref().context("worker input schema missing")?;
++    let input_schema = bp.input_schema.as_ref().with_context(|| format!("worker {worker} input schema missing"))?;
 +    if worker == &input.worker { input_schema.validate(&worker_input(input)).map_err(anyhow::Error::msg)?; }
 +    let wrapper = report_schema(&original);
 +    crate::worker_blueprint::BlueprintSchema::new(wrapper.clone()).map_err(anyhow::Error::msg)?;
@@ -12316,7 +12370,7 @@ index 000000000..bc924c42e
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 new file mode 100644
-index 000000000..568db12c9
+index 000000000..69dcad0e2
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 @@ -0,0 +1,2235 @@
@@ -13028,8 +13082,8 @@ index 000000000..568db12c9
 +        )).await.unwrap();
 +        assert_eq!(replay.output, output.output);
 +    }
-+    let old_op = extraction_store.lookup(&old.owner_session_id, "m:old", "facts?", &[input_path.clone()]).unwrap().unwrap();
-+    let new_op = extraction_store.lookup(&new.owner_session_id, "m:new", "facts?", &[input_path.clone()]).unwrap().unwrap();
++    let old_op = extraction_store.lookup(&old.owner_session_id, "1:m:old", "facts?", &[input_path.clone()]).unwrap().unwrap();
++    let new_op = extraction_store.lookup(&new.owner_session_id, "1:m:new", "facts?", &[input_path.clone()]).unwrap().unwrap();
 +    match previous { Some(v) => crate::env::set_var("JCODE_HOME", v), None => crate::env::remove_var("JCODE_HOME") }
 +    crate::config::Config::invalidate_cache();
 +    assert_eq!(old_op.snapshot.model, "original-model");
@@ -16499,7 +16553,7 @@ index e3e49d9dc..83aa59694 100644
                  );
 diff --git a/crates/jcode-app-core/src/server/internal_command.rs b/crates/jcode-app-core/src/server/internal_command.rs
 new file mode 100644
-index 000000000..014e9aa9c
+index 000000000..8993edb73
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/internal_command.rs
 @@ -0,0 +1,1048 @@
@@ -16967,7 +17021,7 @@ index 000000000..014e9aa9c
 +            std::fs::create_dir_all(&directory).unwrap();
 +            std::fs::write(directory.join("coordinator.md"), "---\ndelegation: {extraction: routine}\nrouting:\n  workers: [advanced]\n  budget: {retries: 0, assistance-sessions: 0}\n  on-blocked:\n    default: {action: return}\n---\nCoordinator.\n").unwrap();
 +            std::fs::write(directory.join("routine.md"), "---\nname: routine\ndescription: test\nmodel: test-model\nenabled-tools: [read, submit_report]\noutput-schema: {type: object, properties: {facts: {type: array}}}\n---\nExtractor.\n").unwrap();
-+            std::fs::write(home.path().join("config.toml"), format!("[features]\nswarm = false\n[agents]\nworker_blueprints_dir = '{}'\n", directory.display())).unwrap();
++            std::fs::write(home.path().join("config.toml"), format!("[features]\nswarm = true\n[agents]\nworker_blueprints_dir = '{}'\n", directory.display())).unwrap();
 +            let previous_home = std::env::var_os("JCODE_HOME");
 +            crate::env::set_var("JCODE_HOME", home.path());
 +            crate::config::Config::invalidate_cache();
@@ -17537,7 +17591,7 @@ index 000000000..014e9aa9c
 +        let envelope = rx.recv().await.unwrap();
 +        assert!(hub.authenticate(&envelope));
 +        let InternalCommand::Extract { operation_id, reply, .. } = envelope.command else { panic!("expected extract") };
-+        assert_eq!(operation_id, "m:c");
++        assert_eq!(operation_id, "1:m:c");
 +        reply.send(Ok("facts".into())).unwrap();
 +        assert!(task.await.unwrap().unwrap().output.contains("facts"));
 +    }
@@ -19114,10 +19168,10 @@ index 1964fb78c..d405fdcb9 100644
                      (i, tool_name, result)
 diff --git a/crates/jcode-app-core/src/tool/blueprint.rs b/crates/jcode-app-core/src/tool/blueprint.rs
 new file mode 100644
-index 000000000..da0d4f877
+index 000000000..c5fceb34b
 --- /dev/null
 +++ b/crates/jcode-app-core/src/tool/blueprint.rs
-@@ -0,0 +1,1257 @@
+@@ -0,0 +1,1258 @@
 +//! Generated coordinator-visible tools for worker blueprints.
 +//!
 +//! Every valid effective blueprint generates a tool named `swarm_<id>`. The
@@ -19312,7 +19366,8 @@ index 000000000..da0d4f877
 +        // Agent. The external CommExtract socket request stays rejected.
 +        let handle = crate::server::internal_command::current()
 +            .ok_or_else(|| anyhow::anyhow!("Extraction is unavailable without a server-attached session"))?;
-+        let operation_id = format!("{}:{}", ctx.message_id, ctx.tool_call_id);
++        anyhow::ensure!(!ctx.message_id.is_empty() && !ctx.tool_call_id.is_empty(), "extract requires stable tool call identity");
++        let operation_id = format!("{}:{}:{}", ctx.message_id.len(), ctx.message_id, ctx.tool_call_id);
 +        let report = handle.extract(&ctx.session_id, operation_id, params.question, params.input_paths, ctx.working_dir.clone()).await?;
 +        Ok(ToolOutput::new(summarize_report(&report, SUMMARY_MAX_CHARS)))
 +    }
@@ -24746,10 +24801,10 @@ index 9beb5ecd2..6059b6bb3 100644
      AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
      CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
 diff --git a/crates/jcode-base/src/config/config_file.rs b/crates/jcode-base/src/config/config_file.rs
-index bddd00096..f08b6eba9 100644
+index baaa76bd9..97b50def1 100644
 --- a/crates/jcode-base/src/config/config_file.rs
 +++ b/crates/jcode-base/src/config/config_file.rs
-@@ -151,9 +151,10 @@ impl Config {
+@@ -160,9 +160,10 @@ impl Config {
          let Some(content) = super::private_file::read_main_content(&path)? else {
              return Ok(None);
          };
@@ -24761,7 +24816,7 @@ index bddd00096..f08b6eba9 100644
          // Parse typed settings from the original text to retain line context.
          let mut config = toml::from_str::<Self>(&content).map_err(|e| {
              anyhow::anyhow!("Failed to parse config file {}: {}", path.display(), e)
-@@ -272,13 +273,12 @@ impl Config {
+@@ -281,13 +282,12 @@ impl Config {
          paths: &[&[&str]],
      ) -> anyhow::Result<ConfigSaveOutcome> {
          let parse_document = |text: &str| -> anyhow::Result<toml::Table> {
@@ -25051,7 +25106,7 @@ index 98a42e875..c27250943 100644
                  saved.push(SavedSetting { value: get_at_path(after, &path).cloned(), path });
              }
 diff --git a/crates/jcode-base/src/config/private_file_tests.rs b/crates/jcode-base/src/config/private_file_tests.rs
-index 37269dfa5..cee24b191 100644
+index 280695785..84c7ff4fc 100644
 --- a/crates/jcode-base/src/config/private_file_tests.rs
 +++ b/crates/jcode-base/src/config/private_file_tests.rs
 @@ -51,6 +51,28 @@ fn private_path(home: &Path) -> std::path::PathBuf {

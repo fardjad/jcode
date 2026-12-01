@@ -29,11 +29,11 @@ keeping ownership when a connection remains attached to the same session.
 Validation:
 cargo test -p jcode-app-core sdk_socket_configure_list_callback_and_busy_rejection --lib
 ---
- crates/jcode-app-core/src/server/client_session.rs | 9 +++++++++
- 1 file changed, 9 insertions(+)
+ crates/jcode-app-core/src/server/client_session.rs | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
 
 diff --git a/crates/jcode-app-core/src/server/client_session.rs b/crates/jcode-app-core/src/server/client_session.rs
-index e52efb940..6173a04d8 100644
+index e52efb940..61b3eeb1a 100644
 --- a/crates/jcode-app-core/src/server/client_session.rs
 +++ b/crates/jcode-app-core/src/server/client_session.rs
 @@ -345,6 +345,9 @@ pub(super) async fn handle_clear_session(
@@ -46,17 +46,19 @@ index e52efb940..6173a04d8 100644
      *client_session_id = new_id.clone();
      {
          let mut connections = client_connections.write().await;
-@@ -1513,6 +1516,9 @@ pub(super) async fn handle_resume_session(
-             registry.register_selfdev_tools().await;
-         }
-
-+        if *client_session_id != session_id {
-+            drop(crate::tool::sdk::ConnectionGuard(client_connection_id.to_string()));
-+        }
-         *client_session_id = session_id.clone();
-
-         send_resume_todos(&session_id, writer).await?;
-@@ -1775,6 +1781,9 @@ pub(super) async fn handle_resume_session(
+@@ -1277,6 +1280,11 @@ async fn claim_live_target_agent(
+     let target = sessions_guard.get(session_id).cloned()?;
+     let info = connections.get_mut(client_connection_id)?;
+     crate::session::clear_window_closed(session_id);
++    if info.session_id != session_id {
++        drop(crate::tool::sdk::ConnectionGuard(
++            client_connection_id.to_string(),
++        ));
++    }
+     info.session_id = session_id.to_string();
+     info.client_instance_id = client_instance_id.map(str::to_string);
+     info.last_seen = Instant::now();
+@@ -1775,6 +1783,9 @@ pub(super) async fn handle_resume_session(
                  )
              };
              let old_session_id = client_session_id.clone();

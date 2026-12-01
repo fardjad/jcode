@@ -40,7 +40,7 @@ cargo test -p jcode-tui configured_name_sort_preserves_recent_close_and_active_t
 cargo test -p jcode-tui configured_sort_does_not_reorder_held_search_rows --lib
 ---
  crates/jcode-base/src/config/default_file.rs  |   7 +-
- crates/jcode-config-types/src/display.rs      |  29 +-
+ crates/jcode-config-types/src/display.rs      |  30 +-
  crates/jcode-config-types/src/lib.rs          |  13 +
  .../src/tui/session_picker/filter.rs          |  30 +-
  .../src/tui/session_picker/loading.rs         | 164 ++++++++--
@@ -49,7 +49,7 @@ cargo test -p jcode-tui configured_sort_does_not_reorder_held_search_rows --lib
  .../loading_tests_additional_tests.rs         |   2 +
  .../jcode-tui/src/tui/session_picker_tests.rs |   2 +
  .../session_picker_tests/configured_picker.rs | 278 ++++++++++++++++
- 10 files changed, 792 insertions(+), 44 deletions(-)
+ 10 files changed, 793 insertions(+), 44 deletions(-)
  create mode 100644 crates/jcode-tui/src/tui/session_picker_tests/configured_picker.rs
 
 diff --git a/crates/jcode-base/src/config/default_file.rs b/crates/jcode-base/src/config/default_file.rs
@@ -78,7 +78,7 @@ index 3217ace6d..3967cfb47 100644
  #   "activity": newest of the last message and the last open/resume
  #   "opened":   last time the session was opened, resumed, or attached
 diff --git a/crates/jcode-config-types/src/display.rs b/crates/jcode-config-types/src/display.rs
-index c600639d9..97b895246 100644
+index c600639d9..b22d5d247 100644
 --- a/crates/jcode-config-types/src/display.rs
 +++ b/crates/jcode-config-types/src/display.rs
 @@ -2,7 +2,7 @@
@@ -90,17 +90,18 @@ index c600639d9..97b895246 100644
  };
  use serde::{Deserialize, Serialize};
 
-@@ -121,6 +121,9 @@ pub struct DisplayConfig {
+@@ -121,6 +121,10 @@ pub struct DisplayConfig {
      /// command works regardless of this setting.
      #[serde(default)]
      pub active_sessions_manager: bool,
 +    /// Ordering in `/resume`: recent (default, using `resume_time`), newest
 +    /// created, or case-insensitive name. Search and triage keep priority.
++    #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
 +    pub session_picker_sort: SessionPickerSort,
      /// Include transcripts discovered from other agent CLIs (Claude Code,
      /// Codex, Pi, OpenCode, Cursor) in the session picker so they can be
      /// resumed or imported (default: true). Set false to show only jcode's own
-@@ -136,7 +139,7 @@ pub struct DisplayConfig {
+@@ -136,7 +140,7 @@ pub struct DisplayConfig {
      /// within this many seconds in Resume (default: 30). Zero disables it.
      /// This uses socket-disconnect events, never transcript/message activity.
      pub resume_recent_close_seconds: u64,
@@ -109,7 +110,7 @@ index c600639d9..97b895246 100644
      /// (message/activity/opened/created, default: message).
      #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
      pub resume_time: ResumeTimeMode,
-@@ -177,7 +180,7 @@ impl ResumeOpenElsewhere {
+@@ -177,7 +181,7 @@ impl ResumeOpenElsewhere {
      }
  }
 
@@ -118,7 +119,7 @@ index c600639d9..97b895246 100644
  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
  #[serde(rename_all = "lowercase")]
  pub enum ResumeTimeMode {
-@@ -242,6 +245,7 @@ impl Default for DisplayConfig {
+@@ -242,6 +246,7 @@ impl Default for DisplayConfig {
              keybinding_hints: true,
              theme: String::new(),
              colors: std::collections::BTreeMap::new(),
@@ -126,7 +127,7 @@ index c600639d9..97b895246 100644
              active_sessions_manager: false,
              external_sessions: true,
              resume_project_scope: false,
-@@ -412,6 +416,25 @@ mod tests {
+@@ -412,6 +417,25 @@ mod tests {
          assert!(!disabled.pin_todos);
      }
 

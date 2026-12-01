@@ -12,7 +12,10 @@ blueprints with the binary, plugins, and skills.
 
 ## Configure
 
-Select worker models and reasoning effort in `~/.jcode/config.private.toml`:
+`dispatch_task` requires a concrete `model` for every worker in
+`routing.workers` (`routine`, `advanced`, and `expert`). It does not fall back
+to `agents.swarm_model`, so omitting any routed tier rejects dispatch. Set
+worker models and reasoning effort in `~/.jcode/config.private.toml`:
 
 ```toml
 [agents.worker_blueprints.routine]

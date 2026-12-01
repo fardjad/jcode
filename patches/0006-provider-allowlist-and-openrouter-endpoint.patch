@@ -100,6 +100,7 @@ cargo test -p jcode-provider-openrouter-runtime
 cargo test -p jcode-session-types
 cargo test -p jcode-telemetry-core
 cargo test -p jcode-tui
+cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_configured_openrouter_base --lib
 ---
  crates/jcode-app-core/src/agent/provider.rs   |   1 +
  crates/jcode-app-core/src/agent/turn_loops.rs |  13 +
@@ -111,12 +112,14 @@ cargo test -p jcode-tui
  .../src/server/provider_control.rs            |   1 +
  .../src/server/provider_control_tests.rs      |   1 +
  .../provider_control_tests/model_catalog.rs   |   1 +
+ crates/jcode-base/src/auth/api_key_login.rs   |   3 +-
  crates/jcode-base/src/auth/lifecycle.rs       |   7 +-
  .../src/auth/lifecycle_activation.rs          |  30 +-
  .../src/auth/lifecycle_tests/mod.rs           |  33 +-
  crates/jcode-base/src/auth/tests.rs           |   1 +
  crates/jcode-base/src/config/default_file.rs  |  17 +-
  crates/jcode-base/src/config_tests.rs         |  45 ++
+ crates/jcode-base/src/jev.rs                  |  59 +-
  crates/jcode-base/src/mcp/manager.rs          |   3 +-
  crates/jcode-base/src/provider/accessors.rs   |  18 +
  crates/jcode-base/src/provider/activation.rs  |  53 ++
@@ -124,6 +127,7 @@ cargo test -p jcode-tui
  .../src/provider/catalog_remote_routes.rs     | 168 +++++-
  .../jcode-base/src/provider/catalog_routes.rs | 199 ++++++-
  .../src/provider/catalog_routes_tests.rs      | 154 +++++-
+ .../src/provider/catalog_scheduler.rs         |  43 +-
  .../src/provider/direct_profile_routes.rs     |  13 +-
  crates/jcode-base/src/provider/dispatch.rs    |  67 +++
  crates/jcode-base/src/provider/external.rs    |   4 +-
@@ -148,7 +152,8 @@ cargo test -p jcode-tui
  .../session/stored_message_metadata_tests.rs  |   2 +
  crates/jcode-base/src/session_tests/cases.rs  |  30 ++
  crates/jcode-base/src/sidecar.rs              | 293 +++++++++-
- crates/jcode-base/src/usage.rs                |   3 +
+ crates/jcode-base/src/usage.rs                |  32 +-
+ crates/jcode-base/src/usage/api_keys.rs       |  13 +-
  crates/jcode-base/src/usage/provider_fetch.rs |   5 +-
  crates/jcode-config-types/src/lib.rs          |  68 ++-
  crates/jcode-message-types/src/lib.rs         |   5 +
@@ -163,7 +168,7 @@ cargo test -p jcode-tui
  .../src/attempt_tracker.rs                    |   1 +
  .../src/catalog_snapshot_tests.rs             |   2 +
  .../jcode-provider-core/src/fallback_pick.rs  |   1 +
- crates/jcode-provider-core/src/lib.rs         | 350 +++++++++++-
+ crates/jcode-provider-core/src/lib.rs         | 353 +++++++++++-
  crates/jcode-provider-core/src/lib_tests.rs   |  41 +-
  .../jcode-provider-core/src/policy_tests.rs   | 123 +++++
  .../jcode-provider-cursor-runtime/src/lib.rs  |   4 +
@@ -173,7 +178,7 @@ cargo test -p jcode-tui
  .../src/openai_provider_impl.rs               |  18 +
  .../src/openai_tests/models_state.rs          |  17 +
  .../src/catalog_fetch.rs                      |  41 +-
- .../src/lib.rs                                | 218 +++++---
+ .../src/lib.rs                                | 228 +++++---
  .../src/ollama_context_tests.rs               |   6 +-
  .../src/openai_compatible_runtime.rs          |   3 +
  .../src/openrouter_catalog_merge_tests.rs     |  81 +--
@@ -211,8 +216,10 @@ cargo test -p jcode-tui
  src/cli/commands/model_routes.rs              |  24 +-
  src/cli/commands/provider_setup.rs            |  95 +++-
  src/cli/commands_tests.rs                     |  27 +-
+ src/cli/compatible_runtime.rs                 |   7 +
+ src/cli/provider_init.rs                      |  61 +++
  src/cli/startup.rs                            |   2 +-
- 111 files changed, 4840 insertions(+), 576 deletions(-)
+ 117 files changed, 5038 insertions(+), 606 deletions(-)
  create mode 100644 crates/jcode-base/src/provider/policy_tests.rs
  create mode 100644 crates/jcode-base/src/provider/tests/openrouter_auth_refresh.rs
  create mode 100644 crates/jcode-provider-core/src/policy_tests.rs
@@ -637,6 +644,21 @@ index 374dce6b4..f46f0fb51 100644
              } => {
                  saw_models = Some((
                      provider_name,
+diff --git a/crates/jcode-base/src/auth/api_key_login.rs b/crates/jcode-base/src/auth/api_key_login.rs
+index e1163ce10..9461b58a7 100644
+--- a/crates/jcode-base/src/auth/api_key_login.rs
++++ b/crates/jcode-base/src/auth/api_key_login.rs
+@@ -87,8 +87,9 @@ pub async fn validate_api_key_with_client(
+             client.get(format!("{base}/models")).bearer_auth(key)
+         }
+         LoginProviderTarget::OpenRouter => {
++            let configured_base = crate::provider::openrouter::configured_openrouter_api_base();
+             let base = base_url_override
+-                .unwrap_or("https://openrouter.ai/api/v1")
++                .unwrap_or(configured_base.as_str())
+                 .trim_end_matches('/');
+             client.get(format!("{base}/auth/key")).bearer_auth(key)
+         }
 diff --git a/crates/jcode-base/src/auth/lifecycle.rs b/crates/jcode-base/src/auth/lifecycle.rs
 index 1f066a242..9ba727c05 100644
 --- a/crates/jcode-base/src/auth/lifecycle.rs
@@ -910,6 +932,90 @@ index daa70f2b3..44797f676 100644
  #[test]
  fn swarm_stall_watchdog_defaults_and_parses() {
      let defaults = Config::default().agents;
+diff --git a/crates/jcode-base/src/jev.rs b/crates/jcode-base/src/jev.rs
+index 2abb4daeb..7a961a9fd 100644
+--- a/crates/jcode-base/src/jev.rs
++++ b/crates/jcode-base/src/jev.rs
+@@ -157,7 +157,16 @@ impl JevProvider {
+
+     fn endpoint(self, gateway_base: &str) -> Result<String> {
+         Ok(match self {
+-            Self::OpenRouter => "https://openrouter.ai/api/alpha/decisions".into(),
++            Self::OpenRouter => {
++                let configured = crate::provider::openrouter::configured_openrouter_api_base();
++                let base = configured.trim().trim_end_matches('/');
++                let api_root = base.strip_suffix("/v1").unwrap_or(base);
++                if api_root.is_empty() {
++                    "https://openrouter.ai/api/alpha/decisions".into()
++                } else {
++                    format!("{api_root}/alpha/decisions")
++                }
++            }
+             Self::TypeSafe => "https://api.typesafe.ai/v1/systemone".into(),
+             Self::Laya => laya_endpoint(gateway_base)?,
+             Self::Aimlapi => "https://api.aimlapi.com/v1/decisions".into(),
+@@ -284,6 +293,24 @@ impl JevClient {
+         } else {
+             resolve_with(&selector, load)?
+         };
++        let policy = crate::provider::MultiProvider::configured_provider_policy();
++        let allowed = match provider {
++            JevProvider::OpenRouter => {
++                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++            }
++            JevProvider::Jcode => {
++                policy.allows_family(jcode_provider_core::ProviderFamily::Jcode)
++            }
++            JevProvider::TypeSafe | JevProvider::Laya | JevProvider::Aimlapi => {
++                !policy.has_allowlist()
++            }
++        };
++        if !allowed {
++            anyhow::bail!(
++                "Jev provider '{}' is blocked by provider policy",
++                provider.name()
++            );
++        }
+         let base = match provider {
+             JevProvider::Jcode => crate::subscription_api::configured_api_base(),
+             JevProvider::Laya => configured_laya_base(),
+@@ -1447,6 +1474,36 @@ mod tests {
+         assert_eq!(JevProvider::Aimlapi.model(), "typesafe/jev");
+     }
+
++    #[test]
++    fn jev_policy_blocks_disallowed_provider_and_honors_configured_openrouter_base() {
++        let _lock = crate::storage::lock_test_env();
++        let home = tempfile::tempdir().unwrap();
++        let prev_home = std::env::var("JCODE_HOME").ok();
++        let prev_base = std::env::var("JCODE_OPENROUTER_API_BASE").ok();
++        let prev_key = std::env::var("OPENROUTER_API_KEY").ok();
++        crate::env::set_var("JCODE_HOME", home.path());
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://proxy.example/v1");
++        crate::env::set_var("OPENROUTER_API_KEY", "test-or-key");
++        std::fs::write(
++            home.path().join("config.toml"),
++            "[provider]\nallowed_providers = [\"claude\"]\n",
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++
++        assert_eq!(
++            JevProvider::OpenRouter.endpoint("").unwrap(),
++            "https://proxy.example/alpha/decisions"
++        );
++        let err = JevClient::resolve(JevPurpose::Memory).unwrap_err();
++        assert!(err.to_string().contains("blocked by provider policy"), "{err}");
++
++        if let Some(v) = prev_home { crate::env::set_var("JCODE_HOME", v); } else { crate::env::remove_var("JCODE_HOME"); }
++        if let Some(v) = prev_base { crate::env::set_var("JCODE_OPENROUTER_API_BASE", v); } else { crate::env::remove_var("JCODE_OPENROUTER_API_BASE"); }
++        if let Some(v) = prev_key { crate::env::set_var("OPENROUTER_API_KEY", v); } else { crate::env::remove_var("OPENROUTER_API_KEY"); }
++        crate::config::invalidate_config_cache();
++    }
++
+     #[test]
+     fn request_body_uses_explicit_model_override() {
+         let body = request_body_with_model(
 diff --git a/crates/jcode-base/src/mcp/manager.rs b/crates/jcode-base/src/mcp/manager.rs
 index 079e09071..d01faed4f 100644
 --- a/crates/jcode-base/src/mcp/manager.rs
@@ -1836,6 +1942,67 @@ index f419a730a..c106aa823 100644
 +    crate::provider_catalog::force_apply_openai_compatible_profile_env(None);
 +    assert_eq!(openrouter::configured_openrouter_api_base(), "https://generic.example.test/v1");
 +}
+diff --git a/crates/jcode-base/src/provider/catalog_scheduler.rs b/crates/jcode-base/src/provider/catalog_scheduler.rs
+index e041994e6..9aa12639a 100644
+--- a/crates/jcode-base/src/provider/catalog_scheduler.rs
++++ b/crates/jcode-base/src/provider/catalog_scheduler.rs
+@@ -89,22 +89,25 @@ pub(crate) fn profile_catalog_cache_needs_refresh(
+ /// is typically zero on most sweeps.
+ fn sweep_stale_profile_catalogs() -> usize {
+     let mut scheduled = 0usize;
+-
+-    for profile in crate::provider_catalog::openai_compatible_profiles()
+-        .iter()
+-        .copied()
+-    {
+-        if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+-            continue;
+-        }
+-        if !profile_catalog_cache_needs_refresh(profile) {
+-            continue;
+-        }
+-        if super::openrouter::maybe_schedule_openai_compatible_profile_catalog_refresh(
+-            profile,
+-            "scheduled catalog sweep",
+-        ) {
+-            scheduled += 1;
++    let policy = super::MultiProvider::configured_provider_policy();
++
++    if policy.allows_family(jcode_provider_core::ProviderFamily::OpenAiCompatible) {
++        for profile in crate::provider_catalog::openai_compatible_profiles()
++            .iter()
++            .copied()
++        {
++            if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
++                continue;
++            }
++            if !profile_catalog_cache_needs_refresh(profile) {
++                continue;
++            }
++            if super::openrouter::maybe_schedule_openai_compatible_profile_catalog_refresh(
++                profile,
++                "scheduled catalog sweep",
++            ) {
++                scheduled += 1;
++            }
+         }
+     }
+
+@@ -112,9 +115,11 @@ fn sweep_stale_profile_catalogs() -> usize {
+     // not refreshed by the active-provider path when a direct OpenAI-compatible
+     // profile occupies the shared runtime slot. The scheduler hook is a no-op
+     // when that cache is already fresh.
+-    if super::openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
+-        "scheduled catalog sweep",
+-    ) {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++        && super::openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
++            "scheduled catalog sweep",
++        )
++    {
+         scheduled += 1;
+     }
+
 diff --git a/crates/jcode-base/src/provider/direct_profile_routes.rs b/crates/jcode-base/src/provider/direct_profile_routes.rs
 index 0c75622c9..7dd9d0dfb 100644
 --- a/crates/jcode-base/src/provider/direct_profile_routes.rs
@@ -5190,10 +5357,77 @@ index 8c1454d9b..f0e1d126d 100644
          let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
          let _openai = EnvVarGuard::unset("OPENAI_API_KEY");
 diff --git a/crates/jcode-base/src/usage.rs b/crates/jcode-base/src/usage.rs
-index bb2dbf474..365e133f9 100644
+index bb2dbf474..a6d0043db 100644
 --- a/crates/jcode-base/src/usage.rs
 +++ b/crates/jcode-base/src/usage.rs
-@@ -569,6 +569,9 @@ mod gate_hosted_usage_tests {
+@@ -462,12 +462,19 @@ fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
+
+ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
+     let mut total = 0usize;
++    let policy = crate::provider::MultiProvider::configured_provider_policy();
+
+-    total += enqueue_anthropic_usage_tasks(tasks);
+-    total += enqueue_openai_usage_tasks(tasks);
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Claude) {
++        total += enqueue_anthropic_usage_tasks(tasks);
++    }
++    if policy.allows_family(jcode_provider_core::ProviderFamily::OpenAi) {
++        total += enqueue_openai_usage_tasks(tasks);
++    }
+     total += enqueue_api_key_usage_tasks(tasks);
+
+-    if openrouter_api_key().is_some() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++        && openrouter_api_key().is_some()
++    {
+         tasks.spawn(async {
+             fetch_openrouter_usage_report().await.map(|mut report| {
+                 attach_activity(&mut report, "openrouter");
+@@ -477,7 +484,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+         total += 1;
+     }
+
+-    if auth::copilot::has_copilot_credentials() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Copilot)
++        && auth::copilot::has_copilot_credentials()
++    {
+         tasks.spawn(async {
+             fetch_copilot_usage_report().await.map(|mut report| {
+                 attach_activity(&mut report, "copilot");
+@@ -487,7 +496,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+         total += 1;
+     }
+
+-    if auth::antigravity::has_cached_auth() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Antigravity)
++        && auth::antigravity::has_cached_auth()
++    {
+         tasks.spawn(async {
+             fetch_antigravity_usage_report().await.map(|mut report| {
+                 attach_activity(&mut report, "antigravity");
+@@ -497,7 +508,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+         total += 1;
+     }
+
+-    if auth::gemini::has_api_key() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Gemini)
++        && auth::gemini::has_api_key()
++    {
+         tasks.spawn(async {
+             fetch_gemini_usage_report().await.map(|mut report| {
+                 attach_activity(&mut report, "gemini");
+@@ -507,7 +520,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+         total += 1;
+     }
+
+-    if auth::cursor::has_cursor_native_auth() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Cursor)
++        && auth::cursor::has_cursor_native_auth()
++    {
+         tasks.spawn(async {
+             fetch_cursor_usage_report().await.map(|mut report| {
+                 attach_activity(&mut report, "cursor");
+@@ -569,6 +584,9 @@ mod gate_hosted_usage_tests {
          let home = tempfile::tempdir().unwrap();
          let previous_home = std::env::var_os("JCODE_HOME");
          crate::env::set_var("JCODE_HOME", home.path());
@@ -5203,6 +5437,39 @@ index bb2dbf474..365e133f9 100644
          let _home_restore = HomeRestore(previous_home);
          let message = provider_fetch::jcode_usage_report(&crate::subscription_api::SubscriptionMe {
              capabilities: Default::default(),
+diff --git a/crates/jcode-base/src/usage/api_keys.rs b/crates/jcode-base/src/usage/api_keys.rs
+index 89e05ae99..de95262d3 100644
+--- a/crates/jcode-base/src/usage/api_keys.rs
++++ b/crates/jcode-base/src/usage/api_keys.rs
+@@ -83,17 +83,26 @@ pub(super) fn enqueue_api_key_usage_tasks(
+     tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>,
+ ) -> usize {
+     let mut total = 0usize;
++    let policy = crate::provider::MultiProvider::configured_provider_policy();
+
+-    if configured_key("ANTHROPIC_API_KEY", "anthropic.env").is_some() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::Claude)
++        && configured_key("ANTHROPIC_API_KEY", "anthropic.env").is_some()
++    {
+         tasks.spawn(async { Some(fetch_anthropic_api_key_report().await) });
+         total += 1;
+     }
+
+-    if configured_key("OPENAI_API_KEY", "openai.env").is_some() {
++    if policy.allows_family(jcode_provider_core::ProviderFamily::OpenAi)
++        && configured_key("OPENAI_API_KEY", "openai.env").is_some()
++    {
+         tasks.spawn(async { Some(fetch_openai_api_key_report().await) });
+         total += 1;
+     }
+
++    if !policy.allows_family(jcode_provider_core::ProviderFamily::OpenAiCompatible) {
++        return total;
++    }
++
+     for profile in crate::provider_catalog::openai_compatible_profiles() {
+         if !profile.requires_api_key {
+             continue;
 diff --git a/crates/jcode-base/src/usage/provider_fetch.rs b/crates/jcode-base/src/usage/provider_fetch.rs
 index 63d935f7f..248061438 100644
 --- a/crates/jcode-base/src/usage/provider_fetch.rs
@@ -5528,7 +5795,7 @@ index 15799aebf..99d5a9189 100644
  }
 
 diff --git a/crates/jcode-provider-core/src/lib.rs b/crates/jcode-provider-core/src/lib.rs
-index 30ea1f1d6..ff43360ce 100644
+index 30ea1f1d6..aead85b27 100644
 --- a/crates/jcode-provider-core/src/lib.rs
 +++ b/crates/jcode-provider-core/src/lib.rs
 @@ -70,6 +70,8 @@ use jcode_message_types::{
@@ -5591,7 +5858,7 @@ index 30ea1f1d6..ff43360ce 100644
      }
 
      /// Prefetch any dynamic model lists (default: no-op).
-@@ -905,7 +937,161 @@ pub struct ModelRoute {
+@@ -905,7 +937,164 @@ pub struct ModelRoute {
      pub usage: Option<jcode_usage_types::ModelUsage>,
  }
 
@@ -5722,6 +5989,9 @@ index 30ea1f1d6..ff43360ce 100644
 +    pub fn is_restricted(&self) -> bool {
 +        true
 +    }
++    pub fn has_allowlist(&self) -> bool {
++        self.allowed.is_some()
++    }
 +    pub fn unknown_values(&self) -> &[String] { &self.unknown }
 +    pub fn allows_family(&self, family: ProviderFamily) -> bool {
 +        family != ProviderFamily::Jcode
@@ -5754,7 +6024,7 @@ index 30ea1f1d6..ff43360ce 100644
  ///
  /// A runtime key identifies the concrete endpoint/auth/account slot that will
  /// send requests. It is intentionally more precise than a display provider
-@@ -934,6 +1120,8 @@ pub enum RuntimeKey {
+@@ -934,6 +1123,8 @@ pub enum RuntimeKey {
      RemoteCatalog,
      Current,
      GrokBuild,
@@ -5763,7 +6033,7 @@ index 30ea1f1d6..ff43360ce 100644
      /// Catch-all for unrecognized `api_method` strings.
      ///
      /// This must be a struct variant, not `Other(String)`. Serde's internally
-@@ -955,6 +1143,9 @@ impl RuntimeKey {
+@@ -955,6 +1146,9 @@ impl RuntimeKey {
              ModelRouteApiMethod::OpenAIOAuth => Self::OpenAIOAuth,
              ModelRouteApiMethod::OpenAIApiKey => Self::OpenAIApiKey,
              ModelRouteApiMethod::OpenRouter => Self::OpenRouter,
@@ -5773,7 +6043,7 @@ index 30ea1f1d6..ff43360ce 100644
              ModelRouteApiMethod::OpenAiCompatible { profile_id } => Self::OpenAiCompatible {
                  profile_id: profile_id.clone(),
              },
-@@ -993,9 +1184,60 @@ impl RuntimeKey {
+@@ -993,9 +1187,60 @@ impl RuntimeKey {
              Self::RemoteCatalog => "remote-catalog".to_string(),
              Self::Current => "current".to_string(),
              Self::GrokBuild => "grok-build".to_string(),
@@ -5834,7 +6104,7 @@ index 30ea1f1d6..ff43360ce 100644
  }
 
  /// Structured model route selection.
-@@ -1013,14 +1255,26 @@ pub struct RouteSelection {
+@@ -1013,14 +1258,26 @@ pub struct RouteSelection {
      pub detail: String,
  }
 
@@ -5867,7 +6137,7 @@ index 30ea1f1d6..ff43360ce 100644
      }
 
      pub fn from_model_route(route: &ModelRoute) -> Self {
-@@ -1052,9 +1306,7 @@ impl RouteSelection {
+@@ -1052,9 +1309,7 @@ impl RouteSelection {
          let model = self.model.trim();
          if self.is_jcode_subscription() {
              let bare = model.split_once(':').and_then(|(prefix, rest)| {
@@ -5878,7 +6148,7 @@ index 30ea1f1d6..ff43360ce 100644
              }).unwrap_or(model);
              return format!("jcode:{bare}");
          }
-@@ -1095,6 +1347,7 @@ impl RouteSelection {
+@@ -1095,6 +1350,7 @@ impl RouteSelection {
              RuntimeKey::Bedrock => format!("bedrock:{model}"),
              RuntimeKey::Antigravity => format!("antigravity:{model}"),
              RuntimeKey::GrokBuild => grok_build_model_spec(model),
@@ -5886,7 +6156,7 @@ index 30ea1f1d6..ff43360ce 100644
              RuntimeKey::Gemini
              | RuntimeKey::CodeAssistOAuth
              | RuntimeKey::RemoteCatalog
-@@ -1147,6 +1400,9 @@ pub enum ModelRouteApiMethod {
+@@ -1147,6 +1403,9 @@ pub enum ModelRouteApiMethod {
      RemoteCatalog,
      Current,
      GrokBuild,
@@ -5896,7 +6166,7 @@ index 30ea1f1d6..ff43360ce 100644
      Other(String),
  }
 
-@@ -1189,8 +1445,11 @@ impl ModelRouteApiMethod {
+@@ -1189,8 +1448,11 @@ impl ModelRouteApiMethod {
              return Self::from_auth_route(route);
          }
          match lower.as_str() {
@@ -5910,7 +6180,7 @@ index 30ea1f1d6..ff43360ce 100644
              "openrouter" => Self::OpenRouter,
              "openai-compatible" => Self::OpenAiCompatible { profile_id: None },
              "copilot" => Self::Copilot,
-@@ -1255,6 +1514,51 @@ impl ModelRouteApiMethod {
+@@ -1255,6 +1517,51 @@ impl ModelRouteApiMethod {
          matches!(self, Self::OpenAIOAuth | Self::OpenAIApiKey)
      }
 
@@ -5962,7 +6232,7 @@ index 30ea1f1d6..ff43360ce 100644
      pub fn display_label(&self) -> String {
          match self {
              Self::JcodeSubscription => "subscription".to_string(),
-@@ -1269,7 +1573,9 @@ impl ModelRouteApiMethod {
+@@ -1269,7 +1576,9 @@ impl ModelRouteApiMethod {
              Self::AntigravityHttps => "https".to_string(),
              Self::RemoteCatalog => "remote-catalog".to_string(),
              Self::Current => "current".to_string(),
@@ -5973,7 +6243,7 @@ index 30ea1f1d6..ff43360ce 100644
              Self::Other(method) => method
                  .split_once(':')
                  .map(|(method, _)| method)
-@@ -1416,6 +1722,8 @@ impl ModelRoute {
+@@ -1416,6 +1725,8 @@ impl ModelRoute {
  /// pass catalog state as this single value instead of loose parallel vectors.
  #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
  pub struct ModelCatalogSnapshot {
@@ -5982,7 +6252,7 @@ index 30ea1f1d6..ff43360ce 100644
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub provider_name: Option<String>,
      #[serde(default, skip_serializing_if = "Option::is_none")]
-@@ -1434,6 +1742,7 @@ impl ModelCatalogSnapshot {
+@@ -1434,6 +1745,7 @@ impl ModelCatalogSnapshot {
          model_routes: Vec<ModelRoute>,
      ) -> Self {
          Self {
@@ -5990,7 +6260,7 @@ index 30ea1f1d6..ff43360ce 100644
              provider_name,
              provider_model,
              available_models,
-@@ -1442,7 +1751,16 @@ impl ModelCatalogSnapshot {
+@@ -1442,7 +1754,16 @@ impl ModelCatalogSnapshot {
      }
 
      pub fn from_provider(provider: &dyn Provider) -> Self {
@@ -6008,7 +6278,7 @@ index 30ea1f1d6..ff43360ce 100644
      }
 
      pub fn has_routes(&self) -> bool {
-@@ -1633,3 +1951,7 @@ mod tests;
+@@ -1633,3 +1954,7 @@ mod tests;
 
  #[cfg(test)]
  mod catalog_snapshot_tests;
@@ -6455,7 +6725,7 @@ index 655ee54da..717711354 100644
          // Loopback base is not the pinned official base, so it must not use the native route.
          let path = path_rx
 diff --git a/crates/jcode-provider-openrouter-runtime/src/lib.rs b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-index ab02acd09..1ebccdce8 100644
+index ab02acd09..b6d093450 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/lib.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/lib.rs
 @@ -30,17 +30,16 @@ use jcode_base::provider_catalog::{
@@ -6561,7 +6831,19 @@ index ab02acd09..1ebccdce8 100644
  }
 
  fn model_catalog_enabled() -> bool {
-@@ -695,7 +716,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+@@ -651,6 +672,11 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+     profile: jcode_base::provider_catalog::OpenAiCompatibleProfile,
+     context: &'static str,
+ ) -> bool {
++    if !jcode_base::provider::MultiProvider::configured_provider_policy()
++        .allows_family(jcode_provider_core::ProviderFamily::OpenAiCompatible)
++    {
++        return false;
++    }
+     let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
+     if reject_jcode_managed_endpoint(&resolved.api_base).is_err() {
+         return false;
+@@ -695,7 +721,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
              api_base,
              auth,
              models_cache,
@@ -6570,7 +6852,7 @@ index ab02acd09..1ebccdce8 100644
          )
          .await;
          let succeeded = result.is_ok();
-@@ -742,21 +763,24 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+@@ -742,21 +768,29 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
  /// picker reads the standard catalog from the `openrouter` disk-cache namespace
  /// via `configured_standard_openrouter_profile_routes`; this populates it.
  pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str) -> bool {
@@ -6582,6 +6864,11 @@ index ab02acd09..1ebccdce8 100644
 -    // shared slot and points the live runtime elsewhere, but standard
 -    // OpenRouter's catalog still needs its own refresh so `/model` can list it
 -    // (issue #292). Hence we deliberately ignore the shared-slot runtime env.
++    if !jcode_base::provider::MultiProvider::configured_provider_policy()
++        .allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++    {
++        return false;
++    }
 +    // A profile may own the shared slot, but the standard catalog still uses
 +    // the configured OpenRouter endpoint and its own credential and namespace.
 +
@@ -6605,7 +6892,7 @@ index ab02acd09..1ebccdce8 100644
      // Only refresh when the cached standard catalog is missing or stale. A
      // present-but-stale cache is the common upgrade case: a user who first ran
      // an older build (before a model like `openrouter/owl-alpha` existed) has a
-@@ -767,6 +791,8 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -767,6 +801,8 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
          .zip(jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace))
          .map(|(now, cache)| {
              !cache.models.is_empty()
@@ -6614,7 +6901,7 @@ index ab02acd09..1ebccdce8 100644
                  && now.saturating_sub(cache.cached_at) < STANDARD_OPENROUTER_CATALOG_TTL_SECS
          })
          .unwrap_or(false);
-@@ -778,11 +804,6 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -778,11 +814,6 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
          return false;
      }
 
@@ -6626,7 +6913,7 @@ index ab02acd09..1ebccdce8 100644
      let Ok(handle) = tokio::runtime::Handle::try_current() else {
          finish_profile_catalog_refresh(namespace);
          return false;
-@@ -803,7 +824,7 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -803,7 +834,7 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
              api_base,
              auth,
              models_cache,
@@ -6635,7 +6922,7 @@ index ab02acd09..1ebccdce8 100644
          )
          .await;
          let succeeded = result.is_ok();
-@@ -846,6 +867,11 @@ pub struct OpenRouterProvider {
+@@ -846,6 +877,11 @@ pub struct OpenRouterProvider {
      reasoning_effort: Arc<RwLock<Option<String>>>,
      api_base: String,
      auth: AuthResolver,
@@ -6647,7 +6934,7 @@ index ab02acd09..1ebccdce8 100644
      supports_provider_features: bool,
      supports_model_catalog: bool,
      profile_id: Option<String>,
-@@ -1268,6 +1294,9 @@ impl OpenRouterProvider {
+@@ -1268,6 +1304,9 @@ impl OpenRouterProvider {
      /// after a runtime `/model` switch to a different OpenAI-compatible profile
      /// (e.g. NVIDIA NIM) even though `name()` is fixed at `"openrouter"`.
      pub fn runtime_display_name(&self) -> String {
@@ -6657,7 +6944,7 @@ index ab02acd09..1ebccdce8 100644
          if self.is_jcode_subscription_runtime() {
              return jcode_base::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string();
          }
-@@ -1477,18 +1506,20 @@ impl OpenRouterProvider {
+@@ -1477,18 +1516,20 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(model)),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -6683,7 +6970,7 @@ index ab02acd09..1ebccdce8 100644
              profile_id: Some(profile_name.to_string()),
              builtin_azure: false,
              reasoning_effort_support: profile.supports_reasoning_effort,
-@@ -1651,18 +1682,33 @@ impl OpenRouterProvider {
+@@ -1651,18 +1692,33 @@ impl OpenRouterProvider {
              auth_start.elapsed().as_millis(),
              auth_start.duration_since(new_start).as_millis()
          ));
@@ -6720,7 +7007,7 @@ index ab02acd09..1ebccdce8 100644
              });
          let builtin_azure = profile_id.as_deref() == Some("azure-openai")
              && configured_api_key_name() == jcode_base::auth::azure::API_KEY_ENV
-@@ -1694,6 +1740,9 @@ impl OpenRouterProvider {
+@@ -1694,6 +1750,9 @@ impl OpenRouterProvider {
          {
              jcode_base::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", &profile.id);
          }
@@ -6730,7 +7017,7 @@ index ab02acd09..1ebccdce8 100644
 
          let model = std::env::var("JCODE_OPENROUTER_MODEL")
              .ok()
-@@ -1745,8 +1794,11 @@ impl OpenRouterProvider {
+@@ -1745,8 +1804,11 @@ impl OpenRouterProvider {
              } else {
                  Self::initial_reasoning_effort(None, profile_id.as_deref())
              })),
@@ -6742,7 +7029,7 @@ index ab02acd09..1ebccdce8 100644
              supports_provider_features,
              supports_model_catalog,
              profile_id,
-@@ -1796,12 +1848,15 @@ impl OpenRouterProvider {
+@@ -1796,12 +1858,15 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(model.to_string())),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -6758,7 +7045,7 @@ index ab02acd09..1ebccdce8 100644
              supports_provider_features: false,
              // The official CLI discovers releases through GET /v1/models.
              // Static models remain only an offline/pre-discovery fallback.
-@@ -1828,18 +1883,16 @@ impl OpenRouterProvider {
+@@ -1828,18 +1893,16 @@ impl OpenRouterProvider {
      }
 
      pub fn new_openrouter_api_key_runtime() -> Result<Self> {
@@ -6784,7 +7071,7 @@ index ab02acd09..1ebccdce8 100644
              Ok(ProviderAuth::AuthorizationBearer {
                  token: api_key,
                  label: DEFAULT_API_KEY_NAME.to_string(),
-@@ -1851,8 +1904,11 @@ impl OpenRouterProvider {
+@@ -1851,8 +1914,11 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -6797,7 +7084,7 @@ index ab02acd09..1ebccdce8 100644
              supports_provider_features: true,
              supports_model_catalog: true,
              profile_id: None,
-@@ -1918,21 +1974,11 @@ impl OpenRouterProvider {
+@@ -1918,21 +1984,11 @@ impl OpenRouterProvider {
          &self,
          cache_entry: &jcode_provider_openrouter::DiskCache,
      ) -> bool {
@@ -6821,7 +7108,7 @@ index ab02acd09..1ebccdce8 100644
      }
 
      fn begin_background_model_catalog_refresh(&self) -> bool {
-@@ -2054,6 +2100,9 @@ impl OpenRouterProvider {
+@@ -2054,6 +2110,9 @@ impl OpenRouterProvider {
          let model_name = model.to_string();
          let refresh_state = Arc::clone(&self.endpoint_refresh);
          let endpoints_cache = Arc::clone(&self.endpoints_cache);
@@ -6831,7 +7118,7 @@ index ab02acd09..1ebccdce8 100644
          let previous_fingerprint = self.cached_endpoints_fingerprint(model);
 
          handle.spawn(async move {
-@@ -2063,6 +2112,9 @@ impl OpenRouterProvider {
+@@ -2063,6 +2122,9 @@ impl OpenRouterProvider {
                  reasoning_effort: Arc::new(RwLock::new(None)),
                  api_base,
                  auth,
@@ -6841,7 +7128,7 @@ index ab02acd09..1ebccdce8 100644
                  supports_provider_features: true,
                  supports_model_catalog: true,
                  profile_id: None,
-@@ -2146,9 +2198,9 @@ impl OpenRouterProvider {
+@@ -2146,9 +2208,9 @@ impl OpenRouterProvider {
          let models_cache = Arc::clone(&self.models_cache);
          let refresh_state = Arc::clone(&self.model_catalog_refresh);
          let previous_fingerprint = self.cached_model_catalog_fingerprint();
@@ -6853,7 +7140,7 @@ index ab02acd09..1ebccdce8 100644
                  Ok(models) => {
                      let updated = models_fingerprint(&models) != previous_fingerprint;
                      if updated {
-@@ -2273,7 +2325,7 @@ impl OpenRouterProvider {
+@@ -2273,7 +2335,7 @@ impl OpenRouterProvider {
          }
 
          let ranked = {
@@ -6862,7 +7149,7 @@ index ab02acd09..1ebccdce8 100644
                  let cache = self.endpoints_cache.try_read().ok()?;
                  cache.get(model).map(|(_, eps)| eps.clone())
              });
-@@ -2356,7 +2408,7 @@ impl OpenRouterProvider {
+@@ -2356,7 +2418,7 @@ impl OpenRouterProvider {
          }
 
          // Fall back to ranked endpoint data
@@ -6871,7 +7158,7 @@ index ab02acd09..1ebccdce8 100644
              self.endpoints_cache
                  .try_read()
                  .ok()?
-@@ -2387,7 +2439,7 @@ impl OpenRouterProvider {
+@@ -2387,7 +2449,7 @@ impl OpenRouterProvider {
 
          let mut providers: Vec<String> = Vec::new();
 
@@ -6880,7 +7167,7 @@ index ab02acd09..1ebccdce8 100644
              providers.extend(endpoints.into_iter().map(|e| e.provider_name));
          } else if let Ok(cache) = self.endpoints_cache.try_read()
              && let Some((_, endpoints)) = cache.get(model)
-@@ -2403,7 +2455,7 @@ impl OpenRouterProvider {
+@@ -2403,7 +2465,7 @@ impl OpenRouterProvider {
                  false,
              );
              providers = known_providers();
@@ -6889,7 +7176,7 @@ index ab02acd09..1ebccdce8 100644
              self.maybe_schedule_endpoint_refresh(
                  model,
                  Some(age),
-@@ -2424,8 +2476,8 @@ impl OpenRouterProvider {
+@@ -2424,8 +2486,8 @@ impl OpenRouterProvider {
          }
 
          // Try endpoints disk cache first (has pricing, uptime, cache info)
@@ -6900,7 +7187,7 @@ index ab02acd09..1ebccdce8 100644
                  self.maybe_schedule_endpoint_refresh(
                      model,
                      Some(age),
-@@ -2493,7 +2545,7 @@ impl OpenRouterProvider {
+@@ -2493,7 +2555,7 @@ impl OpenRouterProvider {
      }
 
      fn cached_endpoints_fingerprint(&self, model: &str) -> String {
@@ -6909,7 +7196,7 @@ index ab02acd09..1ebccdce8 100644
              return endpoints_fingerprint(&endpoints);
          }
          if let Ok(cache) = self.endpoints_cache.try_read()
-@@ -2659,7 +2711,7 @@ impl OpenRouterProvider {
+@@ -2659,7 +2721,7 @@ impl OpenRouterProvider {
              self.api_base.clone(),
              (self.auth)()?,
              Arc::clone(&self.models_cache),
@@ -6918,7 +7205,7 @@ index ab02acd09..1ebccdce8 100644
          )
          .await
      }
-@@ -2676,7 +2728,7 @@ impl OpenRouterProvider {
+@@ -2676,7 +2738,7 @@ impl OpenRouterProvider {
              self.api_base.clone(),
              (self.auth)()?,
              Arc::clone(&self.models_cache),
@@ -6927,7 +7214,7 @@ index ab02acd09..1ebccdce8 100644
          )
          .await
      }
-@@ -2705,7 +2757,7 @@ impl OpenRouterProvider {
+@@ -2705,7 +2767,7 @@ impl OpenRouterProvider {
          }
 
          // Check disk cache
@@ -6936,7 +7223,7 @@ index ab02acd09..1ebccdce8 100644
              let mut cache = self.endpoints_cache.write().await;
              cache.insert(model.to_string(), (now, endpoints.clone()));
              return Ok(endpoints);
-@@ -2744,7 +2796,7 @@ impl OpenRouterProvider {
+@@ -2744,7 +2806,7 @@ impl OpenRouterProvider {
          let endpoints = resp.data.endpoints;
 
          // Save to disk cache
@@ -6945,7 +7232,7 @@ index ab02acd09..1ebccdce8 100644
 
          // Update in-memory cache
          {
-@@ -2797,7 +2849,7 @@ impl OpenRouterProvider {
+@@ -2797,7 +2859,7 @@ impl OpenRouterProvider {
              .context("Failed to parse endpoints response")?;
 
          let endpoints = resp.data.endpoints;
@@ -6954,7 +7241,7 @@ index ab02acd09..1ebccdce8 100644
 
          let mut cache = self.endpoints_cache.write().await;
          cache.insert(model.to_string(), (now, endpoints.clone()));
-@@ -2875,7 +2927,7 @@ impl OpenRouterProvider {
+@@ -2875,7 +2937,7 @@ impl OpenRouterProvider {
          }
 
          // Check per-provider endpoint data (any provider supporting cache is enough)
@@ -9246,6 +9533,107 @@ index 7d9bbfb30..2a00c5c96 100644
  #[test]
  fn auth_test_retryable_error_detection_handles_rate_limits() {
      let err = anyhow::anyhow!(
+diff --git a/src/cli/compatible_runtime.rs b/src/cli/compatible_runtime.rs
+index b2fb0570f..6ecdf069b 100644
+--- a/src/cli/compatible_runtime.rs
++++ b/src/cli/compatible_runtime.rs
+@@ -26,6 +26,13 @@ pub(super) async fn init_compatible_runtime(
+     choice: &ProviderChoice,
+     notify: &dyn Fn(&str),
+ ) -> Result<Arc<dyn provider::Provider>> {
++    let policy = crate::provider::MultiProvider::configured_provider_policy();
++    if !policy.allows_family(crate::provider::ProviderFamily::OpenAiCompatible) {
++        anyhow::bail!(
++            "Provider '{}' is not allowed by provider.allowed_providers",
++            crate::provider::ProviderFamily::OpenAiCompatible.canonical_id()
++        );
++    }
+     if matches!(choice, ProviderChoice::MuseSubscription) {
+         return init_muse_subscription_runtime(choice, notify).await;
+     }
+diff --git a/src/cli/provider_init.rs b/src/cli/provider_init.rs
+index 6e10e5f7b..9d24363d5 100644
+--- a/src/cli/provider_init.rs
++++ b/src/cli/provider_init.rs
+@@ -1362,10 +1362,68 @@ fn resolved_profile_default_model(profile: OpenAiCompatibleProfile) -> Option<St
+     resolve_openai_compatible_profile(profile).default_model
+ }
+
++fn ensure_provider_family_allowed(family: crate::provider::ProviderFamily) -> Result<()> {
++    let policy = crate::provider::MultiProvider::configured_provider_policy();
++    if !policy.allows_family(family) {
++        anyhow::bail!(
++            "Provider '{}' is not allowed by provider.allowed_providers",
++            family.canonical_id()
++        );
++    }
++    Ok(())
++}
++
++fn provider_family_for_choice(choice: &ProviderChoice) -> Option<crate::provider::ProviderFamily> {
++    use crate::provider::ProviderFamily;
++    match choice {
++        ProviderChoice::Auto | ProviderChoice::Google => None,
++        ProviderChoice::Jcode => Some(ProviderFamily::Jcode),
++        ProviderChoice::Claude | ProviderChoice::AnthropicApi => Some(ProviderFamily::Claude),
++        ProviderChoice::Openai | ProviderChoice::OpenaiApi => Some(ProviderFamily::OpenAi),
++        ProviderChoice::Cursor => Some(ProviderFamily::Cursor),
++        ProviderChoice::Copilot => Some(ProviderFamily::Copilot),
++        ProviderChoice::Gemini => Some(ProviderFamily::Gemini),
++        ProviderChoice::GrokBuild => Some(ProviderFamily::GrokBuild),
++        ProviderChoice::Openrouter => Some(ProviderFamily::OpenRouter),
++        ProviderChoice::Bedrock => Some(ProviderFamily::Bedrock),
++        ProviderChoice::Antigravity => Some(ProviderFamily::Antigravity),
++        _ => Some(ProviderFamily::OpenAiCompatible),
++    }
++}
++
++fn provider_family_for_login_target(
++    target: LoginProviderTarget,
++) -> Option<crate::provider::ProviderFamily> {
++    use crate::provider::ProviderFamily;
++    match target {
++        LoginProviderTarget::AutoImport | LoginProviderTarget::Google => None,
++        LoginProviderTarget::Jcode => Some(ProviderFamily::Jcode),
++        LoginProviderTarget::Claude | LoginProviderTarget::ClaudeApiKey => {
++            Some(ProviderFamily::Claude)
++        }
++        LoginProviderTarget::OpenAi | LoginProviderTarget::OpenAiApiKey => {
++            Some(ProviderFamily::OpenAi)
++        }
++        LoginProviderTarget::GrokBuild => Some(ProviderFamily::GrokBuild),
++        LoginProviderTarget::OpenRouter => Some(ProviderFamily::OpenRouter),
++        LoginProviderTarget::Bedrock => Some(ProviderFamily::Bedrock),
++        LoginProviderTarget::Copilot => Some(ProviderFamily::Copilot),
++        LoginProviderTarget::Gemini => Some(ProviderFamily::Gemini),
++        LoginProviderTarget::Antigravity => Some(ProviderFamily::Antigravity),
++        LoginProviderTarget::Cursor => Some(ProviderFamily::Cursor),
++        LoginProviderTarget::Azure | LoginProviderTarget::OpenAiCompatible(_) => {
++            Some(ProviderFamily::OpenAiCompatible)
++        }
++    }
++}
++
+ pub async fn login_and_bootstrap_provider(
+     provider: LoginProviderDescriptor,
+     account_label: Option<&str>,
+ ) -> Result<Arc<dyn provider::Provider>> {
++    if let Some(family) = provider_family_for_login_target(provider.target) {
++        ensure_provider_family_allowed(family)?;
++    }
+     run_login_provider(
+         provider,
+         account_label,
+@@ -1565,6 +1623,9 @@ async fn init_provider_with_model_policy(
+     {
+         anyhow::bail!("jcode hosted accounts are disabled in this build");
+     }
++    if let Some(family) = provider_family_for_choice(choice) {
++        ensure_provider_family_allowed(family)?;
++    }
+     if model.is_some_and(hosted_model_requested) && !crate::provider_catalog::hosted_provider_allowed() {
+         anyhow::bail!("jcode hosted accounts are disabled in this build");
+     }
 diff --git a/src/cli/startup.rs b/src/cli/startup.rs
 index ebc6e01ce..0af7d82b4 100644
 --- a/src/cli/startup.rs

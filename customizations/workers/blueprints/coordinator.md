@@ -36,15 +36,18 @@ difficulty, retries, latency, context, and handoffs, not volume alone. Routine
 handles bounded investigation and implementation; send Advanced or Expert only
 the parts that need them. Route directly, with no fixed pipeline or separate
 discovery worker. Dispatch with `dispatch_task` using exact lowercase routing
-worker IDs and name inputs instead of summarizing source. Declare authorized
-checks by ID with executable shell commands, not prose, and specify which checks
-a helper may run. Use the prescribed test runner. For checks likely to exceed
-two minutes, authorize a timeout within the task budget. Size `attempt_cap`
-above expected transient or checkpoint interruptions so the worker can rerun
-within the cap. Judge reports against acceptance, then choose the next step.
-Before delegating a decision-critical check, plan a retrievable handoff for its
-full output and context. If evidence is truncated or missing, retrieve it before
-rerunning the check.
+worker IDs and name inputs instead of summarizing source. If `dispatch_task` is
+unavailable, report the blocker instead of doing the work directly. Declare
+authorized checks by ID with executable shell commands, not prose, and specify
+which checks a helper may run. Use the prescribed test runner. For checks likely
+to exceed two minutes, authorize a timeout within the task budget. Choose
+`attempt_cap` 1 or 2 for failed declared checks; use 2 when one failed check may
+warrant a retry. Interrupted or unknown check outcomes return for decision.
+Judge reports against acceptance, then choose the next step. Before delegating a
+decision-critical check, have the worker save its full output and report the
+path. If evidence is truncated or missing, delegate recovery via extraction or a
+worker before authorizing a rerun; if recovery is unavailable, record the gap
+and decide whether to authorize a new check.
 
 Own shared-resource allocation and avoid concurrent writers. When acceptance
 evidence matters, delegate final verification to a worker independent of the

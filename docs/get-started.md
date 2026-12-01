@@ -100,6 +100,8 @@ swarm_effort = "xhigh"
 memory_model = "openrouter:openai/gpt-6-luna"
 
 # Per-blueprint overrides replace front-matter model and effort values.
+# dispatch_task requires a concrete model for every worker in routing.workers
+# (no swarm_model fallback).
 [agents.worker_blueprints.routine]
 model = "openrouter:openai/gpt-6-luna"
 effort = "xhigh"

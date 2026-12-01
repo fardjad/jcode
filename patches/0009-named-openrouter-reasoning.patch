@@ -37,10 +37,10 @@ cargo test -p jcode-provider-openrouter-runtime named_openrouter_wire --lib
  5 files changed, 261 insertions(+), 17 deletions(-)
 
 diff --git a/crates/jcode-provider-openrouter-runtime/src/lib.rs b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-index 1ebccdce8..fbe04e493 100644
+index b6d093450..bf5707ab7 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/lib.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-@@ -877,6 +877,8 @@ pub struct OpenRouterProvider {
+@@ -887,6 +887,8 @@ pub struct OpenRouterProvider {
      profile_id: Option<String>,
      /// The built-in Azure route uses Responses; a named profile with the same ID does not.
      builtin_azure: bool,
@@ -49,7 +49,7 @@ index 1ebccdce8..fbe04e493 100644
      /// Explicit `supports_reasoning_effort` override from named-profile config.
      /// `None` means auto-detect (deepseek profile id or DeepSeek-family model).
      reasoning_effort_support: Option<bool>,
-@@ -944,10 +946,7 @@ impl OpenRouterProvider {
+@@ -954,10 +956,7 @@ impl OpenRouterProvider {
                  return false;
              }
              request["reasoning_effort"] = serde_json::json!(effort);
@@ -61,7 +61,7 @@ index 1ebccdce8..fbe04e493 100644
              let effort = if effort == "max" { "xhigh" } else { effort };
              request["reasoning"] = serde_json::json!({"effort": effort});
          } else {
-@@ -977,6 +976,9 @@ impl OpenRouterProvider {
+@@ -987,6 +986,9 @@ impl OpenRouterProvider {
      /// deepseek profile, then the active model family for direct compat
      /// endpoints (never for real OpenRouter, which uses unified reasoning).
      pub(crate) fn supports_deepseek_reasoning_effort(&self) -> bool {
@@ -71,7 +71,7 @@ index 1ebccdce8..fbe04e493 100644
          if self.model_reasoning_support() == Some(false) {
              return false;
          }
-@@ -1014,6 +1016,9 @@ impl OpenRouterProvider {
+@@ -1024,6 +1026,9 @@ impl OpenRouterProvider {
      /// reasoning models, and only when no explicit config override or
      /// DeepSeek-style support already applies.
      pub(crate) fn supports_openai_reasoning_effort(&self) -> bool {
@@ -81,7 +81,7 @@ index 1ebccdce8..fbe04e493 100644
          if let Some(explicit) = self.model_reasoning_support() {
              return explicit;
          }
-@@ -1068,10 +1073,7 @@ impl OpenRouterProvider {
+@@ -1078,10 +1083,7 @@ impl OpenRouterProvider {
      pub(crate) fn supports_any_reasoning_effort(&self) -> bool {
          self.supports_deepseek_reasoning_effort()
              || self.supports_openai_reasoning_effort()
@@ -93,7 +93,7 @@ index 1ebccdce8..fbe04e493 100644
      }
 
      pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {
-@@ -1115,6 +1117,17 @@ impl OpenRouterProvider {
+@@ -1125,6 +1127,17 @@ impl OpenRouterProvider {
          matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek") || id.eq_ignore_ascii_case("zai"))
      }
 
@@ -111,7 +111,7 @@ index 1ebccdce8..fbe04e493 100644
      fn profile_supports_unified_reasoning(
          profile_id: Option<&str>,
          send_openrouter_headers: bool,
-@@ -1522,6 +1535,10 @@ impl OpenRouterProvider {
+@@ -1532,6 +1545,10 @@ impl OpenRouterProvider {
              )),
              profile_id: Some(profile_name.to_string()),
              builtin_azure: false,
@@ -122,7 +122,7 @@ index 1ebccdce8..fbe04e493 100644
              reasoning_effort_support: profile.supports_reasoning_effort,
              disable_reasoning_heuristics: profile.disable_reasoning_heuristics,
              static_reasoning_config,
-@@ -1803,6 +1820,7 @@ impl OpenRouterProvider {
+@@ -1813,6 +1830,7 @@ impl OpenRouterProvider {
              supports_model_catalog,
              profile_id,
              builtin_azure,
@@ -130,7 +130,7 @@ index 1ebccdce8..fbe04e493 100644
              reasoning_effort_support: None,
              disable_reasoning_heuristics: false,
              static_reasoning_config: HashMap::new(),
-@@ -1863,6 +1881,7 @@ impl OpenRouterProvider {
+@@ -1873,6 +1891,7 @@ impl OpenRouterProvider {
              supports_model_catalog: true,
              profile_id: Some("grok-build".to_string()),
              builtin_azure: false,
@@ -138,7 +138,7 @@ index 1ebccdce8..fbe04e493 100644
              reasoning_effort_support: Some(false),
              disable_reasoning_heuristics: true,
              static_reasoning_config: HashMap::new(),
-@@ -1913,6 +1932,7 @@ impl OpenRouterProvider {
+@@ -1923,6 +1942,7 @@ impl OpenRouterProvider {
              supports_model_catalog: true,
              profile_id: None,
              builtin_azure: false,
@@ -146,7 +146,7 @@ index 1ebccdce8..fbe04e493 100644
              reasoning_effort_support: None,
              disable_reasoning_heuristics: false,
              static_reasoning_config: HashMap::new(),
-@@ -2119,6 +2139,7 @@ impl OpenRouterProvider {
+@@ -2129,6 +2149,7 @@ impl OpenRouterProvider {
                  supports_model_catalog: true,
                  profile_id: None,
                  builtin_azure: false,

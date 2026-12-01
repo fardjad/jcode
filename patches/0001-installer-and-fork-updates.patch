@@ -48,6 +48,7 @@ cargo test -p jcode-app-core update:: --lib
 cargo test -p jcode update_repository --lib
 ---
  README.md                                     |  19 +
+ .../jcode-app-core/src/tool/selfdev/setup.rs  |  11 +-
  crates/jcode-app-core/src/update.rs           | 331 ++++++++++++------
  crates/jcode-app-core/src/update_dev_guard.rs |  35 +-
  crates/jcode-app-core/src/update_preview.rs   |  81 +++--
@@ -64,7 +65,7 @@ cargo test -p jcode update_repository --lib
  scripts/test_install_release_policy.sh        |  79 +++++
  src/cli/selfdev.rs                            |  89 ++++-
  src/cli/startup.rs                            |  43 +++
- 17 files changed, 1099 insertions(+), 173 deletions(-)
+ 18 files changed, 1104 insertions(+), 179 deletions(-)
  create mode 100644 scripts/lib/install_release_policy.sh
  create mode 100755 scripts/test_install_release_policy.sh
 
@@ -105,6 +106,40 @@ index 4b7cb6d88..754b903a5 100644
  <div align="center">
 
  ## Benches
+diff --git a/crates/jcode-app-core/src/tool/selfdev/setup.rs b/crates/jcode-app-core/src/tool/selfdev/setup.rs
+index 47413b7bc..3d47f00b2 100644
+--- a/crates/jcode-app-core/src/tool/selfdev/setup.rs
++++ b/crates/jcode-app-core/src/tool/selfdev/setup.rs
+@@ -121,14 +121,12 @@ impl SelfDevTool {
+                 let target = Self::selfdev_clone_dir()
+                     .map(|p| p.display().to_string())
+                     .unwrap_or_else(|_| "~/.jcode/source/jcode".to_string());
++                let repo_url = crate::update::selected_update_repository()
++                    .unwrap_or_else(|_| super::JCODE_REPO_URL.to_string());
+                 checks.push(SetupCheck::missing(
+                     "repository",
+                     "no local jcode checkout found",
+-                    format!(
+-                        "Clone the source manually: `git clone {} {}`.",
+-                        super::JCODE_REPO_URL,
+-                        target
+-                    ),
++                    format!("Clone the source manually: `git clone {} {}`.", repo_url, target),
+                 ));
+             }
+         }
+@@ -334,9 +332,10 @@ impl SelfDevTool {
+             std::fs::create_dir_all(parent)?;
+         }
+
++        let clone_url = crate::update::selected_update_repository()?;
+         let status = Command::new("git")
+             .arg("clone")
+-            .arg(super::JCODE_REPO_URL)
++            .arg(&clone_url)
+             .arg(&repo_dir)
+             .status()
+             .map_err(|e| anyhow::anyhow!("failed to run git clone: {e}"))?;
 diff --git a/crates/jcode-app-core/src/update.rs b/crates/jcode-app-core/src/update.rs
 index 994c8823d..ac4251c0f 100644
 --- a/crates/jcode-app-core/src/update.rs
