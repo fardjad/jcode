@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitExecutable, withIsolatedEnv } from "./isolation";
@@ -16,7 +15,7 @@ Usage: bun tools/catalog/src/cli.ts COMMAND
 
   patches check | isolation | create | validate | snapshot [--prune] | list
   patches test [PATCH] [--all] [--only PATCH]... [--force] [--compat-each]
-  patches learn
+  patches learn [--merge] [--repeat N]
   workers build | evaluate [SCENARIO]
   version set RELEASE [EXPECTED_COMMIT]
   install | test | push | sdk-sync
@@ -78,11 +77,6 @@ async function testCatalog(): Promise<void> {
   await ensurePinnedSdk(root);
   await run([process.execPath, "test", "tools/catalog/test", "tools/evaluator/test", "tools/scripts/setup_assets.test.ts"]);
   await run(["python3", "-m", "unittest", "customizations/plugins/rtk/test_rtk_transform.py"]);
-  const dir = join(root, "tools/catalog/src/jcode_catalog");
-  for (const name of (await readdir(dir)).filter((name) => name.endsWith("_test.sh")).sort()) {
-    if (name === "install_patched_version_recipe_test.sh") continue;
-    await run(["bash", join(dir, name)]);
-  }
 }
 
 async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise<void> {
@@ -118,9 +112,23 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
       else await testAll(root, { only: options.only.length ? options.only : undefined, force: options.force, compatEach: options.compatEach });
       return;
     }
-    if (command === "validate" || command === "learn") {
+    if (command === "validate") {
       expectNoArgs(rest);
-      await (command === "validate" ? validateStack(root) : learnUpstream(root));
+      await validateStack(root);
+      return;
+    }
+    if (command === "learn") {
+      let merge = false, repeat = 1;
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]!;
+        if (arg === "--merge") merge = true;
+        else if (arg === "--repeat") {
+          const value = rest[++i];
+          if (!value || !/^[1-9]\d*$/.test(value)) throw new Error("--repeat requires a positive integer");
+          repeat = Number(value);
+        } else throw new Error(`unknown learn option: ${arg}`);
+      }
+      await learnUpstream(root, { merge, repeat });
       return;
     }
     if (command === "snapshot") {

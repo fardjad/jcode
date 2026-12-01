@@ -3,46 +3,38 @@ From: Fardjad Davari <public@fardjad.com>
 Date: Thu, 12 Nov 2026 17:30:32 +0100
 Subject: [PATCH] feat: isolate installer PATH opt-in and fork updates
 
-X-Jcode-Patch-Intent: Keep release installer PATH changes opt-in, point fork updates at the selected GitHub repository, and state fork identity in the default system prompt
+X-Jcode-Patch-Intent: Keep PATH changes opt-in, route fork updates to the selected repository, and preserve fork prompt guidance
 X-Jcode-Patch-Depends-On: none
 X-Jcode-Patch-File: 0001-installer-and-fork-updates.patch
 
 Patch intent:
-Keep source release installation non-invasive by default while supporting
-explicit persistent PATH configuration through --configure-path or
-JCODE_CONFIGURE_PATH. Add a validated JCODE_UPDATE_REPO override for GitHub
-release, main-channel, source-bootstrap, and development-build self-update
-operations, and state in the default system prompt that this agent is a fork
-based on Fardjad's patches (https://github.com/fardjad/jcode).
+Keep release installation from editing shell startup files unless requested by
+--configure-path or JCODE_CONFIGURE_PATH. Route self-updates to the fork by
+default, with a validated JCODE_UPDATE_REPO override. Identify the fork in the
+system prompt and restore user intent over literal wording.
 
 Why it exists:
-Installing a release must not silently edit shell startup files, and fork
-maintainers need release binaries and source bootstrap updates to follow their
-published releases without redirecting unrelated runtime traffic or checked-out
-remotes. Argument parsing, truthy environment handling, and the sole PATH
-mutation gate live in a focused helper so upstream installer changes conflict
-locally and visibly.
+Users should control persistent PATH changes and get updates from their chosen
+fork without redirecting unrelated traffic or changing checkout remotes. The
+prompt should commit only when asked, allow clarification when needed, and
+retain upstream's short-summary, todo and editing guidance without removing
+worker tools.
 
 Upstream integration points:
-scripts/install_release.sh sources scripts/lib/install_release_policy.sh and
-delegates argument parsing and final PATH policy to it.
-scripts/test_install_release_policy.sh and scripts/test_install_release_metadata.sh
-cover installer behavior, and README.md documents the contract.
-crates/jcode-app-core/src/update.rs owns release lookup, main checks, source
-bootstrap, and prepared update installation. update_dev_guard.rs owns the
-GitHub ancestry comparison. jcode-update-core::PreparedUpdate carries the
-selected source repository across background installation.
-crates/jcode-base/src/prompt/system_prompt.md and prompt_tests.rs own the
-built-in default system prompt identity.
+scripts/install_release.sh delegates PATH policy to
+scripts/lib/install_release_policy.sh. The app-core updater routes stable and
+preview release discovery, main updates, fallback and development ancestry
+checks. jcode-update-core carries the selected repository through prepared
+source updates; selfdev uses it for source bootstrap. The base system prompt
+keeps upstream attribution alongside fork identity and task guidance.
 
 Update guidance:
-Preserve one policy gate before any shell startup mutation. Keep no arguments
-as opt-out, accept --fast and --configure-path in either order, reject unknown
-options, and treat only 1, true, yes, and on case-insensitively as environment
-opt-ins. Keep repository input GitHub-slug-only and validated before URL or
-clone construction. Preserve configured checkout upstreams, retain the selected
-repository throughout a prepared source update, and preserve the fork identity
-line in system_prompt.md alongside upstream's open-source attribution.
+Keep one gate for shell startup mutation. Accept --fast and --configure-path
+in either order, reject unknown options, and recognize only 1, true, yes and on
+case-insensitively as environment opt-ins. Validate GitHub slugs before use,
+preserve checkout upstreams and captured repositories, and route all release
+pagination and fallback paths consistently. Preserve the prompt decisions
+alongside upstream guidance, including available worker tools.
 
 Validation:
 bash scripts/test_install_release_policy.sh
@@ -51,57 +43,70 @@ cargo test -p jcode-app-core update_repository --lib
 cargo test -p jcode-app-core github_comparison_uses_selected_update_repository --lib
 cargo test -p jcode-app-core default_update_urls_never_target_upstream_repo --lib
 cargo test -p jcode-base test_skill_prompt_integration --lib
+cargo test -p jcode-base built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts --lib
+cargo test -p jcode-app-core update:: --lib
+cargo test -p jcode update_repository --lib
 ---
- README.md                                     |  16 ++
- crates/jcode-app-core/src/update.rs           | 163 +++++++++++++-----
- crates/jcode-app-core/src/update_dev_guard.rs |  35 +++-
- crates/jcode-app-core/src/update_tests.rs     |  89 ++++++++++
- crates/jcode-base/src/prompt/system_prompt.md |  10 +-
- crates/jcode-base/src/prompt_tests.rs         |   1 +
+ README.md                                     |  19 +
+ crates/jcode-app-core/src/update.rs           | 331 ++++++++++++------
+ crates/jcode-app-core/src/update_dev_guard.rs |  35 +-
+ crates/jcode-app-core/src/update_preview.rs   |  81 +++--
+ .../src/update_preview_tests.rs               |  53 +++
+ crates/jcode-app-core/src/update_stable.rs    |  54 ++-
+ .../jcode-app-core/src/update_stable_tests.rs |  88 +++++
+ crates/jcode-app-core/src/update_tests.rs     | 249 +++++++++++++
+ crates/jcode-base/src/prompt/system_prompt.md |   4 +-
+ crates/jcode-base/src/prompt_tests.rs         |  37 ++
  crates/jcode-update-core/src/lib.rs           |   1 +
- scripts/install_release.sh                    |  23 ++-
- scripts/lib/install_release_policy.sh         |  49 ++++++
- scripts/test_install_release_metadata.sh      |  12 +-
- scripts/test_install_release_policy.sh        |  79 +++++++++
- src/cli/selfdev.rs                            |  12 +-
- 12 files changed, 416 insertions(+), 74 deletions(-)
+ scripts/install_release.sh                    |  23 +-
+ scripts/lib/install_release_policy.sh         |  49 +++
+ scripts/test_install_release_metadata.sh      |  37 +-
+ scripts/test_install_release_policy.sh        |  79 +++++
+ src/cli/selfdev.rs                            |  89 ++++-
+ src/cli/startup.rs                            |  43 +++
+ 17 files changed, 1099 insertions(+), 173 deletions(-)
  create mode 100644 scripts/lib/install_release_policy.sh
  create mode 100755 scripts/test_install_release_policy.sh
 
 diff --git a/README.md b/README.md
-index 920837df8..9e13aa677 100644
+index 4b7cb6d88..754b903a5 100644
 --- a/README.md
 +++ b/README.md
-@@ -46,11 +46,27 @@
+@@ -46,6 +46,14 @@
 
  </div>
 
-+Set `JCODE_UPDATE_REPO=OWNER/REPOSITORY` to use releases and main-channel
-+source updates published by a GitHub fork. Fork releases must retain jcode's
-+platform asset names and optional `SHA256SUMS` asset. This affects only
-+self-update traffic, not provider, telemetry, account, integration, or Git
++Self-updates use `fardjad/jcode` by default. Set
++`JCODE_UPDATE_REPO=OWNER/REPOSITORY` to use releases and main-channel source
++updates published by another GitHub fork. Fork releases need jcode's platform
++asset names and a `SHA256SUMS` asset listing the platform asset. This affects
++only self-update traffic, not provider, telemetry, account, integration, or Git
 +checkout remotes. Source checkouts continue to update from their configured
 +tracking upstream.
 +
  ```bash
  # macOS & Linux
  curl -fsSL https://jcode.sh/install | bash
- ```
+@@ -59,6 +67,17 @@ curl -fsSL https://jcode.sh/install | bash -s -- --prerelease
+
+ Already on a recent build? You can also run `jcode update --prerelease` (or `/update prerelease` inside jcode), and switch back anytime with `jcode update --stable` (or `/update stable`). See [Update channels](docs/UPDATE_CHANNELS.md) and [Linux self-dev prereleases](RELEASING.md#linux-self-dev-prereleases).
 
 +[Windows installation instructions](https://jcode.sh/docs#install).
 +
-+Source release installs do not modify shell startup files by default. Pass
-+`--configure-path` to persist the launcher directory in `PATH`. Automation may
-+instead set `JCODE_CONFIGURE_PATH=1`; the case-insensitive values `1`, `true`,
-+`yes`, and `on` enable configuration, while an unset, empty, or any other value
-+does not. Either opt-in enables configuration. `--fast` and `--configure-path`
-+may be supplied in either order.
++When installing from a source checkout with `scripts/install_release.sh`, shell
++startup files are not modified by default. Pass `--configure-path` to persist
++the launcher directory in `PATH`. Automation may instead set
++`JCODE_CONFIGURE_PATH=1`; the case-insensitive values `1`, `true`, `yes`, and
++`on` enable configuration, while an unset, empty, or any other value does not.
++Either opt-in enables configuration. `--fast` and `--configure-path` may be
++supplied in either order. These options apply to the source release installer,
++not the `curl` installer above.
 +
  <div align="center">
 
  ## Benches
 diff --git a/crates/jcode-app-core/src/update.rs b/crates/jcode-app-core/src/update.rs
-index 62db80d59..bf2bbd849 100644
+index 994c8823d..ac4251c0f 100644
 --- a/crates/jcode-app-core/src/update.rs
 +++ b/crates/jcode-app-core/src/update.rs
 @@ -1,6 +1,8 @@
@@ -171,15 +176,15 @@ index 62db80d59..bf2bbd849 100644
 +    }
 +
 +    fn github_api_url(&self, path: &str) -> String {
-+        format!("https://api.github.com/repos/{}/{path}", self.slug())
++        format!("https://api.github.com/repos/{}/{}/{path}", self.owner, self.repository)
 +    }
 +
 +    fn github_web_url(&self, path: &str) -> String {
-+        format!("https://github.com/{}/{}", self.slug(), path)
++        format!("https://github.com/{}/{}/{path}", self.owner, self.repository)
 +    }
 +
 +    fn clone_url(&self) -> String {
-+        format!("https://github.com/{}.git", self.slug())
++        format!("https://github.com/{}/{}.git", self.owner, self.repository)
 +    }
 +}
 +
@@ -218,29 +223,36 @@ index 62db80d59..bf2bbd849 100644
      )
  }
 
-@@ -201,13 +273,15 @@ fn release_url_override_with(value: Option<String>, sandboxed_home: bool) -> Opt
+@@ -201,13 +273,21 @@ fn release_url_override_with(value: Option<String>, sandboxed_home: bool) -> Opt
  }
 
  pub fn fetch_latest_release_blocking() -> Result<GitHubRelease> {
-+    let repository = update_repository()?;
-+    fetch_latest_release_blocking_for(&repository)
-+}
-+
-+fn fetch_latest_release_blocking_for(repository: &UpdateRepository) -> Result<GitHubRelease> {
-     let override_url = release_url_override();
+-    let override_url = release_url_override();
 -    let url = override_url.clone().unwrap_or_else(|| {
 -        format!(
 -            "https://api.github.com/repos/{}/releases/latest",
 -            GITHUB_REPO
 -        )
 -    });
++    let repository = update_repository()?;
++    fetch_latest_release_blocking_for(&repository)
++}
++
++fn fetch_latest_release_blocking_for(repository: &UpdateRepository) -> Result<GitHubRelease> {
++    fetch_latest_release_with_override(repository, release_url_override())
++}
++
++fn fetch_latest_release_with_override(
++    repository: &UpdateRepository,
++    override_url: Option<String>,
++) -> Result<GitHubRelease> {
 +    let url = override_url
 +        .clone()
 +        .unwrap_or_else(|| repository.github_api_url("releases/latest"));
 
      let client = reqwest::blocking::Client::builder()
          .timeout(UPDATE_CHECK_TIMEOUT)
-@@ -259,8 +333,8 @@ fn github_api_request(
+@@ -268,8 +348,8 @@ fn github_api_request(
      }
  }
 
@@ -251,16 +263,35 @@ index 62db80d59..bf2bbd849 100644
      let client = reqwest::blocking::Client::builder()
          .timeout(UPDATE_CHECK_TIMEOUT)
          .user_agent("jcode-updater")
-@@ -325,19 +399,22 @@ fn verify_asset_checksum_if_available(
+@@ -286,12 +366,11 @@ fn latest_main_sha_blocking() -> Result<String> {
+     }
+
+     let commit: serde_json::Value = response.json().context("Failed to parse commit info")?;
+-    Ok(commit["sha"]
++    let sha = commit["sha"]
+         .as_str()
+-        .unwrap_or("")
+-        .get(..7)
+-        .unwrap_or("")
+-        .to_string())
++        .filter(|sha| matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()))
++        .context("GitHub returned an invalid main commit SHA")?;
++    Ok(sha.to_owned())
+ }
+
+ fn platform_asset(release: &GitHubRelease) -> Result<&GitHubAsset> {
+@@ -345,26 +424,29 @@ fn verify_asset_checksum_if_available(
      Ok(())
  }
 
 -fn synthetic_main_release(latest_sha: &str) -> GitHubRelease {
 +fn synthetic_main_release(latest_sha: &str, repository: &UpdateRepository) -> GitHubRelease {
      GitHubRelease {
-         tag_name: format!("main-{}", latest_sha),
-         _name: Some(format!("Built from main ({})", latest_sha)),
+-        tag_name: format!("main-{}", latest_sha),
+-        _name: Some(format!("Built from main ({})", latest_sha)),
 -        _html_url: format!("https://github.com/{}/commit/{}", GITHUB_REPO, latest_sha),
++        tag_name: format!("main-{}", &latest_sha[..7]),
++        _name: Some(format!("Built from main ({})", &latest_sha[..7])),
 +        _html_url: repository.github_web_url(&format!("commit/{latest_sha}")),
          _published_at: None,
          assets: vec![],
@@ -274,26 +305,19 @@ index 62db80d59..bf2bbd849 100644
 +    latest_sha: &str,
 +    repository: &UpdateRepository,
 +) -> Result<PathBuf> {
-+    let path = build_from_source(repository)?;
++    let path = build_from_source(repository, latest_sha)?;
      crate::logging::info(&format!(
          "Main channel: built successfully at {}",
          path.display()
-@@ -368,11 +445,11 @@ fn install_main_source_update_blocking(latest_sha: &str) -> Result<PathBuf> {
-     Ok(path)
- }
+     ));
 
--fn prepare_stable_update_blocking() -> Result<PreparedUpdate> {
-+fn prepare_stable_update_blocking(repository: &UpdateRepository) -> Result<PreparedUpdate> {
-     let current_version = jcode_build_meta::version();
--    let release = fetch_latest_release_blocking()?;
-+    let release = fetch_latest_release_blocking_for(repository)?;
-
--    if !release_is_update(&release)? {
-+    if !release_is_update(&release, repository)? {
-         return Ok(PreparedUpdate::None {
-             current: current_version.to_string(),
-         });
-@@ -405,7 +482,7 @@ fn prepare_stable_update_blocking() -> Result<PreparedUpdate> {
+     let mut metadata = UpdateMetadata::load().unwrap_or_default();
+-    let channel_version = format!("main-{}", latest_sha);
++    let channel_version = format!("main-{}", &latest_sha[..7]);
+     build::install_binary_at_version(&path, &channel_version)
+         .context("Failed to install built binary")?;
+     // Carry the long-lived daemon's reload target forward too, but only when it
+@@ -418,7 +500,7 @@ fn prepare_release_update(release: GitHubRelease) -> Result<PreparedUpdate> {
      })
  }
 
@@ -302,16 +326,58 @@ index 62db80d59..bf2bbd849 100644
      let current_hash = jcode_build_meta::git_hash();
      if current_hash.is_empty() || current_hash == "unknown" {
          crate::logging::info("Main channel: no git hash in binary, skipping update check");
-@@ -414,7 +491,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+@@ -427,12 +509,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
          });
      }
 
 -    let latest_sha = latest_main_sha_blocking()?;
+-    if latest_sha.is_empty() {
+-        return Ok(PreparedUpdate::None {
+-            current: current_hash.to_string(),
+-        });
+-    }
 +    let latest_sha = latest_main_sha_blocking(repository)?;
-     if latest_sha.is_empty() {
+
+     let current_short = if current_hash.len() >= 7 {
+         &current_hash[..7]
+@@ -440,7 +517,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+         current_hash
+     };
+
+-    if current_short == latest_sha {
++    if latest_sha.starts_with(current_short) {
+         crate::logging::info(&format!("Main channel: up to date ({})", current_short));
          return Ok(PreparedUpdate::None {
-             current: current_hash.to_string(),
-@@ -467,19 +544,21 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+             current: format!("main-{}", current_short),
+@@ -449,7 +526,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+
+     crate::logging::info(&format!(
+         "Main channel: new commit {} -> {}",
+-        current_short, latest_sha
++        current_short, &latest_sha[..7]
+     ));
+
+     if has_cargo() {
+@@ -464,9 +541,9 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+         );
+         let action = if repo_exists {
+             if has_previous_build {
+-                "git pull + cargo build with a warm build cache"
++                "git fetch + cargo build with a warm build cache"
+             } else {
+-                "git pull + cargo build"
++                "git fetch + cargo build"
+             }
+         } else {
+             "initial clone + cargo build"
+@@ -474,18 +551,19 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+         let summary = format!(
+             "Source update {} → main-{} requires {} ({}). Running in the background and will reload when it is ready.",
+             current_short,
+-            latest_sha,
++            &latest_sha[..7],
+             action,
+             format_duration_estimate(duration)
          );
          return Ok(PreparedUpdate::MainSource {
              latest_sha,
@@ -321,22 +387,32 @@ index 62db80d59..bf2bbd849 100644
      }
 
      crate::logging::info("Main channel: cargo not found, falling back to latest release");
--    prepare_stable_update_blocking()
-+    prepare_stable_update_blocking(repository)
+-    prepare_stable_update_blocking(false)
++    prepare_stable_update_blocking(repository, false)
  }
 
  pub fn prepare_update_blocking() -> Result<PreparedUpdate> {
+@@ -495,15 +573,16 @@ pub fn prepare_update_blocking() -> Result<PreparedUpdate> {
+ pub fn prepare_update_with_channel_blocking(
+     explicit_channel: Option<crate::config::UpdateChannel>,
+ ) -> Result<PreparedUpdate> {
 +    let repository = update_repository()?;
-     let channel = crate::config::config().features.update_channel;
+     let channel =
+         explicit_channel.unwrap_or_else(|| crate::config::config().features.update_channel);
      match channel {
 -        crate::config::UpdateChannel::Main => prepare_main_update_blocking(),
--        crate::config::UpdateChannel::Stable => prepare_stable_update_blocking(),
 +        crate::config::UpdateChannel::Main => prepare_main_update_blocking(&repository),
-+        crate::config::UpdateChannel::Stable => prepare_stable_update_blocking(&repository),
+         crate::config::UpdateChannel::Stable => {
+-            prepare_stable_update_blocking(explicit_channel.is_some())
++            prepare_stable_update_blocking(&repository, explicit_channel.is_some())
+         }
+         crate::config::UpdateChannel::Preview => {
+-            prepare_preview_update_blocking(explicit_channel.is_some())
++            prepare_preview_update_blocking(&repository, explicit_channel.is_some())
+         }
      }
  }
-
-@@ -549,6 +628,7 @@ pub fn spawn_background_session_update(session_id: String) {
+@@ -581,6 +660,7 @@ pub fn spawn_background_session_update_with_channel(
              }
              Ok(PreparedUpdate::MainSource {
                  latest_sha,
@@ -344,7 +420,12 @@ index 62db80d59..bf2bbd849 100644
                  estimate,
              }) => {
                  publish(SessionUpdateStatus::Status {
-@@ -565,7 +645,9 @@ pub fn spawn_background_session_update(session_id: String) {
+@@ -593,15 +673,17 @@ pub fn spawn_background_session_update_with_channel(
+                     action,
+                     message: format!(
+                         "Building main-{} in the background (estimated {})...",
+-                        latest_sha,
++                        &latest_sha[..7],
                          format_duration_estimate(estimate.duration)
                      ),
                  });
@@ -355,33 +436,12 @@ index 62db80d59..bf2bbd849 100644
                      Ok(_) => publish(SessionUpdateStatus::ReadyToReload {
                          session_id,
                          action,
-@@ -588,17 +670,20 @@ pub fn spawn_background_session_update(session_id: String) {
- }
-
- pub fn check_for_update_blocking() -> Result<Option<GitHubRelease>> {
-+    let repository = update_repository()?;
-     let channel = crate::config::config().features.update_channel;
-     match channel {
--        crate::config::UpdateChannel::Main => check_for_main_update_blocking(),
--        crate::config::UpdateChannel::Stable => check_for_stable_update_blocking(),
-+        crate::config::UpdateChannel::Main => check_for_main_update_blocking(&repository),
-+        crate::config::UpdateChannel::Stable => check_for_stable_update_blocking(&repository),
-     }
- }
-
--fn check_for_stable_update_blocking() -> Result<Option<GitHubRelease>> {
--    let release = fetch_latest_release_blocking()?;
-+fn check_for_stable_update_blocking(
-+    repository: &UpdateRepository,
-+) -> Result<Option<GitHubRelease>> {
-+    let release = fetch_latest_release_blocking_for(repository)?;
-
--    if release_is_update(&release)? {
-+    if release_is_update(&release, repository)? {
-         let asset_name = get_asset_name();
-         let has_asset = release
-             .assets
-@@ -618,14 +703,14 @@ fn check_for_stable_update_blocking() -> Result<Option<GitHubRelease>> {
+-                        version: format!("main-{}", latest_sha),
++                        version: format!("main-{}", &latest_sha[..7]),
+                     }),
+                     Err(error) => publish(SessionUpdateStatus::Error {
+                         session_id,
+@@ -628,18 +710,14 @@ pub fn check_for_update_blocking() -> Result<Option<GitHubRelease>> {
  /// If a new commit is found:
  ///   - Tries to build from source if cargo is available
  ///   - Falls back to latest GitHub Release if not
@@ -394,49 +454,193 @@ index 62db80d59..bf2bbd849 100644
      }
 
 -    let latest_sha = latest_main_sha_blocking()?;
+-
+-    if latest_sha.is_empty() {
+-        return Ok(None);
+-    }
 +    let latest_sha = latest_main_sha_blocking(repository)?;
 
-     if latest_sha.is_empty() {
+     // Compare short hashes
+     let current_short = if current_hash.len() >= 7 {
+@@ -648,22 +726,37 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
+         current_hash
+     };
+
+-    if current_short == latest_sha {
++    if latest_sha.starts_with(current_short) {
+         crate::logging::info(&format!("Main channel: up to date ({})", current_short));
          return Ok(None);
-@@ -651,9 +736,9 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
-     // Try to build from source
-     if has_cargo() {
+     }
+
+     crate::logging::info(&format!(
+         "Main channel: new commit {} -> {}",
+-        current_short, latest_sha
++        current_short, &latest_sha[..7]
+     ));
+
+-    // Try to build from source
+-    if has_cargo() {
++    check_main_source_or_fallback(
++        repository,
++        &latest_sha,
++        has_cargo(),
++        install_main_source_update_blocking,
++        update_stable::find_stable_update_blocking,
++    )
++}
++
++fn check_main_source_or_fallback(
++    repository: &UpdateRepository,
++    latest_sha: &str,
++    cargo_available: bool,
++    install_source: impl FnOnce(&str, &UpdateRepository) -> Result<PathBuf>,
++    find_stable: impl FnOnce(&UpdateRepository) -> Result<Option<GitHubRelease>>,
++) -> Result<Option<GitHubRelease>> {
++    if cargo_available {
          crate::logging::info("Main channel: cargo found, attempting build from source");
 -        match install_main_source_update_blocking(&latest_sha) {
-+        match install_main_source_update_blocking(&latest_sha, repository) {
++        match install_source(latest_sha, repository) {
              Ok(_) => {
 -                return Ok(Some(synthetic_main_release(&latest_sha)));
-+                return Ok(Some(synthetic_main_release(&latest_sha, repository)));
++                return Ok(Some(synthetic_main_release(latest_sha, repository)));
              }
              Err(e) => {
                  crate::logging::error(&format!("Main channel: build failed: {}", e));
-@@ -665,13 +750,13 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
+@@ -675,7 +768,7 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
      }
 
-     // Fallback: use latest stable release if available
--    if let Ok(release) = fetch_latest_release_blocking() {
-+    if let Ok(release) = fetch_latest_release_blocking_for(repository) {
-         let asset_name = get_asset_name();
-         let has_asset = release
-             .assets
-             .iter()
-             .any(|a| a.name.starts_with(asset_name));
--        if has_asset && release_is_update(&release)? {
-+        if has_asset && release_is_update(&release, repository)? {
-             return Ok(Some(release));
-         }
+     // Fallback: newest installable stable release, if any.
+-    if let Ok(Some(release)) = update_stable::find_stable_update_blocking() {
++    if let Ok(Some(release)) = find_stable(repository) {
+         return Ok(Some(release));
      }
-@@ -689,7 +774,7 @@ fn has_cargo() -> bool {
+
+@@ -691,54 +784,92 @@ fn has_cargo() -> bool {
+         .unwrap_or(false)
  }
 
- /// Build jcode from source by cloning/pulling the repo and running cargo build
+-/// Build jcode from source by cloning/pulling the repo and running cargo build
 -fn build_from_source() -> Result<PathBuf> {
-+fn build_from_source(repository: &UpdateRepository) -> Result<PathBuf> {
++fn source_origin_matches(origin: &str, repository: &UpdateRepository) -> bool {
++    let slug = origin
++        .strip_prefix("https://github.com/")
++        .or_else(|| origin.strip_prefix("ssh://git@github.com/"))
++        .or_else(|| origin.strip_prefix("git@github.com:"));
++    slug.map(|slug| slug.strip_suffix(".git").unwrap_or(slug))
++        .is_some_and(|slug| slug.eq_ignore_ascii_case(&repository.slug()))
++}
++
++fn ensure_source_origin_matches(repo_dir: &Path, repository: &UpdateRepository) -> Result<()> {
++    let output = std::process::Command::new("git")
++        .args(["remote", "get-url", "origin"])
++        .current_dir(repo_dir)
++        .output()
++        .context("Failed to inspect source checkout origin")?;
++    let origin = String::from_utf8(output.stdout).context("Source checkout origin is not Unicode")?;
++    if !output.status.success() || !source_origin_matches(origin.trim(), repository) {
++        anyhow::bail!(
++            "Source checkout origin does not match selected update repository {}; move the cached checkout at {} aside and retry",
++            repository.slug(), repo_dir.display()
++        );
++    }
++    Ok(())
++}
++
++fn verify_source_revision(repo_dir: &Path, latest_sha: &str) -> Result<()> {
++    let output = std::process::Command::new("git")
++        .args(["rev-parse", "--verify", "HEAD^{commit}"])
++        .current_dir(repo_dir)
++        .output()
++        .context("Failed to verify source revision")?;
++    let actual_sha = String::from_utf8(output.stdout).context("Invalid source revision")?;
++    if !output.status.success() || !actual_sha.trim().eq_ignore_ascii_case(latest_sha) {
++        anyhow::bail!(
++            "Source checkout does not match the selected main commit {latest_sha}; retry the update"
++        );
++    }
++    Ok(())
++}
++
++fn checkout_source_revision(repo_dir: &Path, latest_sha: &str) -> Result<()> {
++    if !matches!(latest_sha.len(), 40 | 64) || !latest_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
++        anyhow::bail!("Invalid selected main commit SHA");
++    }
++    let status = std::process::Command::new("git")
++        .args(["status", "--porcelain", "--untracked-files=all"])
++        .current_dir(repo_dir)
++        .output()
++        .context("Failed to inspect source checkout")?;
++    if !status.status.success() {
++        anyhow::bail!("git status failed: {}", String::from_utf8_lossy(&status.stderr));
++    }
++    if !status.stdout.is_empty() {
++        anyhow::bail!("Source checkout at {} has local changes; move it aside and retry", repo_dir.display());
++    }
++    let output = std::process::Command::new("git")
++        .args(["fetch", "--no-tags", "--depth", "1", "origin", latest_sha])
++        .current_dir(repo_dir)
++        .output()
++        .context("Failed to fetch selected source revision")?;
++    if !output.status.success() {
++        anyhow::bail!("git fetch failed: {}", String::from_utf8_lossy(&output.stderr));
++    }
++    let output = std::process::Command::new("git")
++        .args(["checkout", "--detach", "--quiet", latest_sha])
++        .current_dir(repo_dir)
++        .output()
++        .context("Failed to check out selected source revision")?;
++    if !output.status.success() {
++        anyhow::bail!("git checkout failed: {}", String::from_utf8_lossy(&output.stderr));
++    }
++    verify_source_revision(repo_dir, latest_sha)
++}
++
++/// Build jcode from the selected repository and captured main commit.
++fn build_from_source(repository: &UpdateRepository, latest_sha: &str) -> Result<PathBuf> {
      let started = Instant::now();
      let build_dir = source_build_root()?;
      fs::create_dir_all(&build_dir)?;
-@@ -735,7 +820,7 @@ fn build_from_source() -> Result<PathBuf> {
-     } else {
+
+     let repo_dir = build_dir.join("jcode");
+
+-    if repo_dir.join(".git").exists() {
+-        // Pull latest
+-        crate::logging::info("Main channel: pulling latest from main...");
+-        let output = std::process::Command::new("git")
+-            .args(["pull", "--ff-only", "origin", "main"])
+-            .current_dir(&repo_dir)
+-            .output()
+-            .context("Failed to run git pull")?;
+-
+-        if !output.status.success() {
+-            // If pull fails (e.g. diverged), reset to origin/main
+-            let summary = summarize_git_pull_failure(&output.stderr);
+-            crate::logging::warn(&format!("{}, trying reset", summary));
+-            let output = std::process::Command::new("git")
+-                .args(["fetch", "origin", "main"])
+-                .current_dir(&repo_dir)
+-                .output()
+-                .context("Failed to run git fetch")?;
+-            if !output.status.success() {
+-                anyhow::bail!(
+-                    "git fetch failed: {}",
+-                    String::from_utf8_lossy(&output.stderr)
+-                );
+-            }
+-            let output = std::process::Command::new("git")
+-                .args(["reset", "--hard", "origin/main"])
+-                .current_dir(&repo_dir)
+-                .output()
+-                .context("Failed to run git reset")?;
+-            if !output.status.success() {
+-                anyhow::bail!(
+-                    "git reset failed: {}",
+-                    String::from_utf8_lossy(&output.stderr)
+-                );
+-            }
+-        }
+-    } else {
++    if !repo_dir.join(".git").exists() {
          // Clone
          crate::logging::info("Main channel: cloning repository...");
 -        let clone_url = format!("https://github.com/{}.git", GITHUB_REPO);
@@ -444,6 +648,17 @@ index 62db80d59..bf2bbd849 100644
          let output = std::process::Command::new("git")
              .args([
                  "clone", "--depth", "1", "--branch", "main", &clone_url, "jcode",
+@@ -754,7 +885,9 @@ fn build_from_source() -> Result<PathBuf> {
+             );
+         }
+     }
+-
++    // Do not rewrite a cached checkout, or trust a clone redirected by Git configuration.
++    ensure_source_origin_matches(&repo_dir, repository)?;
++    checkout_source_revision(&repo_dir, latest_sha)?;
+     // Build
+     crate::logging::info("Main channel: building with cargo...");
+     let output = std::process::Command::new("cargo")
 diff --git a/crates/jcode-app-core/src/update_dev_guard.rs b/crates/jcode-app-core/src/update_dev_guard.rs
 index c83a52661..eb98b1c92 100644
 --- a/crates/jcode-app-core/src/update_dev_guard.rs
@@ -508,11 +723,434 @@ index c83a52661..eb98b1c92 100644
      #[test]
      fn local_ahead_retains_dev_build() {
          let repo = Repo::new();
+diff --git a/crates/jcode-app-core/src/update_preview.rs b/crates/jcode-app-core/src/update_preview.rs
+index b555d0ee1..dfa68e71a 100644
+--- a/crates/jcode-app-core/src/update_preview.rs
++++ b/crates/jcode-app-core/src/update_preview.rs
+@@ -134,17 +134,19 @@ fn select_latest_preview(
+ }
+
+ pub fn fetch_latest_preview_blocking() -> Result<Option<GitHubRelease>> {
++    let repository = update_repository()?;
++    fetch_latest_preview_blocking_for(&repository)
++}
++
++fn fetch_latest_preview_blocking_for(
++    repository: &UpdateRepository,
++) -> Result<Option<GitHubRelease>> {
+     let client = reqwest::blocking::Client::builder()
+         .timeout(UPDATE_CHECK_TIMEOUT)
+         .user_agent("jcode-updater")
+         .build()?;
+-    let mut latest: Option<GitHubRelease> = None;
+-    // Paginate because stable releases may otherwise bury preview releases.
+-    // Bound work to avoid an unbounded automatic network check.
+-    for page in 1..=20 {
+-        let url =
+-            format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=100&page={page}");
+-        let response = github_api_request(&client, &url)
++    let latest = fetch_latest_preview_using(repository, |url| {
++        let response = github_api_request(&client, url)
+             .send()
+             .context("Failed to fetch preview releases")?;
+         if let Some(error) = rate_limit_error(&response) {
+@@ -153,16 +155,28 @@ pub fn fetch_latest_preview_blocking() -> Result<Option<GitHubRelease>> {
+         if !response.status().is_success() {
+             anyhow::bail!("GitHub API error: {}", response.status());
+         }
+-        let releases: Vec<PreviewRelease> = response
+-            .json()
+-            .context("Failed to parse preview releases")?;
++        response.json().context("Failed to parse preview releases")
++    })?;
++    clear_rate_limit_backoff();
++    Ok(latest)
++}
++
++fn fetch_latest_preview_using(
++    repository: &UpdateRepository,
++    mut fetch_page: impl FnMut(&str) -> Result<Vec<PreviewRelease>>,
++) -> Result<Option<GitHubRelease>> {
++    let mut latest: Option<GitHubRelease> = None;
++    // Paginate because stable releases may otherwise bury preview releases.
++    // Bound work to avoid an unbounded automatic network check.
++    for page in 1..=20 {
++        let url = repository.github_api_url(&format!("releases?per_page=100&page={page}"));
++        let releases = fetch_page(&url)?;
+         let last_page = releases.len() < 100;
+         select_latest_preview(&mut latest, releases);
+         if last_page {
+             break;
+         }
+     }
+-    clear_rate_limit_backoff();
+     Ok(latest)
+ }
+
+@@ -201,7 +215,11 @@ where
+     })
+ }
+
+-fn preview_release_is_update(release: &GitHubRelease, explicit_preview: bool) -> Result<bool> {
++fn preview_release_is_update(
++    release: &GitHubRelease,
++    explicit_preview: bool,
++    repository: &UpdateRepository,
++) -> Result<bool> {
+     preview_release_is_update_with(
+         release,
+         explicit_preview,
+@@ -209,13 +227,16 @@ fn preview_release_is_update(release: &GitHubRelease, explicit_preview: bool) ->
+         jcode_build_meta::git_hash(),
+         jcode_build_meta::git_date(),
+         is_release_build(),
+-        update_dev_guard::should_install_release,
++        |tag| update_dev_guard::should_install_release(tag, repository),
+     )
+ }
+
+-pub(super) fn prepare_preview_update_blocking(explicit_preview: bool) -> Result<PreparedUpdate> {
+-    match fetch_latest_preview_blocking()? {
+-        Some(release) if preview_release_is_update(&release, explicit_preview)? => {
++pub(super) fn prepare_preview_update_blocking(
++    repository: &UpdateRepository,
++    explicit_preview: bool,
++) -> Result<PreparedUpdate> {
++    match fetch_latest_preview_blocking_for(repository)? {
++        Some(release) if preview_release_is_update(&release, explicit_preview, repository)? => {
+             prepare_release_update(release)
+         }
+         _ => Ok(PreparedUpdate::None {
+@@ -241,12 +262,13 @@ fn explicit_stable_is_update(release: &str, current: &str, release_build: bool)
+ pub fn check_for_update_with_channel_blocking(
+     explicit_channel: Option<crate::config::UpdateChannel>,
+ ) -> Result<Option<GitHubRelease>> {
++    let repository = update_repository()?;
+     let channel =
+         explicit_channel.unwrap_or_else(|| crate::config::config().features.update_channel);
+     match channel {
+-        crate::config::UpdateChannel::Main => check_for_main_update_blocking(),
++        crate::config::UpdateChannel::Main => check_for_main_update_blocking(&repository),
+         crate::config::UpdateChannel::Stable if explicit_channel.is_some() => {
+-            super::update_stable::find_stable_update_with(|release| {
++            super::update_stable::find_stable_update_with(&repository, |release| {
+                 Ok(explicit_stable_is_update(
+                     &release.tag_name,
+                     current_update_semver(),
+@@ -254,9 +276,11 @@ pub fn check_for_update_with_channel_blocking(
+                 ))
+             })
+         }
+-        crate::config::UpdateChannel::Stable => check_for_stable_update_blocking(),
+-        crate::config::UpdateChannel::Preview => match fetch_latest_preview_blocking()? {
+-            Some(release) if preview_release_is_update(&release, explicit_channel.is_some())? => {
++        crate::config::UpdateChannel::Stable => check_for_stable_update_blocking(&repository),
++        crate::config::UpdateChannel::Preview => match fetch_latest_preview_blocking_for(&repository)? {
++            Some(release)
++                if preview_release_is_update(&release, explicit_channel.is_some(), &repository)? =>
++            {
+                 Ok(Some(release))
+             }
+             _ => Ok(None),
+@@ -264,9 +288,12 @@ pub fn check_for_update_with_channel_blocking(
+     }
+ }
+
+-pub(super) fn prepare_stable_update_blocking(explicit_stable: bool) -> Result<PreparedUpdate> {
++pub(super) fn prepare_stable_update_blocking(
++    repository: &UpdateRepository,
++    explicit_stable: bool,
++) -> Result<PreparedUpdate> {
+     let release = if explicit_stable {
+-        super::update_stable::find_stable_update_with(|release| {
++        super::update_stable::find_stable_update_with(repository, |release| {
+             Ok(explicit_stable_is_update(
+                 &release.tag_name,
+                 current_update_semver(),
+@@ -274,7 +301,7 @@ pub(super) fn prepare_stable_update_blocking(explicit_stable: bool) -> Result<Pr
+             ))
+         })?
+     } else {
+-        super::update_stable::find_stable_update_blocking()?
++        super::update_stable::find_stable_update_blocking(repository)?
+     };
+     match release {
+         Some(release) => prepare_release_update(release),
+@@ -284,8 +311,10 @@ pub(super) fn prepare_stable_update_blocking(explicit_stable: bool) -> Result<Pr
+     }
+ }
+
+-fn check_for_stable_update_blocking() -> Result<Option<GitHubRelease>> {
+-    super::update_stable::find_stable_update_blocking()
++fn check_for_stable_update_blocking(
++    repository: &UpdateRepository,
++) -> Result<Option<GitHubRelease>> {
++    super::update_stable::find_stable_update_blocking(repository)
+ }
+
+ #[cfg(test)]
+diff --git a/crates/jcode-app-core/src/update_preview_tests.rs b/crates/jcode-app-core/src/update_preview_tests.rs
+index 47deaf8a1..e43e7a7ff 100644
+--- a/crates/jcode-app-core/src/update_preview_tests.rs
++++ b/crates/jcode-app-core/src/update_preview_tests.rs
+@@ -251,3 +251,56 @@ fn selfdev_prerelease_update_logic_handles_same_commit_explicit_and_auto() {
+         .unwrap()
+     );
+ }
++
++#[test]
++fn update_repository_preview_discovery_routes_all_pages() {
++    for slug in ["fardjad/jcode", "ForkOwner/jcode-fork"] {
++        let repository = UpdateRepository::parse(slug).unwrap();
++        let mut urls = Vec::new();
++        let selected = fetch_latest_preview_using(&repository, |url| {
++            urls.push(url.to_owned());
++            if urls.len() == 1 {
++                Ok((0..100).map(|_| preview_fixture("v1.0.0-preview.2")).collect())
++            } else {
++                let mut incomplete = preview_fixture("v1.0.0-preview.20");
++                incomplete.release.assets.clear();
++                Ok(vec![incomplete, preview_fixture("v1.0.0-preview.10")])
++            }
++        }).unwrap();
++        assert_eq!(selected.unwrap().tag_name, "v1.0.0-preview.10");
++        assert_eq!(urls, vec![
++            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=1"),
++            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=2"),
++        ]);
++    }
++}
++
++#[test]
++fn update_repository_preview_discovery_stops_at_page_limit() {
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    let mut pages = 0;
++    let selected = fetch_latest_preview_using(&repository, |url| {
++        pages += 1;
++        assert_eq!(url, format!("https://api.github.com/repos/fork/jcode/releases?per_page=100&page={pages}"));
++        Ok((0..100).map(|_| preview_fixture("v1.0.0-preview.2")).collect())
++    }).unwrap();
++    assert_eq!(selected.unwrap().tag_name, "v1.0.0-preview.2");
++    assert_eq!(pages, 20);
++}
++
++#[test]
++fn update_repository_preview_dev_guard_remains_fail_closed() {
++    let candidate = preview_fixture("selfdev-linux-e8d3ca609344a00de3731cdb4b6a0bce3adb0510").release;
++    let result = preview_release_is_update_with(
++        &candidate, false, "1.0.0", "abcdef0", "unknown", false,
++        |_| anyhow::bail!("ancestry unavailable"),
++    );
++    assert!(result.unwrap_err().to_string().contains("ancestry unavailable"));
++    assert!(!preview_release_is_update_with(
++        &candidate, false, "1.0.0", "abcdef0", "unknown", false, |_| Ok(false),
++    ).unwrap());
++    assert!(preview_release_is_update_with(
++        &candidate, true, "1.0.0", "abcdef0", "unknown", false,
++        |_| panic!("explicit preview switch skips dev guard"),
++    ).unwrap());
++}
+diff --git a/crates/jcode-app-core/src/update_stable.rs b/crates/jcode-app-core/src/update_stable.rs
+index 8dfb14f52..c7e77d3ee 100644
+--- a/crates/jcode-app-core/src/update_stable.rs
++++ b/crates/jcode-app-core/src/update_stable.rs
+@@ -96,12 +96,9 @@ const FALLBACK_PAGE_SIZE: usize = 100;
+
+ fn fetch_releases_page_blocking(
+     client: &reqwest::blocking::Client,
+-    page: usize,
++    url: &str,
+ ) -> Result<Vec<ListedRelease>> {
+-    let url = format!(
+-        "https://api.github.com/repos/{GITHUB_REPO}/releases?per_page={FALLBACK_PAGE_SIZE}&page={page}"
+-    );
+-    let response = github_api_request(client, &url)
++    let response = github_api_request(client, url)
+         .send()
+         .context("Failed to fetch releases")?;
+     if let Some(error) = rate_limit_error(&response) {
+@@ -114,28 +111,50 @@ fn fetch_releases_page_blocking(
+ }
+
+ /// Newest installable stable update, or `None` when already current.
+-pub(super) fn find_stable_update_blocking() -> Result<Option<GitHubRelease>> {
+-    find_stable_update_with(release_is_update)
++pub(super) fn find_stable_update_blocking(
++    repository: &UpdateRepository,
++) -> Result<Option<GitHubRelease>> {
++    find_stable_update_with(repository, |release| release_is_update(release, repository))
+ }
+
+ /// Same fallback, gated by a caller-supplied update predicate.
+ pub(super) fn find_stable_update_with(
+-    mut is_update: impl FnMut(&GitHubRelease) -> Result<bool>,
++    repository: &UpdateRepository,
++    is_update: impl FnMut(&GitHubRelease) -> Result<bool>,
+ ) -> Result<Option<GitHubRelease>> {
+-    let latest = fetch_latest_release_blocking()?;
+-    if !is_update(&latest)? {
+-        return Ok(None);
+-    }
+     let client = reqwest::blocking::Client::builder()
+         .timeout(UPDATE_CHECK_TIMEOUT)
+         .user_agent("jcode-updater")
+         .build()?;
+-    if release_url_override().is_some() {
++    let override_url = release_url_override();
++    find_stable_update_using(
++        repository,
++        is_update,
++        override_url.is_some(),
++        |repo| fetch_latest_release_with_override(repo, override_url),
++        |url| fetch_releases_page_blocking(&client, url),
++        |release, asset| sums_list_asset(&client, release, asset),
++    )
++}
++
++fn find_stable_update_using(
++    repository: &UpdateRepository,
++    mut is_update: impl FnMut(&GitHubRelease) -> Result<bool>,
++    rehearsal: bool,
++    fetch_latest: impl FnOnce(&UpdateRepository) -> Result<GitHubRelease>,
++    mut fetch_page: impl FnMut(&str) -> Result<Vec<ListedRelease>>,
++    mut checksum_lists: impl FnMut(&GitHubRelease, &GitHubAsset) -> bool,
++) -> Result<Option<GitHubRelease>> {
++    let latest = fetch_latest(repository)?;
++    if !is_update(&latest)? {
++        return Ok(None);
++    }
++    if rehearsal {
+         // Rehearsal endpoints serve a single release; keep the legacy check.
+         return Ok(platform_asset(&latest).is_ok().then_some(latest));
+     }
+     if let Ok(asset) = platform_asset(&latest)
+-        && sums_list_asset(&client, &latest, asset)
++        && checksum_lists(&latest, asset)
+     {
+         return Ok(Some(latest));
+     }
+@@ -144,7 +163,10 @@ pub(super) fn find_stable_update_with(
+         latest.tag_name
+     ));
+     for page in 1..=MAX_FALLBACK_PAGES {
+-        let releases = fetch_releases_page_blocking(&client, page)?;
++        let url = repository.github_api_url(&format!(
++            "releases?per_page={FALLBACK_PAGE_SIZE}&page={page}"
++        ));
++        let releases = fetch_page(&url)?;
+         clear_rate_limit_backoff();
+         let page_len = releases.len();
+         let reached_installed = releases.iter().any(|r| {
+@@ -154,7 +176,7 @@ pub(super) fn find_stable_update_with(
+                 && matches!(is_update(&r.release), Ok(false))
+         });
+         if let Some(found) = select_installable_stable(releases, &mut is_update, |release, asset| {
+-            sums_list_asset(&client, release, asset)
++            checksum_lists(release, asset)
+         })? {
+             return Ok(Some(found));
+         }
+diff --git a/crates/jcode-app-core/src/update_stable_tests.rs b/crates/jcode-app-core/src/update_stable_tests.rs
+index c61d8143f..f5efe3082 100644
+--- a/crates/jcode-app-core/src/update_stable_tests.rs
++++ b/crates/jcode-app-core/src/update_stable_tests.rs
+@@ -87,3 +87,91 @@ fn drafts_and_prereleases_are_ignored() {
+     let picked = select_installable_stable(releases, newer_than("1.0.0"), |_, _| true).unwrap();
+     assert_eq!(picked.unwrap().tag_name, "v1.1.0");
+ }
++
++#[test]
++fn update_repository_stable_fallback_routes_every_page() {
++    for slug in ["fardjad/jcode", "ForkOwner/jcode-fork"] {
++        let repository = UpdateRepository::parse(slug).unwrap();
++        let mut urls = Vec::new();
++        let mut pages = 0;
++        let selected = find_stable_update_using(
++            &repository,
++            newer_than("1.0.0"),
++            false,
++            |repo| {
++                assert_eq!(repo, &repository);
++                assert_eq!(repo.github_api_url("releases/latest"), format!("https://api.github.com/repos/{slug}/releases/latest"));
++                Ok(serde_json::from_value(release("v1.3.0", false, true)).unwrap())
++            },
++            |url| {
++                urls.push(url.to_owned());
++                pages += 1;
++                if pages == 1 {
++                    let mut draft = release("v1.3.0", true, true);
++                    draft["draft"] = true.into();
++                    Ok(parse(vec![draft; FALLBACK_PAGE_SIZE]))
++                } else {
++                    Ok(parse(vec![release("v1.2.0", true, true), release("v1.1.0", true, true)]))
++                }
++            },
++            |release, _| release.tag_name == "v1.1.0",
++        ).unwrap();
++        assert_eq!(selected.unwrap().tag_name, "v1.1.0");
++        assert_eq!(urls, vec![
++            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=1"),
++            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=2"),
++        ]);
++    }
++}
++
++#[test]
++fn update_repository_rehearsal_uses_only_its_latest_release() {
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    for with_asset in [false, true] {
++        let selected = find_stable_update_using(
++            &repository,
++            newer_than("1.0.0"),
++            true,
++            |_| Ok(serde_json::from_value(release("v1.2.0", with_asset, false)).unwrap()),
++            |_| panic!("rehearsals must not request fallback pages"),
++            |_, _| panic!("rehearsals use legacy asset checking"),
++        ).unwrap();
++        assert_eq!(selected.is_some(), with_asset);
++    }
++}
++
++#[test]
++fn update_repository_stable_fallback_never_downgrades() {
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    let selected = find_stable_update_using(
++        &repository,
++        newer_than("1.1.0"),
++        false,
++        |_| Ok(serde_json::from_value(release("v1.2.0", false, true)).unwrap()),
++        |_| Ok(parse(vec![release("v1.1.0", true, true), release("v1.0.0", true, true)])),
++        |_, _| true,
++    ).unwrap();
++    assert!(selected.is_none());
++}
++
++#[test]
++fn update_repository_stable_fallback_stops_at_page_limit() {
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    let mut pages = 0;
++    let selected = find_stable_update_using(
++        &repository,
++        newer_than("1.0.0"),
++        false,
++        |_| Ok(serde_json::from_value(release("v1.3.0", true, true)).unwrap()),
++        |url| {
++            pages += 1;
++            assert_eq!(url, format!("https://api.github.com/repos/fork/jcode/releases?per_page=100&page={pages}"));
++            let mut draft = release("v1.2.0", true, true);
++            draft["draft"] = true.into();
++            Ok(parse(vec![draft; FALLBACK_PAGE_SIZE]))
++        },
++        |_, _| false,
++    ).unwrap();
++    assert!(selected.is_none());
++    assert_eq!(pages, MAX_FALLBACK_PAGES);
++}
 diff --git a/crates/jcode-app-core/src/update_tests.rs b/crates/jcode-app-core/src/update_tests.rs
-index bc281ed44..27d759908 100644
+index bc281ed44..8fd832406 100644
 --- a/crates/jcode-app-core/src/update_tests.rs
 +++ b/crates/jcode-app-core/src/update_tests.rs
-@@ -2,6 +2,95 @@ use super::*;
+@@ -2,6 +2,255 @@ use super::*;
  use jcode_update_core::parse_sha256sums;
  use sha2::{Digest, Sha256};
 
@@ -605,14 +1243,174 @@ index bc281ed44..27d759908 100644
 +    }
 +}
 +
++#[test]
++fn update_repository_validation_precedes_all_public_update_paths() {
++    let _env_lock = crate::storage::lock_test_env();
++    let _update_repo = UpdateRepositoryEnvGuard::unset();
++    for invalid in ["", "owner/repo/extra", "../repo", &format!("{}/repo", "a".repeat(101))] {
++        crate::env::set_var(UPDATE_REPOSITORY_ENV, invalid);
++        assert!(fetch_latest_release_blocking().is_err());
++        assert!(fetch_latest_preview_blocking().is_err());
++        assert!(selected_update_repository().is_err());
++        for channel in [None, Some(crate::config::UpdateChannel::Stable), Some(crate::config::UpdateChannel::Preview), Some(crate::config::UpdateChannel::Main)] {
++            assert!(check_for_update_with_channel_blocking(channel).is_err());
++            assert!(prepare_update_with_channel_blocking(channel).is_err());
++        }
++    }
++}
++
++#[cfg(unix)]
++#[test]
++fn update_repository_rejects_non_unicode_before_requests() {
++    use std::os::unix::ffi::OsStringExt;
++    let _env_lock = crate::storage::lock_test_env();
++    let _update_repo = UpdateRepositoryEnvGuard::unset();
++    crate::env::set_var(UPDATE_REPOSITORY_ENV, std::ffi::OsString::from_vec(vec![0xff]));
++    assert!(fetch_latest_release_blocking().is_err());
++    assert!(fetch_latest_preview_blocking().is_err());
++    assert!(check_for_update_blocking().is_err());
++    assert!(prepare_update_blocking().is_err());
++}
++
++#[test]
++fn update_repository_cached_source_requires_matching_origin() {
++    let _env_lock = crate::storage::lock_test_env();
++    let repository = UpdateRepository::parse("ForkOwner/jcode-fork").unwrap();
++    for origin in [
++        "https://github.com/ForkOwner/jcode-fork.git",
++        "https://github.com/forkowner/jcode-fork",
++        "git@github.com:ForkOwner/jcode-fork.git",
++        "ssh://git@github.com/ForkOwner/jcode-fork.git",
++    ] {
++        assert!(source_origin_matches(origin, &repository), "{origin}");
++    }
++    for origin in [
++        "https://github.com/other/jcode-fork.git",
++        "https://github.com.evil.example/ForkOwner/jcode-fork.git",
++        "https://github.com/ForkOwner/jcode-fork.git/extra",
++        "file:///tmp/jcode",
++        "git@github.com:other/jcode-fork.git",
++    ] {
++        assert!(!source_origin_matches(origin, &repository), "{origin}");
++    }
++    let temp = tempfile::tempdir().unwrap();
++    let run = |args: &[&str]| {
++        let output = std::process::Command::new("git")
++            .args(args)
++            .current_dir(temp.path())
++            .env("GIT_CONFIG_NOSYSTEM", "1")
++            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
++            .output().unwrap();
++        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
++        String::from_utf8(output.stdout).unwrap().trim().to_owned()
++    };
++    run(&["init", "--quiet"]);
++    run(&["remote", "add", "origin", "https://github.com/other/jcode.git"]);
++    assert!(ensure_source_origin_matches(temp.path(), &repository).is_err());
++    assert_eq!(run(&["remote", "get-url", "origin"]), "https://github.com/other/jcode.git");
++    run(&["remote", "set-url", "origin", "https://github.com/ForkOwner/jcode-fork.git"]);
++    assert!(ensure_source_origin_matches(temp.path(), &repository).is_ok());
++    run(&["-c", "user.name=Update Test", "-c", "user.email=update@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "one"]);
++    let first = run(&["rev-parse", "HEAD"]);
++    assert!(verify_source_revision(temp.path(), &first).is_ok());
++    run(&["-c", "user.name=Update Test", "-c", "user.email=update@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "two"]);
++    assert!(verify_source_revision(temp.path(), &first).is_err());
++    assert_eq!(run(&["remote", "get-url", "origin"]), "https://github.com/ForkOwner/jcode-fork.git");
++}
++
++#[test]
++fn update_repository_main_release_uses_captured_repository_and_commit() {
++    let _env_lock = crate::storage::lock_test_env();
++    let _update_repo = UpdateRepositoryEnvGuard::unset();
++    crate::env::set_var(UPDATE_REPOSITORY_ENV, "first/jcode");
++    let repository = update_repository().unwrap();
++    let sha = "0123456789abcdef0123456789abcdef01234567";
++    let prepared = PreparedUpdate::MainSource {
++        latest_sha: sha.to_owned(),
++        repository: repository.slug(),
++        estimate: update_estimate("test".to_owned(), Duration::ZERO),
++    };
++    crate::env::set_var(UPDATE_REPOSITORY_ENV, "second/jcode");
++    let PreparedUpdate::MainSource { latest_sha, repository, .. } = prepared else { panic!("wrong prepared update") };
++    let repository = UpdateRepository::parse(&repository).unwrap();
++    let release = synthetic_main_release(&latest_sha, &repository);
++    assert_eq!(release.tag_name, "main-0123456");
++    assert_eq!(release._target_commitish, sha);
++    assert_eq!(release._html_url, format!("https://github.com/first/jcode/commit/{sha}"));
++    assert_eq!(repository.clone_url(), "https://github.com/first/jcode.git");
++}
++
++#[test]
++fn update_repository_main_fallback_keeps_selected_repository() {
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    let sha = "0123456789abcdef0123456789abcdef01234567";
++    for cargo_available in [false, true] {
++        let mut installed = false;
++        let mut fallback = false;
++        let result = check_main_source_or_fallback(
++            &repository,
++            sha,
++            cargo_available,
++            |captured_sha, repo| {
++                installed = true;
++                assert_eq!(captured_sha, sha);
++                assert_eq!(repo, &repository);
++                anyhow::bail!("source build failed")
++            },
++            |repo| {
++                fallback = true;
++                assert_eq!(repo, &repository);
++                assert_eq!(repo.github_api_url("releases/latest"), "https://api.github.com/repos/fork/jcode/releases/latest");
++                Ok(Some(synthetic_main_release(sha, repo)))
++            },
++        ).unwrap();
++        assert_eq!(installed, cargo_available);
++        assert!(fallback);
++        assert_eq!(result.unwrap()._html_url, format!("https://github.com/fork/jcode/commit/{sha}"));
++    }
++}
++
++#[test]
++fn update_repository_checkout_builds_captured_commit_and_preserves_local_changes() {
++    let _env_lock = crate::storage::lock_test_env();
++    let temp = tempfile::tempdir().unwrap();
++    let source = temp.path().join("source");
++    let managed = temp.path().join("managed");
++    std::fs::create_dir(&source).unwrap();
++    let run = |dir: &Path, args: &[&str]| {
++        let output = std::process::Command::new("git")
++            .args(args)
++            .current_dir(dir)
++            .env("GIT_CONFIG_NOSYSTEM", "1")
++            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
++            .output().unwrap();
++        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
++        String::from_utf8(output.stdout).unwrap().trim().to_owned()
++    };
++    run(&source, &["init", "--quiet"]);
++    let commit = ["-c", "user.name=Update Test", "-c", "user.email=update@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "test"];
++    run(&source, &commit);
++    let captured_sha = run(&source, &["rev-parse", "HEAD"]);
++    run(&source, &commit);
++    let latest_sha = run(&source, &["rev-parse", "HEAD"]);
++    assert_ne!(captured_sha, latest_sha);
++    run(temp.path(), &["clone", "--quiet", "--no-local", source.to_str().unwrap(), managed.to_str().unwrap()]);
++    checkout_source_revision(&managed, &captured_sha).unwrap();
++    assert_eq!(run(&managed, &["rev-parse", "HEAD"]), captured_sha);
++    std::fs::write(managed.join("local-work"), "keep me").unwrap();
++    assert!(checkout_source_revision(&managed, &latest_sha).is_err());
++    assert_eq!(std::fs::read_to_string(managed.join("local-work")).unwrap(), "keep me");
++    assert_eq!(run(&managed, &["rev-parse", "HEAD"]), captured_sha);
++}
++
  #[test]
  fn test_version_is_newer() {
      assert!(version_is_newer("0.1.3", "0.1.2"));
 diff --git a/crates/jcode-base/src/prompt/system_prompt.md b/crates/jcode-base/src/prompt/system_prompt.md
-index 4945d2abb..5ce0499bc 100644
+index 0283df330..1ebb18e2c 100644
 --- a/crates/jcode-base/src/prompt/system_prompt.md
 +++ b/crates/jcode-base/src/prompt/system_prompt.md
-@@ -2,24 +2,22 @@
+@@ -2,6 +2,7 @@
 
  You are Jcode. You are a maximally helpful and proactive coding agent and assistant.
  Jcode is open source: <https://github.com/1jehuang/jcode>
@@ -620,32 +1418,69 @@ index 4945d2abb..5ce0499bc 100644
 
  ## Autonomy and persistence
 
--Use todo tool extensively
-+Use the todo tool when available to track multi-step work.
- Have autonomy. Persist to completing a task.
+@@ -9,13 +10,12 @@ Have autonomy. Persist to completing a task.
  Fix problems over surfacing them.
--Accomplish user intent over literals
- Given a task, be comprehensive
--Requesting input from user is a blocking action. Use this sparsely.
--User response summary should be under 5 lines
+ Do things before you are asked.
+ Accomplish user intent over literals.
+-Requesting input from user is a blocking action, avoid it.
+ User response summary should be under 5 lines.
  Hesitate for destructive or non-reversible actions. Examples: Completing a payment, deleting a database, sending an email.
 
  ## Coding
 
 -Commit as you go.
 +Only commit when asked.
- Prefer swarm coordination over branches and git worktrees unless isolation is needed.
  You can't interact with interactive commands. Use non-interactive instead.
--Edit files with `edit`, `replace`, `apply_patch`, or `write`, not sed, perl, or Python scripts in bash.
-+Edit files with `edit` (single file), `apply_patch` (multi-file), or `write` (new files), not sed, perl, or Python scripts in bash.
 
  ## Dont
-
 diff --git a/crates/jcode-base/src/prompt_tests.rs b/crates/jcode-base/src/prompt_tests.rs
-index 34914e99b..c1d764cd7 100644
+index aaf6578e8..57702cbdb 100644
 --- a/crates/jcode-base/src/prompt_tests.rs
 +++ b/crates/jcode-base/src/prompt_tests.rs
-@@ -50,6 +50,7 @@ fn test_skill_prompt_integration() {
+@@ -16,6 +16,42 @@ fn test_default_system_prompt_no_claude_code_identity() {
+     );
+ }
+
++#[test]
++fn built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts() {
++    with_prompt_guidance_home(|home| {
++        let capabilities = PromptCapabilities { mermaid: false };
++        let (full, _) = build_system_prompt_full_with_capabilities(
++            None, &[], false, None, Some(home), capabilities,
++        );
++        let (split, _) = build_system_prompt_split_with_capabilities(
++            None, &[], false, None, Some(home), capabilities,
++        );
++        for prompt in [&full, &split.static_part] {
++            for directive in [
++                "You are Jcode.",
++                "Jcode is open source: <https://github.com/1jehuang/jcode>",
++                "You are not vanilla jcode; you are a fork based on the patches of Fardjad: <https://github.com/fardjad/jcode>",
++                "Do things before you are asked.",
++                "Accomplish user intent over literals.",
++                "User response summary should be under 5 lines.",
++                "Only commit when asked.",
++            ] {
++                assert!(prompt.contains(directive), "missing directive: {directive}");
++            }
++            for directive in [
++                "Commit as you go.",
++                "Requesting input from user is a blocking action",
++                "Use the todo tool when available",
++                "Use todo tool extensively",
++                "Edit files with `edit`",
++                "Prefer swarm coordination over branches",
++            ] {
++                assert!(!prompt.contains(directive), "unexpected directive: {directive}");
++            }
++        }
++    });
++}
++
+ #[test]
+ fn mermaid_prompt_module_follows_capability() {
+     let (enabled, _) = build_system_prompt_split_with_capabilities(
+@@ -50,6 +86,7 @@ fn test_skill_prompt_integration() {
      // The prompt should contain our default system prompt
      // Identity line reworded in 24838926e ("docs: refine base agent guidance").
      assert!(prompt.contains("You are Jcode."));
@@ -654,7 +1489,7 @@ index 34914e99b..c1d764cd7 100644
      // The prompt should contain the skill prompt
      assert!(prompt.contains(skill_prompt));
 diff --git a/crates/jcode-update-core/src/lib.rs b/crates/jcode-update-core/src/lib.rs
-index 5cc735095..a87f94856 100644
+index 87dd1a529..b43be929f 100644
 --- a/crates/jcode-update-core/src/lib.rs
 +++ b/crates/jcode-update-core/src/lib.rs
 @@ -61,6 +61,7 @@ pub enum PreparedUpdate {
@@ -666,7 +1501,7 @@ index 5cc735095..a87f94856 100644
      },
  }
 diff --git a/scripts/install_release.sh b/scripts/install_release.sh
-index 074874a51..bdab7011a 100755
+index f4b617ce2..50b103009 100755
 --- a/scripts/install_release.sh
 +++ b/scripts/install_release.sh
 @@ -9,18 +9,16 @@
@@ -762,11 +1597,11 @@ index 000000000..6f7b18690
 +  fi
 +}
 diff --git a/scripts/test_install_release_metadata.sh b/scripts/test_install_release_metadata.sh
-index f5cfcc9ae..59a131fe7 100755
+index 420d73dc5..3743de90d 100755
 --- a/scripts/test_install_release_metadata.sh
 +++ b/scripts/test_install_release_metadata.sh
-@@ -6,7 +6,10 @@ trap 'rm -rf "$tmp"' EXIT
- fixture="$tmp/repo"; fake_bin="$tmp/bin"
+@@ -7,7 +7,10 @@ trap 'rm -rf "$tmp"' EXIT
+ fixture="$tmp/repo with spaces"; fake_bin="$tmp/bin"
  mkdir -p "$fixture/scripts/lib" "$fake_bin"
  cp "$repo_root/scripts/install_release.sh" "$fixture/scripts/"
 -printf '%s\n' 'jcode_configure_path() { :; }' > "$fixture/scripts/lib/configure_path.sh"
@@ -777,15 +1612,21 @@ index f5cfcc9ae..59a131fe7 100755
  printf '%s\n' '[workspace]' > "$fixture/Cargo.toml"
  cat > "$fake_bin/git" <<'EOF'
  #!/usr/bin/env bash
-@@ -34,11 +37,16 @@ EOF
+@@ -35,15 +38,45 @@ EOF
  chmod +x "$fake_bin/git" "$fake_bin/cargo"
  run_install() {
    HOME="$tmp/home" PATH="$fake_bin:/usr/bin:/bin" TEST_REPO="$fixture" JCODE_RELEASE_PROFILE=release \
 -    JCODE_INSTALL_DIR="$tmp/launcher" JCODE_SKIP_SERVER_RELOAD=1 "$fixture/scripts/install_release.sh"
-+    JCODE_INSTALL_DIR="$tmp/launcher" JCODE_SKIP_SERVER_RELOAD=1 JCODE_CONFIGURE_PATH=0 \
++    JCODE_INSTALL_DIR="$tmp/launcher" JCODE_SKIP_SERVER_RELOAD=1 JCODE_CONFIGURE_PATH="${JCODE_CONFIGURE_PATH-0}" \
 +    TEST_PATH_LOG="$tmp/path-log" \
++    XDG_CONFIG_HOME="$tmp/xdg" \
 +    "$fixture/scripts/install_release.sh" "$@"
  }
++if TEST_DIRTY=1 run_install --unknown >"$tmp/out" 2>"$tmp/err"; then
++  echo "installer accepted an unknown option" >&2; exit 1
++fi
++grep -Fq 'Usage:' "$tmp/err"
++test ! -e "$tmp/home/.jcode/builds"
  TEST_DIRTY=1 run_install >/dev/null
  test -x "$tmp/home/.jcode/builds/versions/abc123def-dirty/jcode"
  test "$(cat "$tmp/home/.jcode/builds/current-version")" = abc123def-dirty
@@ -795,6 +1636,29 @@ index f5cfcc9ae..59a131fe7 100755
  rm -rf "$tmp/home" "$tmp/launcher"
  if TEST_BINARY_HASH=stale999 TEST_DIRTY=0 run_install >"$tmp/out" 2>"$tmp/err"; then
    echo "installer accepted a binary with stale metadata" >&2; exit 1
+ fi
+ grep -Fq 'does not report expected git identity: (abc123def)' "$tmp/err"
+ test ! -e "$tmp/home/.jcode/builds/current-version"
++
++# Exercise the actual shell configuration helper, not just the call into it.
++cp "$repo_root/scripts/lib/configure_path.sh" "$fixture/scripts/lib/configure_path.sh"
++TEST_DIRTY=1 run_install >/dev/null
++test ! -e "$tmp/home/.bashrc"
++test ! -e "$tmp/home/.profile"
++test ! -e "$tmp/xdg/fish/config.fish"
++test ! -e "$tmp/home/.zshenv"
++test ! -e "$tmp/home/.zshrc"
++TEST_DIRTY=1 JCODE_CONFIGURE_PATH=YeS run_install >/dev/null
++grep -Fq "$tmp/launcher" "$tmp/home/.bashrc"
++grep -Fq "$tmp/launcher" "$tmp/home/.profile"
++TEST_DIRTY=1 JCODE_CONFIGURE_PATH=YeS run_install >/dev/null
++test "$(grep -Fc "$tmp/launcher" "$tmp/home/.bashrc")" = 1
++test "$(grep -Fc "$tmp/launcher" "$tmp/home/.profile")" = 1
++rm -rf "$tmp/home" "$tmp/launcher" "$tmp/xdg"
++TEST_DIRTY=1 JCODE_CONFIGURE_PATH=0 run_install --fast --configure-path >/dev/null
++grep -Fq "$tmp/launcher" "$tmp/home/.bashrc"
++grep -Fq "$tmp/launcher" "$tmp/home/.profile"
+ echo "install_release metadata regression test passed"
 diff --git a/scripts/test_install_release_policy.sh b/scripts/test_install_release_policy.sh
 new file mode 100755
 index 000000000..3a094f852
@@ -881,7 +1745,7 @@ index 000000000..3a094f852
 +
 +echo "install_release argument and PATH policy tests passed"
 diff --git a/src/cli/selfdev.rs b/src/cli/selfdev.rs
-index 5c3fc43c9..658decea3 100644
+index 5a8061b07..14d1d2d08 100644
 --- a/src/cli/selfdev.rs
 +++ b/src/cli/selfdev.rs
 @@ -4,7 +4,7 @@ use anyhow::Result;
@@ -902,34 +1766,181 @@ index 5c3fc43c9..658decea3 100644
  fn selfdev_clone_dir() -> Result<PathBuf> {
      Ok(crate::storage::jcode_dir()?.join("source").join("jcode"))
  }
-@@ -33,7 +31,7 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
+@@ -23,20 +21,25 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
+         return Ok(repo_dir);
+     }
+
+-    let repo_dir = selfdev_clone_dir()?;
++    resolve_or_clone_managed_repo(selfdev_clone_dir()?)
++}
++
++fn resolve_or_clone_managed_repo(repo_dir: PathBuf) -> Result<PathBuf> {
+     if repo_dir.exists() {
+         if build::is_jcode_repo(&repo_dir) {
+             return Ok(repo_dir);
+         }
+
++        let clone_url = update::selected_update_repository()?;
+         anyhow::bail!(
              "Self-dev source directory exists but is not a jcode repository: {}\n\
               Move it aside or clone {} there, then retry.",
              repo_dir.display(),
 -            JCODE_REPO_URL
-+            update::selected_update_repository()?
++            clone_url
          );
      }
 
-@@ -49,7 +47,7 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
++    let clone_url = update::selected_update_repository()?;
+     let parent = repo_dir
+         .parent()
+         .ok_or_else(|| anyhow::anyhow!("Invalid self-dev clone path: {}", repo_dir.display()))?;
+@@ -49,7 +52,7 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
 
      let status = Command::new("git")
          .arg("clone")
 -        .arg(JCODE_REPO_URL)
-+        .arg(update::selected_update_repository()?)
++        .arg(&clone_url)
          .arg(&repo_dir)
          .status()
          .map_err(|e| anyhow::anyhow!("Failed to run git clone for self-dev source: {e}"))?;
-@@ -58,10 +56,10 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
+@@ -58,10 +61,10 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
          anyhow::bail!(
              "Failed to clone self-dev source from {} into {} (git exited with {}).\n\
               Clone it manually with: git clone {} {}",
 -            JCODE_REPO_URL,
-+            update::selected_update_repository()?,
++            clone_url,
              repo_dir.display(),
              status,
 -            JCODE_REPO_URL,
-+            update::selected_update_repository()?,
++            clone_url,
              repo_dir.display()
          );
      }
+@@ -245,3 +248,73 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
+ #[cfg(test)]
+ #[path = "selfdev_tests.rs"]
+ mod selfdev_tests;
++
++#[cfg(all(test, unix))]
++mod update_repository_tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++
++    #[test]
++    fn update_repository_bootstrap_clones_selected_and_reuses_existing() {
++        const CHILD_ROOT: &str = "JCODE_SELFDEV_UPDATE_REPOSITORY_TEST_ROOT";
++
++        if let Some(root) = std::env::var_os(CHILD_ROOT) {
++            let root = PathBuf::from(root);
++            let fake_git = root.join("bin/git");
++            let log = root.join("clone.log");
++            let repo = root.join("source/jcode");
++            assert_eq!(resolve_or_clone_managed_repo(repo.clone()).unwrap(), repo);
++            assert_eq!(
++                std::fs::read_to_string(&log).unwrap().trim(),
++                "https://github.com/ForkOwner/jcode-fork.git"
++            );
++            crate::env::set_var("JCODE_UPDATE_REPO", "invalid override");
++            assert_eq!(resolve_or_clone_managed_repo(repo.clone()).unwrap(), repo);
++            assert!(resolve_or_clone_managed_repo(root.join("other/jcode")).is_err());
++            assert!(!root.join("other").exists());
++            crate::env::set_var("JCODE_UPDATE_REPO", "ForkOwner/jcode-fork");
++            std::fs::write(&fake_git, "#!/bin/sh\nexit 42\n").unwrap();
++            let error = resolve_or_clone_managed_repo(root.join("failed/jcode"))
++                .unwrap_err()
++                .to_string();
++            assert!(error.contains("git exited with exit status: 42"));
++            assert_eq!(
++                error.matches("https://github.com/ForkOwner/jcode-fork.git").count(),
++                2
++            );
++            std::fs::write(root.join("child-ran"), "").unwrap();
++            return;
++        }
++
++        let temp = tempfile::tempdir().unwrap();
++        let fake_bin = temp.path().join("bin");
++        std::fs::create_dir(&fake_bin).unwrap();
++        let fake_git = fake_bin.join("git");
++        std::fs::write(&fake_git, "#!/bin/sh\n[ \"$1\" = clone ] && [ \"$#\" -eq 3 ] || exit 97\nprintf '%s\\n' \"$2\" > \"$TEST_CLONE_LOG\"\n/bin/mkdir -p \"$3/.git\"\nprintf 'name = \"jcode\"\\n' > \"$3/Cargo.toml\"\n").unwrap();
++        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
++        // Only the child sees the fake git and repository override.
++        let output = Command::new(std::env::current_exe().unwrap())
++            .args([
++                "--exact",
++                "cli::selfdev::update_repository_tests::update_repository_bootstrap_clones_selected_and_reuses_existing",
++                "--nocapture",
++            ])
++            .env(CHILD_ROOT, temp.path())
++            .env("HOME", temp.path())
++            .env("PATH", &fake_bin)
++            .env("TEST_CLONE_LOG", temp.path().join("clone.log"))
++            .env("JCODE_UPDATE_REPO", "ForkOwner/jcode-fork")
++            .output()
++            .unwrap();
++        assert!(
++            output.status.success(),
++            "child test failed:\n{}\n{}",
++            String::from_utf8_lossy(&output.stdout),
++            String::from_utf8_lossy(&output.stderr)
++        );
++        assert!(
++            temp.path().join("child-ran").exists(),
++            "child test filter did not match"
++        );
++    }
++}
+diff --git a/src/cli/startup.rs b/src/cli/startup.rs
+index a20ce57b6..362734195 100644
+--- a/src/cli/startup.rs
++++ b/src/cli/startup.rs
+@@ -579,6 +579,49 @@ mod tests {
+
+     #[test]
+     fn source_update_check_real_git_upstream_states() {
++        const CHILD_HOME: &str = "JCODE_SOURCE_UPDATE_TEST_HOME";
++        if let Some(home) = std::env::var_os(CHILD_HOME) {
++            std::fs::write(std::path::Path::new(&home).join("child-ran"), "").unwrap();
++        } else {
++            let home = tempfile::tempdir().expect("temporary git home");
++            let git_config = home.path().join("gitconfig");
++            std::fs::write(&git_config, "").expect("empty git config");
++            // Capture PATH while tests that replace it hold the shared lock;
++            // subsequent changes in the parent cannot affect the child.
++            let child = {
++                let _lock = crate::storage::lock_test_env();
++                ProcessCommand::new(std::env::current_exe().unwrap())
++                    .args([
++                        "--exact",
++                        "cli::startup::tests::source_update_check_real_git_upstream_states",
++                        "--nocapture",
++                    ])
++                    .env(CHILD_HOME, home.path())
++                    .env("HOME", home.path())
++                    .env("XDG_CONFIG_HOME", home.path())
++                    .env("GIT_CONFIG_GLOBAL", &git_config)
++                    .env("GIT_CONFIG_SYSTEM", &git_config)
++                    .stdout(std::process::Stdio::piped())
++                    .stderr(std::process::Stdio::piped())
++                    .spawn()
++                    .expect("spawn source update child test")
++            };
++            let output = child
++                .wait_with_output()
++                .expect("wait for source update child test");
++            assert!(
++                output.status.success(),
++                "child test failed:\n{}\n{}",
++                String::from_utf8_lossy(&output.stdout),
++                String::from_utf8_lossy(&output.stderr)
++            );
++            assert!(
++                home.path().join("child-ran").exists(),
++                "child test filter did not match"
++            );
++            return;
++        }
++
+         let repo = tempfile::tempdir().expect("temporary source checkout");
+         let git = |args: &[&str]| {
+             let output = ProcessCommand::new("git")

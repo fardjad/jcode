@@ -161,24 +161,6 @@ describe("catalog patch operations", () => {
     expect(readFileSync(join(path, "extra.txt"), "utf8")).toBe("personal\n");
   });
 
-  test("reuses a markerless legacy validation worktree only when commits are tool-applied catalog patches", async () => {
-    const { root, base } = fixture();
-    const patches = await discoverPatches(root);
-    const path = await prepareWorktree(root, "validation", base, patches);
-    const marker = run(path, "rev-parse", "--git-path", "jcode-catalog-worktree.json");
-    const markerFile = marker.startsWith("/") ? marker : join(path, marker);
-    unlinkSync(markerFile);
-    writeFileSync(join(root, "patches", second), readFileSync(join(root, "patches", second), "utf8").replace("beta\n", "beta-updated\n"));
-    await prepareWorktree(root, "validation", base, await discoverPatches(root));
-    expect(readFileSync(join(path, "alpha.txt"), "utf8")).toBe("alpha\nbeta-updated\n");
-    expect(existsSync(markerFile)).toBe(true);
-    unlinkSync(markerFile);
-    writeFileSync(join(path, "extra.txt"), "personal\n");
-    run(path, "add", "extra.txt");
-    run(path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "personal");
-    await expect(prepareWorktree(root, "validation", base, await discoverPatches(root))).rejects.toThrow("unpersisted commits");
-  });
-
   test("refuses to overwrite an ignored file during patch application", async () => {
     const { root, base } = fixture();
     const path = await prepareWorktree(root, "validation", base, []);

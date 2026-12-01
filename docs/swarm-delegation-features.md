@@ -155,9 +155,10 @@ permits communication within the swarm.
 
 ## Tool output and command hooks
 
-The native worker output guard bounds each result, not cumulative output from
-many small reads. It saves withheld payloads in a private runtime directory for
-authorized extraction. Configure it as described in
+The native worker output guard bounds each result's text, title and metadata,
+not cumulative output from many small reads. Images are not bounded by this
+guard. It saves withheld payloads in a private runtime directory for authorized
+extraction. Configure it as described in
 [policy-driven delegation](policy-driven-delegation.md).
 
 The [RTK plugin](../customizations/plugins/README.md) uses upstream's

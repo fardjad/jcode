@@ -146,4 +146,5 @@ Full workflow: /patch-workflow.
 - /plan-upstream-sync: plan and execute approved upstream syncs.
 - /evaluate-worker-blueprints: run and review worker evaluations.
 - /author-plan: author plans for substantial work.
+- /test-hygiene: write, review, and prune tests.
 - `docs/`: feature and user documentation; `README.md`: catalog overview.

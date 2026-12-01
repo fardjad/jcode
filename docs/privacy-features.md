@@ -2,9 +2,9 @@
 
 Patch
 `0004-disable-hosted-and-promotional-features.patch`
-keeps hosted services and telemetry present in the code but inactive. It gates
-cloud-dependent and promotional surfaces so jcode runs without contacting
-hosted services unless a provider is explicitly allowed.
+keeps managed hosted services and telemetry present in the code but inactive.
+It gates managed account and promotional paths while preserving user-provider
+and own-host functionality.
 
 ## Telemetry inactive
 
@@ -18,10 +18,17 @@ rejected:
 
 - Account, subscription, billing, upgrade, and marketing surfaces are hidden
   and rejected.
-- The jcode hosted provider is denied unless listed in
-  `allowed_providers`, and is never the default or automatically selected.
+- The jcode hosted provider is always denied, even when listed in
+  `allowed_providers`.
 - Jev continues to work with the user's own providers and never routes through
   the jcode gateway.
+
+## Mobile sync
+
+Automatic mobile sync does not use the default jcode-hosted endpoint. An
+explicitly configured custom API endpoint and the direct URL API remain
+available; a custom URL can still point to jcode-hosted infrastructure. The
+picker does not automatically connect to the managed `jcode-cloud` host.
 
 ## Sponsored discovery inactive
 

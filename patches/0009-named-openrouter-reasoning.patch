@@ -3,41 +3,44 @@ From: Fardjad Davari <public@fardjad.com>
 Date: Fri, 13 Nov 2026 04:17:09 +0100
 Subject: [PATCH] fix: use unified reasoning for named OpenRouter profiles
 
-X-Jcode-Patch-Intent: Allow reasoning effort on named OpenRouter profiles with OpenRouter wire format
+X-Jcode-Patch-Intent: Allow reasoning effort on named OpenRouter profiles using the OpenRouter wire format
 X-Jcode-Patch-Depends-On: 0006-provider-allowlist-and-openrouter-endpoint.patch
 X-Jcode-Patch-File: 0009-named-openrouter-reasoning.patch
 
 Patch intent:
 Named OpenRouter profiles accept reasoning effort for routed models and send
-OpenRouter unified reasoning fields, including after a session fork.
+the unified OpenRouter reasoning field, including after a session fork.
+Explicitly disabled reasoning effort remains disabled.
 
 Why it exists:
-Named profiles lose their OpenRouter identity in the reasoning capability
-check. This rejects effort for prefixed models and can send the incompatible
-OpenAI or DeepSeek field for other model names. Explicit disable remains valid.
+Losing the named profile's OpenRouter identity rejects effort for some models
+or emits incompatible OpenAI or DeepSeek fields for others.
 
 Upstream integration points:
-OpenRouterProvider named construction, reasoning capability checks, request
-body construction, effort selection, and fork in jcode-provider-openrouter-runtime.
+OpenRouterProvider named construction and fork, capability checks, effort
+selection and request construction in jcode-provider-openrouter-runtime.
 
 Update guidance:
-Keep named OpenRouter identity separate from header and cache identity. Honor
-explicit disable and use the unified field regardless of model-family names.
+Keep named OpenRouter identity separate from header and cache identity. Use
+the unified field regardless of model-family names and honor explicit profile
+and model disablement.
 
 Validation:
 cargo test -p jcode-provider-openrouter-runtime named_openrouter_profile_uses_unified_reasoning --lib
+cargo test -p jcode-provider-openrouter-runtime named_openrouter_wire --lib
 ---
- .../src/lib.rs                                | 37 ++++++++++++++----
- .../src/openai_compatible_runtime.rs          |  1 +
- .../src/openrouter_provider_impl.rs           | 13 ++-----
- .../src/openrouter_tests.rs                   | 38 +++++++++++++++++++
- 4 files changed, 72 insertions(+), 17 deletions(-)
+ .../src/lib.rs                                |  37 +++-
+ .../src/openai_compatible_runtime.rs          |   1 +
+ .../src/openrouter_provider_impl.rs           |  13 +-
+ .../src/openrouter_tests.rs                   |  38 ++++
+ .../src/openrouter_wire_tests.rs              | 189 ++++++++++++++++++
+ 5 files changed, 261 insertions(+), 17 deletions(-)
 
 diff --git a/crates/jcode-provider-openrouter-runtime/src/lib.rs b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-index 24b6e9c45..06dde657b 100644
+index 1ebccdce8..fbe04e493 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/lib.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-@@ -822,6 +822,8 @@ pub struct OpenRouterProvider {
+@@ -877,6 +877,8 @@ pub struct OpenRouterProvider {
      profile_id: Option<String>,
      /// The built-in Azure route uses Responses; a named profile with the same ID does not.
      builtin_azure: bool,
@@ -46,7 +49,7 @@ index 24b6e9c45..06dde657b 100644
      /// Explicit `supports_reasoning_effort` override from named-profile config.
      /// `None` means auto-detect (deepseek profile id or DeepSeek-family model).
      reasoning_effort_support: Option<bool>,
-@@ -885,10 +887,7 @@ impl OpenRouterProvider {
+@@ -944,10 +946,7 @@ impl OpenRouterProvider {
                  return false;
              }
              request["reasoning_effort"] = serde_json::json!(effort);
@@ -58,7 +61,7 @@ index 24b6e9c45..06dde657b 100644
              let effort = if effort == "max" { "xhigh" } else { effort };
              request["reasoning"] = serde_json::json!({"effort": effort});
          } else {
-@@ -918,6 +917,9 @@ impl OpenRouterProvider {
+@@ -977,6 +976,9 @@ impl OpenRouterProvider {
      /// deepseek profile, then the active model family for direct compat
      /// endpoints (never for real OpenRouter, which uses unified reasoning).
      pub(crate) fn supports_deepseek_reasoning_effort(&self) -> bool {
@@ -68,7 +71,7 @@ index 24b6e9c45..06dde657b 100644
          if self.model_reasoning_support() == Some(false) {
              return false;
          }
-@@ -954,6 +956,9 @@ impl OpenRouterProvider {
+@@ -1014,6 +1016,9 @@ impl OpenRouterProvider {
      /// reasoning models, and only when no explicit config override or
      /// DeepSeek-style support already applies.
      pub(crate) fn supports_openai_reasoning_effort(&self) -> bool {
@@ -78,7 +81,7 @@ index 24b6e9c45..06dde657b 100644
          if let Some(explicit) = self.model_reasoning_support() {
              return explicit;
          }
-@@ -1008,10 +1013,7 @@ impl OpenRouterProvider {
+@@ -1068,10 +1073,7 @@ impl OpenRouterProvider {
      pub(crate) fn supports_any_reasoning_effort(&self) -> bool {
          self.supports_deepseek_reasoning_effort()
              || self.supports_openai_reasoning_effort()
@@ -90,7 +93,7 @@ index 24b6e9c45..06dde657b 100644
      }
 
      pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {
-@@ -1055,6 +1057,17 @@ impl OpenRouterProvider {
+@@ -1115,6 +1117,17 @@ impl OpenRouterProvider {
          matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek") || id.eq_ignore_ascii_case("zai"))
      }
 
@@ -108,7 +111,7 @@ index 24b6e9c45..06dde657b 100644
      fn profile_supports_unified_reasoning(
          profile_id: Option<&str>,
          send_openrouter_headers: bool,
-@@ -1457,6 +1470,10 @@ impl OpenRouterProvider {
+@@ -1522,6 +1535,10 @@ impl OpenRouterProvider {
              )),
              profile_id: Some(profile_name.to_string()),
              builtin_azure: false,
@@ -119,7 +122,7 @@ index 24b6e9c45..06dde657b 100644
              reasoning_effort_support: profile.supports_reasoning_effort,
              disable_reasoning_heuristics: profile.disable_reasoning_heuristics,
              static_reasoning_config,
-@@ -1719,6 +1736,7 @@ impl OpenRouterProvider {
+@@ -1803,6 +1820,7 @@ impl OpenRouterProvider {
              supports_model_catalog,
              profile_id,
              builtin_azure,
@@ -127,15 +130,15 @@ index 24b6e9c45..06dde657b 100644
              reasoning_effort_support: None,
              disable_reasoning_heuristics: false,
              static_reasoning_config: HashMap::new(),
-@@ -1778,6 +1796,7 @@ impl OpenRouterProvider {
-             supports_model_catalog: false,
+@@ -1863,6 +1881,7 @@ impl OpenRouterProvider {
+             supports_model_catalog: true,
              profile_id: Some("grok-build".to_string()),
              builtin_azure: false,
 +            named_openrouter: false,
              reasoning_effort_support: Some(false),
              disable_reasoning_heuristics: true,
              static_reasoning_config: HashMap::new(),
-@@ -1825,6 +1844,7 @@ impl OpenRouterProvider {
+@@ -1913,6 +1932,7 @@ impl OpenRouterProvider {
              supports_model_catalog: true,
              profile_id: None,
              builtin_azure: false,
@@ -143,7 +146,7 @@ index 24b6e9c45..06dde657b 100644
              reasoning_effort_support: None,
              disable_reasoning_heuristics: false,
              static_reasoning_config: HashMap::new(),
-@@ -2026,6 +2046,7 @@ impl OpenRouterProvider {
+@@ -2119,6 +2139,7 @@ impl OpenRouterProvider {
                  supports_model_catalog: true,
                  profile_id: None,
                  builtin_azure: false,
@@ -152,10 +155,10 @@ index 24b6e9c45..06dde657b 100644
                  disable_reasoning_heuristics: false,
                  static_reasoning_config: HashMap::new(),
 diff --git a/crates/jcode-provider-openrouter-runtime/src/openai_compatible_runtime.rs b/crates/jcode-provider-openrouter-runtime/src/openai_compatible_runtime.rs
-index c0bf61653..ff2ab6a36 100644
+index 32b65f3df..8177d5e0c 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/openai_compatible_runtime.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/openai_compatible_runtime.rs
-@@ -70,6 +70,7 @@ impl OpenRouterProvider {
+@@ -75,6 +75,7 @@ impl OpenRouterProvider {
              supports_model_catalog: true,
              profile_id: Some(resolved.id.clone()),
              builtin_azure: false,
@@ -164,10 +167,10 @@ index c0bf61653..ff2ab6a36 100644
              disable_reasoning_heuristics: false,
              static_reasoning_config: HashMap::new(),
 diff --git a/crates/jcode-provider-openrouter-runtime/src/openrouter_provider_impl.rs b/crates/jcode-provider-openrouter-runtime/src/openrouter_provider_impl.rs
-index 7f86099f5..969dcbb3e 100644
+index e264d8edb..717a6c1ae 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/openrouter_provider_impl.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/openrouter_provider_impl.rs
-@@ -156,14 +156,11 @@ impl Provider for OpenRouterProvider {
+@@ -187,14 +187,11 @@ impl Provider for OpenRouterProvider {
              "stream": true,
          });
 
@@ -184,7 +187,7 @@ index 7f86099f5..969dcbb3e 100644
              request["stream_options"] = serde_json::json!({
                  "include_usage": true,
              });
-@@ -553,10 +550,7 @@ impl Provider for OpenRouterProvider {
+@@ -572,10 +569,7 @@ impl Provider for OpenRouterProvider {
              jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec()
          } else if self.supports_openai_reasoning_effort() {
              jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
@@ -196,7 +199,7 @@ index 7f86099f5..969dcbb3e 100644
              jcode_provider_core::OPENROUTER_SELECTABLE_EFFORTS.to_vec()
          } else {
              vec![]
-@@ -871,6 +865,7 @@ impl Provider for OpenRouterProvider {
+@@ -891,6 +885,7 @@ impl Provider for OpenRouterProvider {
              supports_model_catalog: self.supports_model_catalog,
              profile_id: self.profile_id.clone(),
              builtin_azure: self.builtin_azure,
@@ -205,10 +208,10 @@ index 7f86099f5..969dcbb3e 100644
              disable_reasoning_heuristics: self.disable_reasoning_heuristics,
              static_reasoning_config: self.static_reasoning_config.clone(),
 diff --git a/crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs b/crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs
-index b77b7b252..971d8943e 100644
+index 393e7a7fb..a7e7469d5 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs
-@@ -1495,6 +1495,7 @@ fn make_provider() -> OpenRouterProvider {
+@@ -1393,6 +1393,7 @@ fn make_provider() -> OpenRouterProvider {
          supports_model_catalog: true,
          profile_id: None,
          builtin_azure: false,
@@ -216,7 +219,7 @@ index b77b7b252..971d8943e 100644
          reasoning_effort_support: None,
          disable_reasoning_heuristics: false,
          static_reasoning_config: HashMap::new(),
-@@ -1532,6 +1533,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
+@@ -1431,6 +1432,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
          supports_model_catalog: true,
          profile_id: None,
          builtin_azure: false,
@@ -224,7 +227,7 @@ index b77b7b252..971d8943e 100644
          reasoning_effort_support: None,
          disable_reasoning_heuristics: false,
          static_reasoning_config: HashMap::new(),
-@@ -3450,6 +3452,42 @@ fn named_profile_supports_reasoning_effort_config_override() {
+@@ -3533,6 +3535,42 @@ fn named_profile_supports_reasoning_effort_config_override() {
      );
  }
 
@@ -267,3 +270,203 @@ index b77b7b252..971d8943e 100644
  /// Issue #352: named profiles construct with the user's configured
  /// `openai_reasoning_effort` when the profile supports effort, instead of
  /// silently ignoring the config.
+diff --git a/crates/jcode-provider-openrouter-runtime/src/openrouter_wire_tests.rs b/crates/jcode-provider-openrouter-runtime/src/openrouter_wire_tests.rs
+index c486d067c..05ae6ba9e 100644
+--- a/crates/jcode-provider-openrouter-runtime/src/openrouter_wire_tests.rs
++++ b/crates/jcode-provider-openrouter-runtime/src/openrouter_wire_tests.rs
+@@ -204,6 +204,195 @@ fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
+     }
+ }
+
++// Capture complete requests, rather than assuming headers and body arrive in
++// one TCP read. Each response ends the stream so the same server can exercise
++// both the original provider and its fork.
++fn named_openrouter_wire_server(request_count: usize) -> (String, mpsc::Receiver<String>) {
++    use std::io::{Read, Write};
++
++    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let addr = listener.local_addr().unwrap();
++    let (tx, rx) = mpsc::channel();
++    std::thread::spawn(move || {
++        for _ in 0..request_count {
++            let (mut stream, _) = listener.accept().unwrap();
++            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
++            let mut bytes = Vec::new();
++            let mut buf = [0u8; 4096];
++            loop {
++                let n = stream.read(&mut buf).unwrap();
++                assert_ne!(n, 0, "connection closed before the full request");
++                bytes.extend_from_slice(&buf[..n]);
++                if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
++                    let headers = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
++                    let length: usize = headers
++                        .lines()
++                        .find_map(|line| line.strip_prefix("content-length: "))
++                        .expect("request content length")
++                        .parse()
++                        .unwrap();
++                    if bytes.len() >= end + 4 + length {
++                        break;
++                    }
++                }
++            }
++            tx.send(String::from_utf8(bytes).unwrap()).unwrap();
++            let body = "data: [DONE]\n\n";
++            let response = format!(
++                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                body.len()
++            );
++            stream.write_all(response.as_bytes()).unwrap();
++        }
++    });
++    (format!("http://{addr}/v1"), rx)
++}
++
++async fn named_openrouter_wire_request(
++    provider: &dyn Provider,
++    captured: &mpsc::Receiver<String>,
++) -> serde_json::Value {
++    let mut stream = provider
++        .complete(&[Message::user("hello")], &[], "test", None)
++        .await
++        .expect("start chat completion");
++    while let Some(event) = stream.next().await {
++        event.expect("parse chat stream");
++    }
++    let request = captured
++        .recv_timeout(Duration::from_secs(5))
++        .expect("capture chat request");
++    assert!(request.starts_with("POST /v1/chat/completions "), "{request}");
++    parse_captured_request_body(&request)
++}
++
++#[test]
++fn named_openrouter_wire_unified_reasoning_after_fork() {
++    let _lock = ENV_LOCK.lock();
++    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
++    let _thinking = EnvVarGuard::remove("JCODE_OPENROUTER_THINKING");
++    let _extra_body = EnvVarGuard::remove("JCODE_OPENAI_EXTRA_BODY");
++    let rt = tokio::runtime::Builder::new_current_thread()
++        .enable_all()
++        .build()
++        .unwrap();
++
++    for support in [None, Some(true)] {
++        for model in ["openai/gpt-6.1-sol", "deepseek/deepseek-v4", "vendor/other-model"] {
++            let (api_base, captured) = named_openrouter_wire_server(2);
++            let profile = jcode_base::config::NamedProviderConfig {
++                provider_type: jcode_base::config::NamedProviderType::OpenRouter,
++                base_url: api_base,
++                api_key: Some("test-key".into()),
++                default_model: Some(model.into()),
++                model_catalog: Some(false),
++                supports_reasoning_effort: support,
++                ..Default::default()
++            };
++            let provider =
++                OpenRouterProvider::new_named_openai_compatible("worker_acceptance", &profile)
++                    .unwrap();
++            provider
++                .set_model(&format!("worker_acceptance:{model}@Fireworks"))
++                .unwrap();
++            provider.set_reasoning_effort("max").unwrap();
++            let first = rt.block_on(named_openrouter_wire_request(&provider, &captured));
++
++            let fork = provider.fork();
++            assert_eq!(fork.reasoning_effort().as_deref(), Some("xhigh"));
++            fork.set_reasoning_effort("high").unwrap();
++            assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
++            let second = rt.block_on(named_openrouter_wire_request(fork.as_ref(), &captured));
++
++            for (body, effort) in [(first, "xhigh"), (second, "high")] {
++                assert_eq!(body["model"], model, "support={support:?}: {body}");
++                assert_eq!(body["provider"]["order"], serde_json::json!(["Fireworks"]), "{body}");
++                assert_eq!(body["reasoning"], serde_json::json!({"effort": effort}), "{body}");
++                assert!(body.get("reasoning_effort").is_none(), "{body}");
++            }
++        }
++    }
++}
++
++#[test]
++fn named_openrouter_wire_explicit_disablement() {
++    let _lock = ENV_LOCK.lock();
++    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
++    let _thinking = EnvVarGuard::remove("JCODE_OPENROUTER_THINKING");
++    let _extra_body = EnvVarGuard::remove("JCODE_OPENAI_EXTRA_BODY");
++    let rt = tokio::runtime::Builder::new_current_thread()
++        .enable_all()
++        .build()
++        .unwrap();
++    let model = "deepseek/deepseek-v4";
++
++    // A provider-level opt-out wins even when the model requests an effort.
++    let (api_base, captured) = named_openrouter_wire_server(2);
++    let profile = jcode_base::config::NamedProviderConfig {
++        provider_type: jcode_base::config::NamedProviderType::OpenRouter,
++        base_url: api_base,
++        api_key: Some("test-key".into()),
++        default_model: Some(model.into()),
++        model_catalog: Some(false),
++        supports_reasoning_effort: Some(false),
++        models: vec![jcode_base::config::NamedProviderModelConfig {
++            id: model.into(),
++            reasoning: Some(true),
++            reasoning_effort: Some("high".into()),
++            ..Default::default()
++        }],
++        ..Default::default()
++    };
++    let provider =
++        OpenRouterProvider::new_named_openai_compatible("worker_acceptance", &profile).unwrap();
++    assert!(provider.set_reasoning_effort("high").is_err());
++    let first = rt.block_on(named_openrouter_wire_request(&provider, &captured));
++    let fork = provider.fork();
++    assert!(fork.set_reasoning_effort("high").is_err());
++    let second = rt.block_on(named_openrouter_wire_request(fork.as_ref(), &captured));
++    for body in [first, second] {
++        assert_eq!(body["model"], model);
++        assert!(body.get("reasoning").is_none(), "{body}");
++        assert!(body.get("reasoning_effort").is_none(), "{body}");
++    }
++
++    // A session fork switching from an enabled model to an explicitly disabled
++    // model must not carry the prior effort into its next request.
++    let (api_base, captured) = named_openrouter_wire_server(2);
++    let profile = jcode_base::config::NamedProviderConfig {
++        provider_type: jcode_base::config::NamedProviderType::OpenRouter,
++        base_url: api_base,
++        api_key: Some("test-key".into()),
++        default_model: Some("openai/gpt-6.1-sol".into()),
++        model_catalog: Some(false),
++        supports_reasoning_effort: Some(true),
++        models: vec![jcode_base::config::NamedProviderModelConfig {
++            id: model.into(),
++            reasoning: Some(false),
++            reasoning_effort: Some("high".into()),
++            ..Default::default()
++        }],
++        ..Default::default()
++    };
++    let provider =
++        OpenRouterProvider::new_named_openai_compatible("worker_acceptance", &profile).unwrap();
++    provider.set_reasoning_effort("medium").unwrap();
++    let first = rt.block_on(named_openrouter_wire_request(&provider, &captured));
++    assert_eq!(first["model"], "openai/gpt-6.1-sol");
++    assert_eq!(first["reasoning"], serde_json::json!({"effort": "medium"}));
++    assert!(first.get("reasoning_effort").is_none(), "{first}");
++
++    let fork = provider.fork();
++    fork.set_model(&format!("worker_acceptance:{model}@Fireworks"))
++        .unwrap();
++    assert!(fork.set_reasoning_effort("high").is_err());
++    let second = rt.block_on(named_openrouter_wire_request(fork.as_ref(), &captured));
++    assert_eq!(second["model"], model);
++    assert_eq!(second["provider"]["order"], serde_json::json!(["Fireworks"]));
++    assert!(second.get("reasoning").is_none(), "{second}");
++    assert!(second.get("reasoning_effort").is_none(), "{second}");
++}
++
+ #[test]
+ fn configured_swarm_root_effort_covers_all_wire_formats() {
+     let unified = make_provider();

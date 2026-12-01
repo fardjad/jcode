@@ -69,27 +69,9 @@ function hasPersistedCommits(root: string, path: string, base: string, run: type
   }
 }
 
-function hasToolAppliedCommits(path: string, base: string, run: typeof git): boolean {
-  try {
-    run(path, ["merge-base", "--is-ancestor", base, "HEAD"]);
-    const commits = run(path, ["rev-list", "--reverse", `${base}..HEAD`]).split("\n").filter(Boolean);
-    let last = "";
-    for (const commit of commits) {
-      const committer = run(path, ["show", "-s", "--format=%cn <%ce>", commit]);
-      if (committer !== "jcode validation <jcode-validation@example.invalid>") return false;
-      const metadata = parseMetadata(run(path, ["show", "-s", "--format=%B", commit]));
-      if (!/^\d{4}-[a-z0-9][a-z0-9-]*\.patch$/.test(metadata.filename) || metadata.filename <= last) return false;
-      last = metadata.filename;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isOwnedHead(path: string, head: string, base: string, run: typeof git): boolean {
+function isOwnedHead(path: string, head: string, run: typeof git): boolean {
   const file = markerPath(path, run);
-  if (!existsSync(file)) return hasToolAppliedCommits(path, base, run);
+  if (!existsSync(file)) return false;
   try {
     const marker: unknown = JSON.parse(readFileSync(file, "utf8"));
     return typeof marker === "object" && marker !== null && "head" in marker && marker.head === head;
@@ -167,7 +149,7 @@ export async function prepareWorktree(root: string, name: string, base: string, 
     const head = run(path, ["rev-parse", "HEAD"]);
     if (run(path, ["branch", "--show-current"])) throw new Error(`existing worktree has a checked-out branch: ${path}`);
     const patched = resolve(root, ".patched-jcode") === actual;
-    if (!hasPersistedCommits(root, path, base, run) && (patched || !isOwnedHead(path, head, base, run))) {
+    if (!hasPersistedCommits(root, path, base, run) && (patched || !isOwnedHead(path, head, run))) {
       throw new Error(`existing worktree has unpersisted commits: ${path}; snapshot them before resetting`);
     }
     protectUntrackedFiles(path, base, patches, run);

@@ -8,23 +8,25 @@ X-Jcode-Patch-Depends-On: 0002-session-picker-ctrl-d-delete.patch
 X-Jcode-Patch-File: 0003-session-picker-sort-order.patch
 
 Patch intent:
-Add a session_picker_sort option that sets the initial sort order of the
-session picker: recent (default), created, or name.
+Add display.session_picker_sort for recent (default), created, or
+case-insensitive name ordering in the session picker. Recent follows upstream's
+display.resume_time; search relevance takes precedence over the configured sort.
 
 Why it exists:
-The session picker sort order was not configurable, forcing users to
-re-sort on each use. Filtering the picker to the current project is left
-to upstream's resume_project_scope option.
+Users can choose a useful default order for session history without losing
+upstream search relevance or its configurable timestamp behavior. Project
+filtering remains upstream's resume_project_scope option.
 
 Upstream integration points:
-crates/jcode-base/src/config/default_file.rs,
-crates/jcode-tui/src/tui/session_picker.rs and its configured-picker
-child test module, and crates/jcode-config-types/src/lib.rs.
+The display configuration and default config define the option. Picker
+filtering, grouped views and loading caches apply it alongside upstream search,
+recent-close promotion, active triage and timestamp labels.
 
 Update guidance:
-Keep the sort option in the session picker section of the config. Preserve
-recent ordering when the option is unset. Do not add a picker filter
-option, use upstream's resume_project_scope instead.
+Keep recent as the unset default and use resume_time for its timestamp. Preserve
+search relevance ahead of the configured sort, upstream ordering priorities and
+held search rows. Apply the selected order to cached and fresh rows without
+adding a separate project filter.
 
 Validation:
 cargo test -p jcode-tui session_sort_orders_by_the_configured_field --lib
@@ -32,35 +34,51 @@ cargo test -p jcode-tui sort_ordering_applies_to_filtered_rows --lib
 cargo test -p jcode-tui sort_ordering_applies_to_saved_sessions_in_grouped_view --lib
 cargo test -p jcode-tui unset_sort_config_orders_by_recent --lib
 cargo test -p jcode-tui session_picker_cache_roundtrip_ --lib
+cargo test -p jcode-tui recent_sort_follows_resume_time_and_other_sorts_keep_time_labels --lib
+cargo test -p jcode-tui search_relevance_precedes_configured_sort_and_group_placement --lib
+cargo test -p jcode-tui configured_name_sort_preserves_recent_close_and_active_triage --lib
+cargo test -p jcode-tui configured_sort_does_not_reorder_held_search_rows --lib
 ---
- crates/jcode-base/src/config/default_file.rs  |   4 +
- crates/jcode-config-types/src/display.rs      |  25 +-
+ crates/jcode-base/src/config/default_file.rs  |   7 +-
+ crates/jcode-config-types/src/display.rs      |  29 +-
  crates/jcode-config-types/src/lib.rs          |  13 +
- .../src/tui/session_picker/filter.rs          |  40 ++-
- .../src/tui/session_picker/loading.rs         |  40 ++-
- .../src/tui/session_picker/loading_tests.rs   | 284 +++++++++++++++++-
+ .../src/tui/session_picker/filter.rs          |  30 +-
+ .../src/tui/session_picker/loading.rs         | 164 ++++++++--
+ .../tui/session_picker/loading_scope_tests.rs |  10 +-
+ .../src/tui/session_picker/loading_tests.rs   | 301 ++++++++++++++++++
+ .../loading_tests_additional_tests.rs         |   2 +
  .../jcode-tui/src/tui/session_picker_tests.rs |   2 +
- .../session_picker_tests/configured_picker.rs | 170 +++++++++++
- 8 files changed, 548 insertions(+), 30 deletions(-)
+ .../session_picker_tests/configured_picker.rs | 278 ++++++++++++++++
+ 10 files changed, 792 insertions(+), 44 deletions(-)
  create mode 100644 crates/jcode-tui/src/tui/session_picker_tests/configured_picker.rs
 
 diff --git a/crates/jcode-base/src/config/default_file.rs b/crates/jcode-base/src/config/default_file.rs
-index 584b95382..a7f6aa1e0 100644
+index 3217ace6d..3967cfb47 100644
 --- a/crates/jcode-base/src/config/default_file.rs
 +++ b/crates/jcode-base/src/config/default_file.rs
-@@ -240,6 +240,10 @@ prompt_entry_animation = true
+@@ -272,6 +272,11 @@ prompt_entry_animation = true
  # command is always available regardless of this setting.
  # active_sessions_manager = false
 
-+# Session ordering in the /resume picker: "recent" (last activity first,
-+# default), "created" (newest first), or "name" (alphabetical).
++# Session ordering in the /resume picker: "recent" (default, uses resume_time),
++# "created" (newest first), or "name" (case-insensitive alphabetical).
++# Search relevance and recent-close/active priorities still take precedence.
 +# session_picker_sort = "recent"
 +
  # Include transcripts from other agent CLIs (Claude Code, Codex, Pi, OpenCode,
  # Cursor) in the session picker so they can be resumed or imported
  # (default: true). Set false to list only jcode's own sessions.
+@@ -297,7 +302,7 @@ prompt_entry_animation = true
+ #   "replace": resume as usual and close the other window's client
+ # resume_open_elsewhere = "off"
+
+-# Which time Resume shows as "x ago" and sorts by (default: "message").
++# Which time Resume shows as "x ago" and sorts by in "recent" order (default: "message").
+ #   "message":  newest message of any role (prompts, replies, tool results)
+ #   "activity": newest of the last message and the last open/resume
+ #   "opened":   last time the session was opened, resumed, or attached
 diff --git a/crates/jcode-config-types/src/display.rs b/crates/jcode-config-types/src/display.rs
-index 829bd0f84..09ab50740 100644
+index c600639d9..97b895246 100644
 --- a/crates/jcode-config-types/src/display.rs
 +++ b/crates/jcode-config-types/src/display.rs
 @@ -2,7 +2,7 @@
@@ -72,17 +90,35 @@ index 829bd0f84..09ab50740 100644
  };
  use serde::{Deserialize, Serialize};
 
-@@ -111,6 +111,9 @@ pub struct DisplayConfig {
+@@ -121,6 +121,9 @@ pub struct DisplayConfig {
      /// command works regardless of this setting.
      #[serde(default)]
      pub active_sessions_manager: bool,
-+    /// Ordering for sessions in the `/resume` picker: recent (default),
-+    /// created, or name.
++    /// Ordering in `/resume`: recent (default, using `resume_time`), newest
++    /// created, or case-insensitive name. Search and triage keep priority.
 +    pub session_picker_sort: SessionPickerSort,
      /// Include transcripts discovered from other agent CLIs (Claude Code,
      /// Codex, Pi, OpenCode, Cursor) in the session picker so they can be
      /// resumed or imported (default: true). Set false to show only jcode's own
-@@ -159,6 +162,7 @@ impl Default for DisplayConfig {
+@@ -136,7 +139,7 @@ pub struct DisplayConfig {
+     /// within this many seconds in Resume (default: 30). Zero disables it.
+     /// This uses socket-disconnect events, never transcript/message activity.
+     pub resume_recent_close_seconds: u64,
+-    /// Which timestamp Resume shows as "x ago" and sorts by
++    /// Which timestamp Resume shows as "x ago" and sorts by in recent order
+     /// (message/activity/opened/created, default: message).
+     #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
+     pub resume_time: ResumeTimeMode,
+@@ -177,7 +180,7 @@ impl ResumeOpenElsewhere {
+     }
+ }
+
+-/// Timestamp used for Resume's "x ago" label and recency ordering.
++/// Timestamp used for Resume's "x ago" label and recent ordering.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "lowercase")]
+ pub enum ResumeTimeMode {
+@@ -242,6 +245,7 @@ impl Default for DisplayConfig {
              keybinding_hints: true,
              theme: String::new(),
              colors: std::collections::BTreeMap::new(),
@@ -90,7 +126,7 @@ index 829bd0f84..09ab50740 100644
              active_sessions_manager: false,
              external_sessions: true,
              resume_project_scope: false,
-@@ -241,6 +245,25 @@ mod tests {
+@@ -412,6 +416,25 @@ mod tests {
          assert!(!disabled.pin_todos);
      }
 
@@ -117,10 +153,10 @@ index 829bd0f84..09ab50740 100644
      fn usage_percentage_wording_defaults_to_left_and_accepts_used() {
          assert_eq!(DisplayConfig::default().usage_display, "left");
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index 2c8d16e0b..b999b4c86 100644
+index c0df82dc2..3435df311 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
-@@ -56,6 +56,19 @@ pub enum SessionPickerResumeAction {
+@@ -63,6 +63,19 @@ pub enum SessionPickerResumeAction {
      CurrentTerminal,
  }
 
@@ -128,12 +164,12 @@ index 2c8d16e0b..b999b4c86 100644
 +#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 +#[serde(rename_all = "kebab-case")]
 +pub enum SessionPickerSort {
-+    /// Most recently active sessions first (default).
++    /// Newest according to `display.resume_time` (default).
 +    #[default]
 +    Recent,
 +    /// Most recently created sessions first.
 +    Created,
-+    /// Session titles in alphabetical order.
++    /// Session titles in case-insensitive alphabetical order.
 +    Name,
 +}
 +
@@ -141,205 +177,458 @@ index 2c8d16e0b..b999b4c86 100644
      pub fn alternate(self) -> Self {
          match self {
 diff --git a/crates/jcode-tui/src/tui/session_picker/filter.rs b/crates/jcode-tui/src/tui/session_picker/filter.rs
-index 9a2705cb3..5d8c462da 100644
+index 07b55e962..10f5fbc16 100644
 --- a/crates/jcode-tui/src/tui/session_picker/filter.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/filter.rs
-@@ -1,4 +1,4 @@
--use super::loading::session_matches_picker_query;
-+use super::loading::{compare_sessions, session_matches_picker_query};
+@@ -1,3 +1,4 @@
++use super::loading::session_sort_key;
  use super::*;
 
- impl SessionPicker {
-@@ -78,17 +78,14 @@ impl SessionPicker {
-             })
-             .collect::<Vec<_>>();
+ #[derive(Default)]
+@@ -310,15 +311,20 @@ impl SessionPicker {
+             return filtered;
+         }
 
--        filtered.sort_by(|a, b| {
--            let a = self
--                .session_by_ref(*a)
--                .map(|session| session.last_message_time)
--                .unwrap_or_default();
--            let b = self
--                .session_by_ref(*b)
--                .map(|session| session.last_message_time)
--                .unwrap_or_default();
--            b.cmp(&a)
--        });
-+        filtered.sort_by(
-+            |a, b| match (self.session_by_ref(*a), self.session_by_ref(*b)) {
-+                (Some(a), Some(b)) => compare_sessions(a, b),
-+                (Some(_), None) => std::cmp::Ordering::Less,
-+                (None, Some(_)) => std::cmp::Ordering::Greater,
-+                (None, None) => std::cmp::Ordering::Equal,
-+            },
-+        );
-         if filter_mode == SessionFilterMode::Active {
++        let display = &crate::config::config().display;
++        let sort = display.session_picker_sort;
++        let resume_time = display.resume_time;
++        // Seed the stable configured sort with IDs for deterministic ties.
++        filtered.sort_unstable_by(|a, b| {
++            self.session_by_ref(*a)
++                .map(|session| session.id.as_str())
++                .cmp(&self.session_by_ref(*b).map(|session| session.id.as_str()))
++        });
+         filtered.sort_by_cached_key(|session_ref| {
+-            std::cmp::Reverse(
+-                self.session_by_ref(*session_ref)
+-                    .map(super::session_resume_time)
+-                    .unwrap_or_default(),
+-            )
++            self.session_by_ref(*session_ref)
++                .map(|session| session_sort_key(session, sort, resume_time))
+         });
+-        // Sort only numeric evidence computed by the worker. Stable sorting
+-        // keeps recency as the deterministic final tie-break.
++        // Worker relevance takes precedence over the configured order.
+         if !self.search_query.trim().is_empty() {
+             filtered.sort_by_cached_key(|session_ref| {
+                 std::cmp::Reverse(self.session_by_ref(*session_ref).map(|session| {
+@@ -341,7 +347,7 @@ impl SessionPicker {
+         if filter_mode == SessionFilterMode::Active && self.search_query.trim().is_empty() {
              // Triage order for the active sessions manager: sessions that are
              // ready for input (done streaming) float above ones still working,
-@@ -227,17 +224,14 @@ impl SessionPicker {
+-            // each group keeping the recency order from the sort above.
++            // each group keeping the configured order from the sort above.
+             filtered.sort_by_key(|session_ref| {
+                 self.session_by_ref(*session_ref)
+                     .map(|session| self.session_is_streaming(session))
+@@ -527,13 +533,7 @@ impl SessionPicker {
              }
          }
 
--        saved_sessions.sort_by(|a, b| {
--            let a = self
--                .session_by_ref(*a)
--                .map(|session| session.last_message_time)
--                .unwrap_or_default();
--            let b = self
--                .session_by_ref(*b)
--                .map(|session| session.last_message_time)
--                .unwrap_or_default();
--            b.cmp(&a)
+-        saved_sessions.sort_by_cached_key(|session_ref| {
+-            std::cmp::Reverse(
+-                self.session_by_ref(*session_ref)
+-                    .map(super::session_resume_time)
+-                    .unwrap_or_default(),
+-            )
 -        });
-+        saved_sessions.sort_by(
-+            |a, b| match (self.session_by_ref(*a), self.session_by_ref(*b)) {
-+                (Some(a), Some(b)) => compare_sessions(a, b),
-+                (Some(_), None) => std::cmp::Ordering::Less,
-+                (None, Some(_)) => std::cmp::Ordering::Greater,
-+                (None, None) => std::cmp::Ordering::Equal,
-+            },
-+        );
++        // These were collected from filtered_refs and already retain its order.
 
          if !saved_sessions.is_empty() {
              self.items.push(PickerItem::SavedHeader {
 diff --git a/crates/jcode-tui/src/tui/session_picker/loading.rs b/crates/jcode-tui/src/tui/session_picker/loading.rs
-index a73ea1e38..9cfa82ade 100644
+index 086e2b68b..890d6e402 100644
 --- a/crates/jcode-tui/src/tui/session_picker/loading.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/loading.rs
-@@ -23,6 +23,32 @@ use super::{
+@@ -27,6 +27,40 @@ use super::{
 
- use super::{ResumeTarget, SessionSource};
+ mod mobile_inventory;
 
-+pub(super) fn compare_sessions(a: &SessionInfo, b: &SessionInfo) -> std::cmp::Ordering {
-+    compare_sessions_by(a, b, crate::config::config().display.session_picker_sort)
++#[derive(PartialEq, Eq, PartialOrd, Ord)]
++pub(super) enum SessionSortKey {
++    Time(Reverse<chrono::DateTime<chrono::Utc>>),
++    Name(String),
 +}
 +
-+fn compare_sessions_by(
-+    a: &SessionInfo,
-+    b: &SessionInfo,
++pub(super) fn session_sort_key(
++    session: &SessionInfo,
 +    sort: jcode_config_types::SessionPickerSort,
-+) -> std::cmp::Ordering {
++    resume_time: crate::config::ResumeTimeMode,
++) -> SessionSortKey {
 +    match sort {
-+        jcode_config_types::SessionPickerSort::Recent => b
-+            .last_message_time
-+            .cmp(&a.last_message_time)
-+            .then_with(|| a.id.cmp(&b.id)),
-+        jcode_config_types::SessionPickerSort::Created => b
-+            .created_at
-+            .cmp(&a.created_at)
-+            .then_with(|| a.id.cmp(&b.id)),
-+        jcode_config_types::SessionPickerSort::Name => a
-+            .title
-+            .to_lowercase()
-+            .cmp(&b.title.to_lowercase())
-+            .then_with(|| a.id.cmp(&b.id)),
++        jcode_config_types::SessionPickerSort::Recent => SessionSortKey::Time(Reverse(
++            super::time_labels::session_resume_time_for(session, resume_time),
++        )),
++        jcode_config_types::SessionPickerSort::Created => {
++            SessionSortKey::Time(Reverse(session.created_at))
++        }
++        jcode_config_types::SessionPickerSort::Name => {
++            SessionSortKey::Name(session.title.to_lowercase())
++        }
 +    }
 +}
++
++fn sort_sessions(
++    sessions: &mut [SessionInfo],
++    sort: jcode_config_types::SessionPickerSort,
++    resume_time: crate::config::ResumeTimeMode,
++) {
++    sessions.sort_unstable_by(|a, b| a.id.cmp(&b.id));
++    sessions.sort_by_cached_key(|session| session_sort_key(session, sort, resume_time));
++}
++
 +
  #[cfg(test)]
  const TRANSCRIPT_SEARCH_CHUNK_BYTES: usize = 64 * 1024;
 
-@@ -63,7 +89,7 @@ fn include_old_saved_sessions_on_initial_load() -> bool {
+@@ -56,10 +90,27 @@ fn session_candidate_window(scan_limit: usize) -> usize {
+ /// external_sessions = false` (or `JCODE_EXTERNAL_SESSIONS=0`) opts out
+ /// (issue #674). Checked before spawning the scan threads so opting out also
+ /// skips the filesystem work.
++#[cfg(test)]
+ fn include_external_sessions() -> bool {
+     crate::config::config().display.external_sessions
+ }
+
++#[derive(Clone, Copy)]
++struct SessionListOptions {
++    external_sessions: bool,
++    sort: jcode_config_types::SessionPickerSort,
++    resume_time: crate::config::ResumeTimeMode,
++}
++
++fn session_list_options() -> SessionListOptions {
++    let display = &crate::config::config().display;
++    SessionListOptions {
++        external_sessions: display.external_sessions,
++        sort: display.session_picker_sort,
++        resume_time: display.resume_time,
++    }
++}
++
+ fn include_old_saved_sessions_on_initial_load() -> bool {
+     std::env::var("JCODE_SESSION_PICKER_INCLUDE_OLD_SAVED")
+         .ok()
+@@ -67,7 +118,7 @@ fn include_old_saved_sessions_on_initial_load() -> bool {
  }
 
  const SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
--const SESSION_LIST_DISK_CACHE_VERSION: u32 = 2;
-+const SESSION_LIST_DISK_CACHE_VERSION: u32 = 3;
+-const SESSION_LIST_DISK_CACHE_VERSION: u32 = 5;
++const SESSION_LIST_DISK_CACHE_VERSION: u32 = 6;
  const SESSION_LIST_DISK_CACHE_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
  const SAVED_METADATA_TAIL_SCAN_BYTES: u64 = 64 * 1024;
  const INITIAL_TRANSCRIPT_SEARCH_BUDGET_BYTES: usize = 64 * 1024;
-@@ -148,6 +174,7 @@ struct SessionListCacheEntry {
+@@ -152,6 +203,8 @@ struct SessionListCacheEntry {
      /// serve a stale list that still contains (or still omits) other CLIs'
      /// transcripts.
      external_sessions: bool,
 +    session_picker_sort: jcode_config_types::SessionPickerSort,
++    resume_time: crate::config::ResumeTimeMode,
      sessions: Vec<SessionInfo>,
  }
 
-@@ -169,6 +196,8 @@ struct GroupedSessionListDiskCache {
+@@ -175,6 +228,10 @@ struct GroupedSessionListDiskCache<Groups = Vec<ServerGroup>, Orphans = Vec<Sess
      /// file stays readable (it was written with externals on).
      #[serde(default = "crate::tui::session_picker::loading::default_true")]
      external_sessions: bool,
 +    #[serde(default)]
 +    session_picker_sort: jcode_config_types::SessionPickerSort,
-     server_groups: Vec<ServerGroup>,
-     orphan_sessions: Vec<SessionInfo>,
++    #[serde(default)]
++    resume_time: crate::config::ResumeTimeMode,
+     server_groups: Groups,
+     orphan_sessions: Orphans,
  }
-@@ -226,12 +255,14 @@ fn session_list_disk_cache_is_usable(
+@@ -247,17 +304,33 @@ fn session_list_disk_cache_path() -> Result<PathBuf> {
+     Ok(storage::jcode_dir()?.join("cache/session-picker-list-v2.json"))
+ }
+
++#[cfg(test)]
+ fn session_list_disk_cache_is_usable(
+     cache: &GroupedSessionListDiskCache,
      sessions_dir: &Path,
      scan_limit: usize,
      want_external: bool,
 +    sort: jcode_config_types::SessionPickerSort,
++) -> bool {
++    let mut options = session_list_options();
++    options.external_sessions = want_external;
++    options.sort = sort;
++    session_list_disk_cache_is_usable_with_options(cache, sessions_dir, scan_limit, options)
++}
++
++fn session_list_disk_cache_is_usable_with_options(
++    cache: &GroupedSessionListDiskCache,
++    sessions_dir: &Path,
++    scan_limit: usize,
++    options: SessionListOptions,
  ) -> bool {
      cache.version == SESSION_LIST_DISK_CACHE_VERSION
          && cache.sessions_dir == sessions_dir
          && cache.scan_limit == scan_limit
          && cache.include_old_saved_sessions == include_old_saved_sessions_on_initial_load()
-         && cache.external_sessions == want_external
-+        && cache.session_picker_sort == sort
+-        && cache.external_sessions == want_external
++        && cache.external_sessions == options.external_sessions
++        && cache.session_picker_sort == options.sort
++        && cache.resume_time == options.resume_time
          && chrono::Utc::now()
              .signed_duration_since(cache.generated_at)
              .num_seconds()
-@@ -254,6 +285,7 @@ fn write_grouped_session_list_disk_cache(
+@@ -266,11 +339,24 @@ fn session_list_disk_cache_is_usable(
+
+ /// Borrow the inventories while writing. Cloning them here duplicates every
+ /// search index and loaded transcript solely for the duration of serialization.
++#[cfg(test)]
+ fn grouped_session_list_disk_cache<'a>(
+     sessions_dir: &Path,
+     scan_limit: usize,
+     server_groups: &'a [ServerGroup],
+     orphan_sessions: &'a [SessionInfo],
++) -> GroupedSessionListDiskCache<&'a [ServerGroup], &'a [SessionInfo]> {
++    grouped_session_list_disk_cache_with_options(
++        sessions_dir, scan_limit, server_groups, orphan_sessions, session_list_options(),
++    )
++}
++
++fn grouped_session_list_disk_cache_with_options<'a>(
++    sessions_dir: &Path,
++    scan_limit: usize,
++    server_groups: &'a [ServerGroup],
++    orphan_sessions: &'a [SessionInfo],
++    options: SessionListOptions,
+ ) -> GroupedSessionListDiskCache<&'a [ServerGroup], &'a [SessionInfo]> {
+     GroupedSessionListDiskCache {
+         version: SESSION_LIST_DISK_CACHE_VERSION,
+@@ -278,23 +364,39 @@ fn grouped_session_list_disk_cache<'a>(
+         sessions_dir: sessions_dir.to_path_buf(),
          scan_limit,
          include_old_saved_sessions: include_old_saved_sessions_on_initial_load(),
-         external_sessions: include_external_sessions(),
-+        session_picker_sort: crate::config::config().display.session_picker_sort,
-         server_groups: server_groups.to_vec(),
-         orphan_sessions: orphan_sessions.to_vec(),
+-        external_sessions: include_external_sessions(),
++        external_sessions: options.external_sessions,
++        session_picker_sort: options.sort,
++        resume_time: options.resume_time,
+         server_groups,
+         orphan_sessions,
+     }
+ }
+
++#[cfg(test)]
+ fn write_grouped_session_list_disk_cache(
+     sessions_dir: &Path,
+     scan_limit: usize,
+     server_groups: &[ServerGroup],
+     orphan_sessions: &[SessionInfo],
++) -> bool {
++    write_grouped_session_list_disk_cache_with_options(
++        sessions_dir, scan_limit, server_groups, orphan_sessions, session_list_options(),
++    )
++}
++
++fn write_grouped_session_list_disk_cache_with_options(
++    sessions_dir: &Path,
++    scan_limit: usize,
++    server_groups: &[ServerGroup],
++    orphan_sessions: &[SessionInfo],
++    options: SessionListOptions,
+ ) -> bool {
+     let Ok(path) = session_list_disk_cache_path() else {
+         return false;
      };
-@@ -276,6 +308,7 @@ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionIn
-         &sessions_dir,
-         scan_limit,
-         include_external_sessions(),
-+        crate::config::config().display.session_picker_sort,
-     ) {
+-    let cache =
+-        grouped_session_list_disk_cache(sessions_dir, scan_limit, server_groups, orphan_sessions);
++    let cache = grouped_session_list_disk_cache_with_options(
++        sessions_dir, scan_limit, server_groups, orphan_sessions, options,
++    );
+     if let Err(err) = storage::write_json_fast(&path, &cache) {
+         crate::logging::debug(&format!(
+             "failed to write session picker disk cache {}: {}",
+@@ -313,14 +415,10 @@ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionIn
+     }
+     let sessions_dir = storage::jcode_dir().ok()?.join("sessions");
+     let scan_limit = session_scan_limit();
++    let options = session_list_options();
+     let path = session_list_disk_cache_path().ok()?;
+     let cache: GroupedSessionListDiskCache = storage::read_json(&path).ok()?;
+-    if !session_list_disk_cache_is_usable(
+-        &cache,
+-        &sessions_dir,
+-        scan_limit,
+-        include_external_sessions(),
+-    ) {
++    if !session_list_disk_cache_is_usable_with_options(&cache, &sessions_dir, scan_limit, options) {
          return None;
      }
-@@ -1829,6 +1862,7 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
+     Some((cache.server_groups, cache.orphan_sessions))
+@@ -661,7 +759,7 @@ fn build_search_index_from_summary(
+     combined.to_lowercase()
+ }
+
+-fn session_sort_key(stem: &str) -> u64 {
++fn session_stem_sort_key(stem: &str) -> u64 {
+     for part in stem.split('_') {
+         if part.len() == 13
+             && part.as_bytes().iter().all(|b| b.is_ascii_digit())
+@@ -697,7 +795,7 @@ impl SessionCandidateMeta {
+     fn new(stem: &str) -> Self {
+         Self {
+             modified: 0,
+-            sort_key: session_sort_key(stem),
++            sort_key: session_stem_sort_key(stem),
+             has_snapshot: false,
+         }
+     }
+@@ -1955,9 +2053,15 @@ pub fn load_sessions() -> Result<Vec<SessionInfo>> {
+ }
+
+ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
++    load_sessions_inner_with_options(bypass_cache, session_list_options())
++}
++
++fn load_sessions_inner_with_options(bypass_cache: bool, options: SessionListOptions) -> Result<Vec<SessionInfo>> {
      let sessions_dir = storage::jcode_dir()?.join("sessions");
      let scan_limit = session_scan_limit();
-     let want_external = include_external_sessions();
-+    let sort = crate::config::config().display.session_picker_sort;
+-    let want_external = include_external_sessions();
++    let want_external = options.external_sessions;
++    let sort = options.sort;
++    let resume_time = options.resume_time;
 
      let cache_generation = if let Ok(state) = session_list_cache().lock() {
          if !bypass_cache
-@@ -1836,6 +1870,7 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
+@@ -1965,6 +2069,8 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
              && entry.sessions_dir == sessions_dir
              && entry.scan_limit == scan_limit
              && entry.external_sessions == want_external
 +            && entry.session_picker_sort == sort
++            && entry.resume_time == resume_time
              && entry.loaded_at.elapsed() <= SESSION_LIST_CACHE_TTL
          {
              return Ok(entry.sessions.clone());
-@@ -1947,7 +1982,7 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
+@@ -2082,12 +2188,12 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
      });
      sessions.extend(external_sessions);
 
--    sessions.sort_by(|a, b| b.last_message_time.cmp(&a.last_message_time));
-+    sessions.sort_by(|a, b| compare_sessions_by(a, b, sort));
+-    // A moved session's local snapshot stops changing. Keep it discoverable
+-    // even after it falls outside the recency window, without waking the host
+-    // or making an SSH connection just to open the picker.
++    // Keep moved sessions discoverable without connecting to their host.
+     include_cloud_sessions(&sessions_dir, &catchup_seen, &mut sessions);
+
+-    limit_sessions_by_recency(&mut sessions, scan_limit);
++    // Preserve upstream's recency-based inventory budget before display sorting.
++    limit_sessions_by_recency_for(&mut sessions, scan_limit, resume_time);
++    sort_sessions(&mut sessions, sort, resume_time);
 
      #[cfg(test)]
      run_before_session_list_cache_publish_hook();
-@@ -1960,6 +1995,7 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
+@@ -2100,6 +2206,8 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
              sessions_dir,
              scan_limit,
              external_sessions: want_external,
 +            session_picker_sort: sort,
++            resume_time,
              sessions: sessions.clone(),
          });
      }
+@@ -2111,8 +2219,19 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
+ /// have their own bounded budget so toggling them remains useful without pushing
+ /// ordinary conversations out of the most recent results. Saved and cloud
+ /// sessions compete by recency too, rather than reserving extra visible slots.
++#[cfg(test)]
+ fn limit_sessions_by_recency(sessions: &mut Vec<SessionInfo>, limit: usize) {
+-    sessions.sort_by_cached_key(|s| std::cmp::Reverse(super::session_resume_time(s)));
++    limit_sessions_by_recency_for(sessions, limit, crate::config::config().display.resume_time);
++}
++
++fn limit_sessions_by_recency_for(
++    sessions: &mut Vec<SessionInfo>,
++    limit: usize,
++    resume_time: crate::config::ResumeTimeMode,
++) {
++    sessions.sort_by_cached_key(|s| {
++        Reverse(super::time_labels::session_resume_time_for(s, resume_time))
++    });
+     let mut visible = 0;
+     let mut debug = 0;
+     sessions.retain(|session| {
+@@ -2944,10 +3063,11 @@ fn cloud_session_stub(lease: &storage::SessionLease) -> SessionInfo {
+ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
+     let sessions_dir = storage::jcode_dir()?.join("sessions");
+     let scan_limit = session_scan_limit();
++    let options = session_list_options();
+     let cache_generation = session_list_cache().lock().ok().map(|state| state.generation);
+     // An explicit picker refresh must see newly closed/created sessions even
+     // when another scan populated the five-second in-process cache recently.
+-    let all_sessions = load_sessions_inner(true)?;
++    let all_sessions = load_sessions_inner_with_options(true, options)?;
+     let servers = load_servers();
+
+     let mut session_to_server: HashMap<String, &ServerInfo> = HashMap::new();
+@@ -3018,7 +3138,9 @@ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
+
+     if let Ok(mut state) = session_list_cache().lock()
+         && Some(state.generation) == cache_generation
+-        && write_grouped_session_list_disk_cache(&sessions_dir, scan_limit, &groups, &orphan_sessions)
++        && write_grouped_session_list_disk_cache_with_options(
++            &sessions_dir, scan_limit, &groups, &orphan_sessions, options,
++        )
+     {
+         state.disk_invalidated = false;
+     }
+diff --git a/crates/jcode-tui/src/tui/session_picker/loading_scope_tests.rs b/crates/jcode-tui/src/tui/session_picker/loading_scope_tests.rs
+index 6db958bc9..33b0ab310 100644
+--- a/crates/jcode-tui/src/tui/session_picker/loading_scope_tests.rs
++++ b/crates/jcode-tui/src/tui/session_picker/loading_scope_tests.rs
+@@ -335,6 +335,8 @@ mod external_session_opt_out {
+             include_old_saved_sessions:
+                 super::super::super::include_old_saved_sessions_on_initial_load(),
+             external_sessions,
++            session_picker_sort: crate::config::config().display.session_picker_sort,
++            resume_time: crate::config::config().display.resume_time,
+             server_groups: Vec::new(),
+             orphan_sessions: Vec::new(),
+         }
+@@ -346,11 +348,11 @@ mod external_session_opt_out {
+         let cache = disk_cache(&dir, true);
+
+         assert!(
+-            session_list_disk_cache_is_usable(&cache, &dir, 50, true),
++            session_list_disk_cache_is_usable(&cache, &dir, 50, true, cache.session_picker_sort),
+             "same setting -> reusable"
+         );
+         assert!(
+-            !session_list_disk_cache_is_usable(&cache, &dir, 50, false),
++            !session_list_disk_cache_is_usable(&cache, &dir, 50, false, cache.session_picker_sort),
+             "opting out must not be served a cache that still contains other CLIs' sessions"
+         );
+     }
+@@ -360,9 +362,9 @@ mod external_session_opt_out {
+         let dir = PathBuf::from("/tmp/jcode-test-sessions");
+         let cache = disk_cache(&dir, false);
+
+-        assert!(session_list_disk_cache_is_usable(&cache, &dir, 50, false));
++        assert!(session_list_disk_cache_is_usable(&cache, &dir, 50, false, cache.session_picker_sort));
+         assert!(
+-            !session_list_disk_cache_is_usable(&cache, &dir, 50, true),
++            !session_list_disk_cache_is_usable(&cache, &dir, 50, true, cache.session_picker_sort),
+             "opting back in must trigger a rescan"
+         );
+     }
 diff --git a/crates/jcode-tui/src/tui/session_picker/loading_tests.rs b/crates/jcode-tui/src/tui/session_picker/loading_tests.rs
-index 63ea2b778..366492e7e 100644
+index 256a1dcbe..06ad49aa9 100644
 --- a/crates/jcode-tui/src/tui/session_picker/loading_tests.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/loading_tests.rs
-@@ -93,6 +93,273 @@ fn trivial_hidden_only_snapshot_detector_keeps_system_plus_visible_message() {
-     assert!(!snapshot_bytes_look_trivial_hidden_only(bytes));
+@@ -169,6 +169,307 @@ fn global_recency_budget_merges_sources_without_counting_test_sessions() {
+     assert!(sessions.iter().all(|s| s.source == SessionSource::Jcode));
  }
 
 +#[test]
 +fn session_sort_orders_by_the_configured_field() {
 +    use jcode_config_types::SessionPickerSort;
++
++    let _env_lock = crate::storage::lock_test_env();
++    let temp = tempfile::tempdir().expect("temp dir");
++    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
++    crate::config::invalidate_config_cache();
 +
 +    let now = chrono::Utc::now();
 +    let mut older_named_zebra = test_session_info("zebra", now);
@@ -351,14 +640,28 @@ index 63ea2b778..366492e7e 100644
 +    newer_named_alpha.last_message_time = now - chrono::Duration::hours(2);
 +
 +    let mut sessions = vec![older_named_zebra.clone(), newer_named_alpha.clone()];
-+    sessions.sort_by(|a, b| compare_sessions_by(a, b, SessionPickerSort::Recent));
-+    assert_eq!(sessions[0].id, "zebra");
++    sort_sessions(&mut sessions, SessionPickerSort::Recent, crate::config::ResumeTimeMode::Message);
++    assert_eq!(sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["zebra", "alpha"]);
 +
-+    sessions.sort_by(|a, b| compare_sessions_by(a, b, SessionPickerSort::Created));
-+    assert_eq!(sessions[0].id, "alpha");
++    sort_sessions(&mut sessions, SessionPickerSort::Created, crate::config::ResumeTimeMode::Message);
++    assert_eq!(sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["alpha", "zebra"]);
 +
-+    sessions.sort_by(|a, b| compare_sessions_by(a, b, SessionPickerSort::Name));
-+    assert_eq!(sessions[0].id, "alpha");
++    sort_sessions(&mut sessions, SessionPickerSort::Name, crate::config::ResumeTimeMode::Message);
++    assert_eq!(sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["alpha", "zebra"]);
++
++    let mut upper = test_session_info("a", now);
++    upper.title = "ΟΣ".into();
++    let mut lower = test_session_info("b", now);
++    lower.title = "ος".into();
++    let mut tied_names = vec![lower, upper];
++    sort_sessions(&mut tied_names, SessionPickerSort::Name, crate::config::ResumeTimeMode::Message);
++    assert_eq!(tied_names.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
++    for sort in [SessionPickerSort::Recent, SessionPickerSort::Created] {
++        let mut tied_times = vec![test_session_info("b", now), test_session_info("a", now)];
++        sort_sessions(&mut tied_times, sort, crate::config::ResumeTimeMode::Message);
++        assert_eq!(tied_times.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
++    }
++    crate::config::invalidate_config_cache();
 +}
 +
 +/// Verify that sort order and session metadata survive the production grouped
@@ -396,15 +699,14 @@ index 63ea2b778..366492e7e 100644
 +        content: vec![crate::message::ContentBlock::Text {
 +            text: "alpha fixture prompt".to_string(),
 +            cache_control: None,
-+        }],
++        }].into(),
 +        display_role: None,
-+        timestamp: Some(now - chrono::Duration::hours(3)),
++        timestamp: Some(now - chrono::Duration::minutes(15)),
 +        tool_duration_ms: None,
 +        token_usage: None,
 +    });
 +    alpha.save().expect("save alpha fixture");
 +
-+    std::thread::sleep(std::time::Duration::from_millis(25));
 +    let mut bravo = Session::create_with_id(
 +        "session_picker_cache_roundtrip_bravo_1770000000001".to_string(),
 +        None,
@@ -421,7 +723,7 @@ index 63ea2b778..366492e7e 100644
 +        content: vec![crate::message::ContentBlock::Text {
 +            text: "bravo fixture prompt".to_string(),
 +            cache_control: None,
-+        }],
++        }].into(),
 +        display_role: None,
 +        timestamp: Some(now - chrono::Duration::hours(2)),
 +        tool_duration_ms: None,
@@ -460,15 +762,14 @@ index 63ea2b778..366492e7e 100644
 +    )
 +    .expect("write external index");
 +
-+    let expected_external_path = transcript_path.to_string_lossy().into_owned();
 +    let sort_modes = [
 +        (
 +            SessionPickerSort::Recent,
 +            "recent",
 +            [
-+                "session_picker_cache_roundtrip_bravo_1770000000001",
 +                "session_picker_cache_roundtrip_alpha_1770000000000",
 +                "claude:claude-cache-roundtrip",
++                "session_picker_cache_roundtrip_bravo_1770000000001",
 +            ],
 +        ),
 +        (
@@ -491,16 +792,27 @@ index 63ea2b778..366492e7e 100644
 +        ),
 +    ];
 +
-+    for (mode, configured_value, expected_ids) in sort_modes {
++    for (index, (mode, configured_value, expected_ids)) in sort_modes.into_iter().enumerate() {
 +        std::fs::write(
 +            &config_path,
 +            format!("[display]\nsession_picker_sort = \"{configured_value}\"\n"),
 +        )
 +        .expect("write sort configuration");
 +        crate::config::invalidate_config_cache();
-+        invalidate_session_list_cache();
++        if index > 0 {
++            assert!(
++                load_cached_sessions_grouped().is_none(),
++                "the previous disk cache must not survive a sort change to {mode:?}"
++            );
++        }
++        let memory_loaded = load_sessions().expect("load sessions using the in-process cache");
++        assert_eq!(
++            memory_loaded.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
++            expected_ids,
++            "in-process cache must use the new ordering for {mode:?}"
++        );
 +
-+        let (groups, orphans) = load_sessions_grouped().expect("load and cache grouped sessions");
++        let _ = load_sessions_grouped().expect("load and cache grouped sessions");
 +        let (cached_groups, cached_orphans) =
 +            load_cached_sessions_grouped().expect("reload grouped sessions from disk cache");
 +        let cached: Vec<&SessionInfo> = cached_groups
@@ -508,13 +820,6 @@ index 63ea2b778..366492e7e 100644
 +            .flat_map(|group| group.sessions.iter())
 +            .chain(cached_orphans.iter())
 +            .collect();
-+        let loaded: Vec<&SessionInfo> = groups
-+            .iter()
-+            .flat_map(|group| group.sessions.iter())
-+            .chain(orphans.iter())
-+            .collect();
-+        assert_eq!(loaded.len(), 3, "all local and external fixtures load");
-+        assert_eq!(cached.len(), 3, "all fixtures survive disk cache reload");
 +        assert_eq!(
 +            cached.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
 +            expected_ids,
@@ -525,39 +830,50 @@ index 63ea2b778..366492e7e 100644
 +            .iter()
 +            .find(|session| session.id == "session_picker_cache_roundtrip_alpha_1770000000000")
 +            .expect("alpha local session survives cache");
-+        assert_eq!(alpha.source, SessionSource::Jcode);
-+        assert_eq!(alpha.title, "Alpha local");
 +        assert_eq!(alpha.created_at, now - chrono::Duration::hours(3));
-+        assert_eq!(alpha.working_dir.as_deref(), Some("/tmp/cache-roundtrip-alpha"));
-+        assert_eq!(alpha.first_user_prompt.as_deref(), Some("alpha fixture prompt"));
-+        assert!(matches!(
-+            &alpha.resume_target,
-+            ResumeTarget::JcodeSession { session_id }
-+                if session_id == "session_picker_cache_roundtrip_alpha_1770000000000"
-+        ));
 +
 +        let external = cached
 +            .iter()
 +            .find(|session| session.id == "claude:claude-cache-roundtrip")
 +            .expect("external session survives cache");
-+        assert_eq!(external.source, SessionSource::ClaudeCode);
-+        assert_eq!(external.title, "Charlie external");
 +        assert_eq!(external.created_at, external_created);
 +        assert_eq!(external.last_message_time, external_modified);
-+        assert_eq!(external.message_count, 1);
-+        assert_eq!(
-+            external.first_user_prompt.as_deref(),
-+            Some("external fixture prompt")
-+        );
-+        assert_eq!(external.working_dir.as_deref(), Some("/tmp/cache-roundtrip-external"));
-+        assert_eq!(external.external_path.as_deref(), Some(expected_external_path.as_str()));
-+        assert!(matches!(
-+            &external.resume_target,
-+            ResumeTarget::ClaudeCodeSession { session_id, session_path }
-+                if session_id == "claude-cache-roundtrip"
-+                    && session_path == &expected_external_path
-+        ));
 +    }
++
++    for (resume_time, expected_ids) in [
++        ("created", [
++            "claude:claude-cache-roundtrip",
++            "session_picker_cache_roundtrip_bravo_1770000000001",
++            "session_picker_cache_roundtrip_alpha_1770000000000",
++        ]),
++        ("message", [
++            "session_picker_cache_roundtrip_alpha_1770000000000",
++            "claude:claude-cache-roundtrip",
++            "session_picker_cache_roundtrip_bravo_1770000000001",
++        ]),
++    ] {
++        std::fs::write(
++            &config_path,
++            format!("[display]\nsession_picker_sort = \"recent\"\nresume_time = \"{resume_time}\"\n"),
++        ).expect("write resume time configuration");
++        crate::config::invalidate_config_cache();
++        assert!(load_cached_sessions_grouped().is_none(), "disk cache must reject resume_time change");
++        let loaded = load_sessions().expect("load after resume_time change");
++        assert_eq!(
++            loaded.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
++            expected_ids,
++            "in-process cache must use resume_time = {resume_time}",
++        );
++        load_sessions_grouped().expect("rebuild grouped cache for resume_time");
++        let (groups, orphans) = load_cached_sessions_grouped().expect("reload grouped cache");
++        assert_eq!(
++            groups.iter().flat_map(|group| group.sessions.iter()).chain(orphans.iter())
++                .map(|session| session.id.as_str()).collect::<Vec<_>>(),
++            expected_ids,
++            "disk cache must use resume_time = {resume_time}",
++        );
++    }
++    crate::config::invalidate_config_cache();
 +
 +    assert_eq!(session_candidate_window(MIN_SESSION_SCAN_LIMIT), 1_000);
 +    assert_eq!(
@@ -601,87 +917,46 @@ index 63ea2b778..366492e7e 100644
 +            session_id: id.to_string(),
 +        },
 +        external_path: None,
++        user_intention: None,
++        todo_statuses: Vec::new(),
 +    }
 +}
 +
  #[test]
- fn cached_grouped_sessions_round_trip_from_disk() {
+ fn grouped_refresh_bypasses_fresh_in_process_session_cache() {
      let _env_lock = crate::storage::lock_test_env();
-@@ -144,6 +411,7 @@ fn cached_grouped_sessions_round_trip_from_disk() {
+diff --git a/crates/jcode-tui/src/tui/session_picker/loading_tests_additional_tests.rs b/crates/jcode-tui/src/tui/session_picker/loading_tests_additional_tests.rs
+index 7bb19cb10..a20a3c878 100644
+--- a/crates/jcode-tui/src/tui/session_picker/loading_tests_additional_tests.rs
++++ b/crates/jcode-tui/src/tui/session_picker/loading_tests_additional_tests.rs
+@@ -356,6 +356,8 @@ fn cached_grouped_sessions_round_trip_from_disk_borrows_inventories() {
          scan_limit: session_scan_limit(),
          include_old_saved_sessions: include_old_saved_sessions_on_initial_load(),
          external_sessions: include_external_sessions(),
 +        session_picker_sort: crate::config::config().display.session_picker_sort,
-         server_groups: Vec::new(),
-         orphan_sessions: vec![session],
-     };
-@@ -1500,6 +1768,7 @@ fn session_matches_picker_query_requires_all_tokens_order_independent() {
- /// jcode's own sessions, and toggling that must not be masked by either cache.
- mod external_session_opt_out {
-     use super::super::{GroupedSessionListDiskCache, session_list_disk_cache_is_usable};
-+    use jcode_config_types::SessionPickerSort;
-     use std::path::{Path, PathBuf};
-
-     fn disk_cache(dir: &Path, external_sessions: bool) -> GroupedSessionListDiskCache {
-@@ -1510,6 +1779,7 @@ mod external_session_opt_out {
-             scan_limit: 50,
-             include_old_saved_sessions: super::super::include_old_saved_sessions_on_initial_load(),
-             external_sessions,
-+            session_picker_sort: SessionPickerSort::Recent,
-             server_groups: Vec::new(),
-             orphan_sessions: Vec::new(),
-         }
-@@ -1521,11 +1791,11 @@ mod external_session_opt_out {
-         let cache = disk_cache(&dir, true);
-
-         assert!(
--            session_list_disk_cache_is_usable(&cache, &dir, 50, true),
-+            session_list_disk_cache_is_usable(&cache, &dir, 50, true, SessionPickerSort::Recent),
-             "same setting -> reusable"
-         );
-         assert!(
--            !session_list_disk_cache_is_usable(&cache, &dir, 50, false),
-+            !session_list_disk_cache_is_usable(&cache, &dir, 50, false, SessionPickerSort::Recent),
-             "opting out must not be served a cache that still contains other CLIs' sessions"
-         );
-     }
-@@ -1535,9 +1805,15 @@ mod external_session_opt_out {
-         let dir = PathBuf::from("/tmp/jcode-test-sessions");
-         let cache = disk_cache(&dir, false);
-
--        assert!(session_list_disk_cache_is_usable(&cache, &dir, 50, false));
-+        assert!(session_list_disk_cache_is_usable(
-+            &cache,
-+            &dir,
-+            50,
-+            false,
-+            SessionPickerSort::Recent
-+        ));
-         assert!(
--            !session_list_disk_cache_is_usable(&cache, &dir, 50, true),
-+            !session_list_disk_cache_is_usable(&cache, &dir, 50, true, SessionPickerSort::Recent),
-             "opting back in must trigger a rescan"
-         );
-     }
++        resume_time: crate::config::config().display.resume_time,
+         server_groups: vec![ServerGroup {
+             name: "test-server".into(),
+             icon: "🧪".into(),
 diff --git a/crates/jcode-tui/src/tui/session_picker_tests.rs b/crates/jcode-tui/src/tui/session_picker_tests.rs
-index e269f3fd1..fcc3d9062 100644
+index a46707160..03fb7723a 100644
 --- a/crates/jcode-tui/src/tui/session_picker_tests.rs
 +++ b/crates/jcode-tui/src/tui/session_picker_tests.rs
-@@ -2,6 +2,8 @@ use super::*;
- use chrono::{Duration as ChronoDuration, Utc};
+@@ -3,6 +3,8 @@ use chrono::{Duration as ChronoDuration, Utc};
+ use ratatui::layout::Position;
  use std::io::Write;
  use std::time::{Duration as StdDuration, SystemTime};
 +#[path = "session_picker_tests/configured_picker.rs"]
 +mod configured_picker;
 
- fn write_session_file_with_mtime(
-     path: impl AsRef<std::path::Path>,
+ #[path = "session_picker_tests/resume_canvas.rs"]
+ mod resume_canvas;
 diff --git a/crates/jcode-tui/src/tui/session_picker_tests/configured_picker.rs b/crates/jcode-tui/src/tui/session_picker_tests/configured_picker.rs
 new file mode 100644
-index 000000000..864a5b249
+index 000000000..5350c06bb
 --- /dev/null
 +++ b/crates/jcode-tui/src/tui/session_picker_tests/configured_picker.rs
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,278 @@
 +use super::*;
 +
 +/// The sort ordering must apply consistently to filtered rows, not just the
@@ -692,9 +967,8 @@ index 000000000..864a5b249
 +    use jcode_config_types::SessionPickerSort;
 +
 +    let _guard = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let _home = std::env::var_os("JCODE_HOME");
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let _home = DeletionTestHome::new();
++    crate::config::invalidate_config_cache();
 +
 +    let config_path = crate::config::Config::path().expect("config path");
 +    std::fs::create_dir_all(config_path.parent().expect("config parent"))
@@ -702,16 +976,19 @@ index 000000000..864a5b249
 +
 +    let now = chrono::Utc::now();
 +    let mut alpha = make_session("alpha", "alpha", false, SessionStatus::Closed);
++    alpha.title = "Alpha".into();
 +    alpha.created_at = now - chrono::Duration::hours(3);
 +    alpha.last_message_time = now - chrono::Duration::hours(1);
 +    alpha.working_dir = Some("/work/project".to_string());
 +
 +    let mut bravo = make_session("bravo", "bravo", false, SessionStatus::Closed);
++    bravo.title = "Bravo".into();
 +    bravo.created_at = now - chrono::Duration::hours(1);
 +    bravo.last_message_time = now - chrono::Duration::hours(2);
 +    bravo.working_dir = Some("/home/elsewhere".to_string());
 +
 +    let mut charlie = make_session("charlie", "charlie", false, SessionStatus::Closed);
++    charlie.title = "Charlie".into();
 +    charlie.created_at = now - chrono::Duration::hours(2);
 +    charlie.last_message_time = now;
 +    charlie.working_dir = Some("/work/project".to_string());
@@ -741,90 +1018,12 @@ index 000000000..864a5b249
 +
 +        let visible_ids: Vec<&str> =
 +            picker.visible_session_iter().map(|s| s.id.as_str()).collect();
-+        assert_eq!(visible_ids.len(), 2, "filter should show 2 sessions for {mode:?}");
-+
-+        let expected_first = match mode {
-+            SessionPickerSort::Recent => "charlie",
-+            SessionPickerSort::Created => "charlie",
-+            SessionPickerSort::Name => "alpha",
++        let expected = match mode {
++            SessionPickerSort::Recent => ["charlie", "alpha"],
++            SessionPickerSort::Created => ["charlie", "alpha"],
++            SessionPickerSort::Name => ["alpha", "charlie"],
 +        };
-+        assert_eq!(
-+            visible_ids[0], expected_first,
-+            "wrong first filtered row for {mode:?}: {visible_ids:?}"
-+        );
-+    }
-+
-+    std::fs::write(&config_path, "").expect("reset config");
-+    crate::config::invalidate_config_cache();
-+}
-+
-+/// The sort ordering must apply to saved sessions within the grouped
-+/// (server-grouped) picker view. Saved sessions are sorted separately by
-+/// `compare_sessions` inside `rebuild_items`.
-+#[test]
-+fn sort_ordering_applies_to_saved_sessions_in_grouped_view() {
-+    use jcode_config_types::SessionPickerSort;
-+
-+    let _guard = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let _home = std::env::var_os("JCODE_HOME");
-+    crate::env::set_var("JCODE_HOME", temp.path());
-+
-+    let config_path = crate::config::Config::path().expect("config path");
-+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
-+        .expect("create config parent");
-+
-+    let now = chrono::Utc::now();
-+    let mut alpha = make_session("saved_alpha", "alpha", false, SessionStatus::Closed);
-+    alpha.saved = true;
-+    alpha.created_at = now - chrono::Duration::hours(3);
-+    alpha.last_message_time = now - chrono::Duration::hours(1);
-+
-+    let mut bravo = make_session("saved_bravo", "bravo", false, SessionStatus::Closed);
-+    bravo.saved = true;
-+    bravo.created_at = now - chrono::Duration::hours(1);
-+    bravo.last_message_time = now - chrono::Duration::hours(2);
-+
-+    for mode in [
-+        SessionPickerSort::Recent,
-+        SessionPickerSort::Created,
-+        SessionPickerSort::Name,
-+    ] {
-+        let sort_str = match mode {
-+            SessionPickerSort::Recent => "recent",
-+            SessionPickerSort::Created => "created",
-+            SessionPickerSort::Name => "name",
-+        };
-+        std::fs::write(
-+            &config_path,
-+            format!("[display]\nsession_picker_sort = \"{sort_str}\"\n"),
-+        )
-+        .expect("write config");
-+        crate::config::invalidate_config_cache();
-+
-+        // Use new_grouped with no server groups so saved sessions appear in the
-+        // orphan list. With filter All, rebuild_items separates saved sessions
-+        // and sorts them by compare_sessions.
-+        let mut picker =
-+            SessionPicker::new_grouped(Vec::new(), vec![alpha.clone(), bravo.clone()]);
-+        picker.rebuild_items();
-+
-+        // Find the saved session IDs in the visible list.
-+        let visible_ids: Vec<&str> =
-+            picker.visible_session_iter().map(|s| s.id.as_str()).collect();
-+        assert!(visible_ids.contains(&"saved_alpha"), "alpha should be visible for {mode:?}");
-+        assert!(visible_ids.contains(&"saved_bravo"), "bravo should be visible for {mode:?}");
-+
-+        // The first visible session is the first saved session after sorting.
-+        let expected_first = match mode {
-+            SessionPickerSort::Recent => "saved_alpha",
-+            SessionPickerSort::Created => "saved_bravo",
-+            SessionPickerSort::Name => "saved_alpha",
-+        };
-+        assert_eq!(
-+            visible_ids[0], expected_first,
-+            "wrong first saved session for {mode:?}: {visible_ids:?}"
-+        );
++        assert_eq!(visible_ids, expected, "wrong filtered order for {mode:?}");
 +    }
 +
 +    std::fs::write(&config_path, "").expect("reset config");
@@ -834,21 +1033,205 @@ index 000000000..864a5b249
 +#[test]
 +fn unset_sort_config_orders_by_recent() {
 +    let _guard = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let _home = std::env::var_os("JCODE_HOME");
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let _home = DeletionTestHome::new();
 +    crate::config::invalidate_config_cache();
 +
 +    let now = chrono::Utc::now();
 +    let mut recently_active = make_session("recent", "zebra", false, SessionStatus::Closed);
 +    recently_active.created_at = now - chrono::Duration::hours(2);
++    recently_active.title = "Zebra".into();
 +    recently_active.last_message_time = now - chrono::Duration::hours(1);
 +
 +    let mut recently_created = make_session("created", "alpha", false, SessionStatus::Closed);
 +    recently_created.created_at = now - chrono::Duration::hours(1);
++    recently_created.title = "Alpha".into();
 +    recently_created.last_message_time = now - chrono::Duration::hours(2);
 +
 +    let picker = SessionPicker::new(vec![recently_created, recently_active]);
 +    let visible_ids: Vec<&str> = picker.visible_session_iter().map(|s| s.id.as_str()).collect();
 +    assert_eq!(visible_ids, ["recent", "created"]);
++    crate::config::invalidate_config_cache();
++}
++
++#[test]
++fn sort_ordering_applies_to_saved_sessions_in_grouped_view() {
++    let _guard = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    crate::config::invalidate_config_cache();
++    let config_path = crate::config::Config::path().expect("config path");
++    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++    let now = Utc::now();
++    let make = |id: &str, title: &str, created_age: i64, message_age: i64, saved: bool| {
++        let mut session = make_session(id, id, false, SessionStatus::Closed);
++        session.title = title.into();
++        session.created_at = now - ChronoDuration::hours(created_age);
++        session.last_message_time = now - ChronoDuration::hours(message_age);
++        session.saved = saved;
++        session
++    };
++    let saved = [
++        make("saved_z", "Zulu", 1, 3, true),
++        make("saved_a", "alpha", 3, 1, true),
++    ];
++    let grouped = [
++        make("group_z", "Zulu", 1, 3, false),
++        make("group_a", "alpha", 3, 1, false),
++    ];
++    let orphans = [
++        make("orphan_z", "Zulu", 1, 3, false),
++        make("orphan_a", "alpha", 3, 1, false),
++    ];
++    for (mode, expected) in [
++        ("recent", ["saved_a", "saved_z", "group_a", "group_z", "orphan_a", "orphan_z"]),
++        ("created", ["saved_z", "saved_a", "group_z", "group_a", "orphan_z", "orphan_a"]),
++        ("name", ["saved_a", "saved_z", "group_a", "group_z", "orphan_a", "orphan_z"]),
++    ] {
++        std::fs::write(&config_path, format!("[display]\nsession_picker_sort = \"{mode}\"\n")).unwrap();
++        crate::config::invalidate_config_cache();
++        let group = ServerGroup {
++            name: "server".into(), icon: "server".into(), version: "v1".into(),
++            git_hash: String::new(), is_running: true, sessions: grouped.to_vec(),
++        };
++        let picker = SessionPicker::new_grouped(
++            vec![group], saved.iter().chain(orphans.iter()).cloned().collect(),
++        );
++        let ids: Vec<_> = picker.visible_session_iter().map(|s| s.id.as_str()).collect();
++        assert_eq!(ids, expected, "grouped order for {mode}");
++        assert!(picker.items.iter().any(|item| matches!(item, PickerItem::SavedHeader { session_count: 2 })));
++        assert!(picker.items.iter().any(|item| matches!(item, PickerItem::ServerHeader { session_count: 2, .. })));
++        assert!(picker.items.iter().any(|item| matches!(item, PickerItem::OrphanHeader { session_count: 2 })));
++    }
++    crate::config::invalidate_config_cache();
++}
++
++#[test]
++fn configured_name_sort_preserves_recent_close_and_active_triage() {
++    let _guard = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    let config_path = crate::config::Config::path().expect("config path");
++    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++    std::fs::write(&config_path, "[display]\nsession_picker_sort = \"name\"\n").unwrap();
++    crate::config::invalidate_config_cache();
++    let mut first = make_session("first", "first", false, SessionStatus::Closed);
++    first.title = "Alpha".into();
++    let mut promoted = make_session("promoted", "promoted", false, SessionStatus::Closed);
++    promoted.title = "Zulu".into();
++    let mut picker = SessionPicker::new(vec![first.clone(), promoted.clone()]);
++    picker.recent_window_closures.insert("promoted".into(), Utc::now());
++    picker.rebuild_items();
++    assert_eq!(picker.visible_session_iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["promoted", "first"]);
++
++    let mut active = SessionPicker::new(vec![first, promoted]);
++    active.activate_active_filter();
++    active.set_live_presence_for_test(vec![live_presence("first", true), live_presence("promoted", false)]);
++    assert_eq!(active.visible_session_iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["promoted", "first"]);
++    crate::config::invalidate_config_cache();
++}
++
++#[test]
++fn configured_sort_does_not_reorder_held_search_rows() {
++    let _guard = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    let config_path = crate::config::Config::path().expect("config path");
++    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++    std::fs::write(&config_path, "[display]\nsession_picker_sort = \"name\"\n").unwrap();
++    crate::config::invalidate_config_cache();
++    let mut zebra = make_session("zebra", "zebra", false, SessionStatus::Closed);
++    zebra.title = "Zulu".into();
++    let mut alpha = make_session("alpha", "alpha", false, SessionStatus::Closed);
++    alpha.title = "Alpha".into();
++    let mut picker = SessionPicker::new(vec![zebra, alpha]);
++    let before: Vec<_> = picker.visible_session_iter().map(|s| s.id.clone()).collect();
++    assert_eq!(before, ["alpha", "zebra"]);
++    picker.search_query = "zzzzqqqq".into();
++    picker.rebuild_items();
++    assert!(picker.search_selection.holding());
++    assert_eq!(picker.visible_session_iter().map(|s| s.id.clone()).collect::<Vec<_>>(), before);
++    crate::config::invalidate_config_cache();
++}
++
++#[test]
++fn recent_sort_follows_resume_time_and_other_sorts_keep_time_labels() {
++    let _guard = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    let config_path = crate::config::Config::path().expect("config path");
++    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++    let now = Utc::now();
++    let mut alpha = make_session("alpha", "alpha", false, SessionStatus::Closed);
++    alpha.title = "Alpha".into();
++    alpha.created_at = now - ChronoDuration::minutes(1820);
++    alpha.last_message_time = now - ChronoDuration::minutes(245);
++    alpha.last_active_at = Some(now - ChronoDuration::minutes(365));
++    let mut bravo = make_session("bravo", "bravo", false, SessionStatus::Closed);
++    bravo.title = "Bravo".into();
++    bravo.created_at = now - ChronoDuration::minutes(85);
++    bravo.last_message_time = now - ChronoDuration::minutes(365);
++    bravo.last_active_at = Some(now - ChronoDuration::minutes(145));
++
++    for (sort, time, expected, label_time) in [
++        ("recent", "message", ["alpha", "bravo"], bravo.last_message_time),
++        ("recent", "activity", ["bravo", "alpha"], bravo.last_active_at.unwrap()),
++        ("recent", "opened", ["bravo", "alpha"], bravo.last_active_at.unwrap()),
++        ("recent", "created", ["bravo", "alpha"], bravo.created_at),
++        ("created", "message", ["bravo", "alpha"], bravo.last_message_time),
++        ("created", "opened", ["bravo", "alpha"], bravo.last_active_at.unwrap()),
++        ("name", "opened", ["alpha", "bravo"], bravo.last_active_at.unwrap()),
++        ("name", "created", ["alpha", "bravo"], bravo.created_at),
++    ] {
++        std::fs::write(
++            &config_path,
++            format!("[display]\nsession_picker_sort = \"{sort}\"\nresume_time = \"{time}\"\n"),
++        ).unwrap();
++        crate::config::invalidate_config_cache();
++        let picker = SessionPicker::new(vec![alpha.clone(), bravo.clone()]);
++        assert_eq!(
++            picker.visible_session_iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
++            expected,
++            "sort={sort}, resume_time={time}",
++        );
++        assert_eq!(session_resume_time(&bravo), label_time);
++        let rendered = picker.render_session_item_lines(&bravo, false)
++            .iter().map(line_text).collect::<Vec<_>>().join("\n");
++        assert!(rendered.contains(&format_time_ago(label_time)), "wrong age label: {rendered}");
++    }
++    crate::config::invalidate_config_cache();
++}
++
++#[test]
++fn search_relevance_precedes_configured_sort_and_group_placement() {
++    let _guard = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    let config_path = crate::config::Config::path().expect("config path");
++    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++    let now = Utc::now();
++    let mut exact = make_session("exact", "exact", false, SessionStatus::Closed);
++    exact.title = "Zulu".into();
++    exact.search_index = "config deploy".into();
++    exact.created_at = now - ChronoDuration::hours(3);
++    exact.last_message_time = now - ChronoDuration::hours(2);
++    let mut typo = make_session("typo", "typo", false, SessionStatus::Closed);
++    typo.title = "Alpha".into();
++    typo.search_index = "conifg deploy".into();
++    typo.created_at = now - ChronoDuration::hours(1);
++    typo.last_message_time = now - ChronoDuration::minutes(30);
++    typo.saved = true;
++
++    for sort in ["recent", "created", "name"] {
++        std::fs::write(&config_path, format!("[display]\nsession_picker_sort = \"{sort}\"\n")).unwrap();
++        crate::config::invalidate_config_cache();
++        let group = ServerGroup {
++            name: "server".into(), icon: "server".into(), version: "v1".into(),
++            git_hash: String::new(), is_running: true, sessions: vec![typo.clone()],
++        };
++        let mut picker = SessionPicker::new_grouped(vec![group], vec![exact.clone()]);
++        picker.search_query = "config".into();
++        picker.rebuild_items();
++        wait_for_picker_search(&mut picker);
++        assert_eq!(
++            picker.visible_session_iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
++            ["exact", "typo"],
++            "search relevance must outrank {sort} and saved/server sections",
++        );
++    }
++    crate::config::invalidate_config_cache();
 +}

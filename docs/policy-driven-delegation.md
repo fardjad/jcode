@@ -43,7 +43,10 @@ dispatch_worker_panes = true
 ```
 
 The default is off. Supported Herdr and tmux clients open an unfocused,
-read-only TUI pane for each dispatch worker and each bounded `extract` worker.
+read-only TUI pane for each dispatch worker, bounded `extract` worker, and
+headless or in-process swarm worker (including workers started from background
+task callbacks or `codemode`). Multiplexer metadata is resolved from the
+calling session's client connection or its parent session chain.
 Each pane renders the worker's live assistant output, reasoning, tool intents,
 and inline file diffs rather than an interactive session. The pane closes
 automatically when its worker finishes, blocks, or stops; closing a pane early
@@ -134,10 +137,12 @@ points to it. If saving fails, the runtime returns a bounded failure instead of
 exposing the payload or claiming it was saved.
 
 Extraction is read-only and limited to exact named inputs. It cannot run
-commands or create child workers. Descriptor-based exact-file checks have Linux
-and macOS implementations. Linux has validation evidence; macOS runtime is
-untested. Extraction is disabled on Windows, where verified descriptor reads
-are not available.
+commands or create child workers. Descriptor-based exact-file checks are
+available on Linux and macOS; extraction is disabled on Windows.
+
+Prepared replays and restored extraction sessions require the original input
+identities. Replaced files and older records without trusted identities are
+rejected; start a new extraction to authorize the current files.
 
 ## Deployment status
 

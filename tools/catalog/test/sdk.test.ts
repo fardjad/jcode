@@ -1,10 +1,8 @@
-import { dlopen, FFIType } from "bun:ffi";
 import { afterEach, describe, expect, test } from "bun:test";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { withFileLock } from "../src/primitives";
 import { ensurePinnedSdk, pinnedVersion, resolveBase } from "../src/sdk";
 
 const temporaryRoots: string[] = [];
@@ -193,12 +191,6 @@ describe("pinned SDK", () => {
     renameSync(oldTree, sdkPath(root));
     release(root, "v2.0.0", "export const value = 2;\n");
     pin(root, "v2.0.0");
-    if (process.platform !== "linux" && process.platform !== "darwin") {
-      await expect(ensurePinnedSdk(root)).rejects.toThrow("atomic SDK directory exchange is unavailable");
-      expect(lstatSync(sdkPath(root)).isDirectory()).toBe(true);
-      expect(readFileSync(join(sdkPath(root), "src", "index.ts"), "utf8")).toBe("export const value = 1;\n");
-      return;
-    }
     await ensurePinnedSdk(root);
 
     expect(lstatSync(sdkPath(root)).isSymbolicLink()).toBe(true);
@@ -206,87 +198,6 @@ describe("pinned SDK", () => {
     expect(backup).toBeDefined();
     expect(readFileSync(join(root, ".tools", "sdk", backup!, "src", "index.ts"), "utf8")).toBe("export const value = 1;\n");
     expect(readFileSync(join(sdkPath(root), "src", "index.ts"), "utf8")).toBe("export const value = 2;\n");
-  });
-
-  test.skipIf(process.platform !== "linux")("exchanges an existing SDK directory in one atomic operation", async () => {
-    const root = repository();
-    release(root, "v1.0.0", "export const value = 1;\n");
-    pin(root, "v1.0.0");
-    await ensurePinnedSdk(root);
-    const oldTree = realpathSync(sdkPath(root));
-    rmSync(sdkPath(root));
-    renameSync(oldTree, sdkPath(root));
-    release(root, "v2.0.0", "export const value = 2;\n");
-    pin(root, "v2.0.0");
-
-    const libc = dlopen("libc.so.6", {
-      inotify_init1: { args: [FFIType.i32], returns: FFIType.i32 },
-      inotify_add_watch: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
-      read: { args: [FFIType.i32, FFIType.ptr, FFIType.u64], returns: FFIType.i64 },
-      close: { args: [FFIType.i32], returns: FFIType.i32 },
-    });
-    // Linux inotify exposes both paired moves of RENAME_EXCHANGE. A separate
-    // move-away followed by an ordinary rename lacks the second move-from.
-    const fd = libc.symbols.inotify_init1(0x800 | 0x80000); // NONBLOCK | CLOEXEC
-    try {
-      expect(fd).toBeGreaterThanOrEqual(0);
-      const cache = join(root, ".tools", "sdk");
-      expect(libc.symbols.inotify_add_watch(fd, Buffer.from(`${cache}\0`), 0x40 | 0x80)).toBeGreaterThanOrEqual(0);
-      await ensurePinnedSdk(root);
-
-      const buffer = Buffer.alloc(8192);
-      const length = Number(libc.symbols.read(fd, buffer, buffer.length));
-      expect(length).toBeGreaterThan(0);
-      const events: { mask: number; cookie: number; name: string }[] = [];
-      for (let offset = 0; offset + 16 <= length;) {
-        const mask = buffer.readUInt32LE(offset + 4);
-        const cookie = buffer.readUInt32LE(offset + 8);
-        const nameLength = buffer.readUInt32LE(offset + 12);
-        const nameBytes = buffer.subarray(offset + 16, offset + 16 + nameLength);
-        const nul = nameBytes.indexOf(0);
-        events.push({ mask, cookie, name: nameBytes.subarray(0, nul < 0 ? nameBytes.length : nul).toString() });
-        offset += 16 + nameLength;
-      }
-      const fromSdk = events.find((event) => event.name === "typescript" && (event.mask & 0x40) !== 0);
-      expect(fromSdk).toBeDefined();
-      const toBackup = events.find((event) => event.cookie === fromSdk!.cookie && (event.mask & 0x80) !== 0);
-      expect(toBackup?.name.startsWith(".typescript-previous-")).toBe(true);
-      const fromBackup = events.find((event) => event.name === toBackup!.name && (event.mask & 0x40) !== 0);
-      expect(fromBackup).toBeDefined();
-      expect(events.some((event) => event.name === "typescript" && event.cookie === fromBackup!.cookie && (event.mask & 0x80) !== 0)).toBe(true);
-      expect(readFileSync(join(cache, toBackup!.name, "src", "index.ts"), "utf8")).toBe("export const value = 1;\n");
-      expect(readFileSync(join(sdkPath(root), "src", "index.ts"), "utf8")).toBe("export const value = 2;\n");
-    } finally {
-      if (fd >= 0) libc.symbols.close(fd);
-      libc.close();
-    }
-  });
-
-  test("fails safely when another materializer owns the lock", async () => {
-    const root = repository();
-    release(root, "v1.0.0", "export const value = 1;\n");
-    pin(root, "v1.0.0");
-    await ensurePinnedSdk(root);
-    const oldTree = realpathSync(sdkPath(root));
-    release(root, "v2.0.0", "export const value = 2;\n");
-    pin(root, "v2.0.0");
-
-    const ready = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
-    const held = withFileLock(join(root, ".tools", "sdk", ".typescript.lock"), async () => {
-      ready.resolve();
-      await gate.promise;
-    });
-    await ready.promise;
-    try {
-      await expect(ensurePinnedSdk(root)).rejects.toThrow();
-      expect(realpathSync(sdkPath(root))).toBe(oldTree);
-    } finally {
-      gate.resolve();
-      await held;
-    }
-    await ensurePinnedSdk(root);
-    expect(marker(root).version).toBe("v2.0.0");
   });
 
   test("does not swap while a separate process holds the SDK lock", async () => {

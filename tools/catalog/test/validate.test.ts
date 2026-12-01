@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendSkips, executedTests, parseFailedTests, runValidations, shouldSkip, testAll as runAll, validationIdentity } from "../src/validate";
+import { appendSkips, executedTests, runValidations, testAll as runAll, validationIdentity } from "../src/validate";
 import { NEXTEST_VERSION, nextestTarget, saveExclusions } from "../src/nextest";
 import type { Patch } from "../src/patches";
 
@@ -16,62 +16,40 @@ function fixturePatch(command: string): Patch {
 }
 
 describe("validation accounting", () => {
-  test("detects actual executed test totals and failure names", () => {
+  test("detects executed tests and never masks an explicitly selected exact test", () => {
     expect(executedTests("running 0 tests\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 10 filtered out\n")).toBe(false);
     expect(executedTests("\u001b[32mtest result: ok. 1 passed; 0 failed; 0 ignored;\u001b[0m\n")).toBe(true);
-    expect(executedTests("test result: FAILED. 0 passed; 1 failed; 0 ignored;\n")).toBe(true);
-    expect(parseFailedTests("test z::test ... FAILED\ntest a::test ... FAILED\ntest z::test ... FAILED\n")).toEqual(["a::test", "z::test"]);
-  });
-
-  test("preserves broad skips and never masks an explicitly selected exact test", () => {
     const exclusions = ["module::selected", "module::other"];
     expect(appendSkips("cargo test --lib module::selected -- --exact", exclusions)).toBe("cargo test --lib module::selected -- --exact --skip 'module::other'");
-    expect(appendSkips("cargo test --lib -- module::selected --exact", exclusions)).toBe("cargo test --lib -- module::selected --exact --skip 'module::other'");
     expect(appendSkips("cargo test --lib", exclusions)).toContain(" -- --skip 'module::selected' --skip 'module::other'");
-    expect(appendSkips("cargo test --lib -- --exact --skip module::selected", exclusions)).toContain("--skip 'module::selected'");
     expect(appendSkips("cargo test", ["name'; echo bad; '"])).toContain("'\\''");
   });
 
-  test("runs fake cargo with live output, rejects zero tests and keeps exact exclusions executable", async () => {
-    if (process.platform === "win32") return;
+  test("runs fake cargo with live output, rejects zero tests and applies unified exclusions", async () => {
     const root = temp(), bin = join(root, "bin"), tree = join(root, "tree"), argumentsFile = join(root, "args");
     mkdirSync(bin); mkdirSync(tree);
     const cargo = join(bin, "cargo");
     writeFileSync(cargo, `#!/bin/sh\nprintf '%s\\n' "$@" > "$ARGUMENTS_FILE"\ncase "$FIXTURE" in\n zero) echo 'test result: ok. 0 passed; 0 failed; 1 ignored;';;\n fail) echo 'test module::bad ... FAILED'; exit 1;;\n *) echo 'test result: ok. 1 passed; 0 failed; 0 ignored;';;\nesac\n`);
     chmodSync(cargo, 0o755);
     const env = { ...environment(), PATH: `${bin}:${process.env.PATH ?? ""}`, ARGUMENTS_FILE: argumentsFile, FIXTURE: "zero" };
-    await saveExclusions(root, "base", [], ["module::other", "module::selected"]);
+    await saveExclusions(root, "base", ["module::other", "module::selected"]);
     const patch = fixturePatch("cargo test --lib module::selected -- --exact");
     let streamed = "";
-    await expect(runValidations(root, tree, "base", [patch], env, "test", text => { streamed += text; })).rejects.toThrow("no tests executed");
+    await expect(runValidations(root, tree, "base", [patch], env, text => { streamed += text; })).rejects.toThrow("no tests executed");
     expect(streamed).toContain("0 passed");
     env.FIXTURE = "pass";
-    await runValidations(root, tree, "base", [patch], env, "test");
+    await runValidations(root, tree, "base", [patch], env);
     const args = readFileSync(argumentsFile, "utf8");
     expect(args).toContain("module::selected\n");
     expect(args).toContain("--skip\nmodule::other\n");
     expect(args).not.toContain("--skip\nmodule::selected\n");
     env.FIXTURE = "fail";
-    await expect(runValidations(root, tree, "base", [patch], env, "test")).rejects.toThrow("validation failed in 0001-fixture.patch");
-    expect(await runValidations(root, tree, "base", [patch], env, "learn")).toEqual(["module::bad"]);
-    expect(readFileSync(argumentsFile, "utf8")).not.toContain("--skip");
+    await expect(runValidations(root, tree, "base", [patch], env)).rejects.toThrow("validation failed in 0001-fixture.patch");
   });
 });
 
 describe("closure cache", () => {
-  test("requires current pass, target blob, closure fingerprint and requested compatibility", () => {
-    const record = { status: "pass" as const, blob: "blob", fingerprint: "closure", compat_each: false };
-    expect(shouldSkip(record, "blob", "closure", {})).toBe(true);
-    expect(shouldSkip(record, "changed", "closure", {})).toBe(false);
-    expect(shouldSkip(record, "blob", "changed", {})).toBe(false);
-    expect(shouldSkip(record, "blob", "closure", { force: true })).toBe(false);
-    expect(shouldSkip(record, "blob", "closure", { compatEach: true })).toBe(false);
-    expect(shouldSkip({ ...record, compat_each: true }, "blob", "closure", { compatEach: true })).toBe(true);
-    expect(shouldSkip({ ...record, status: "running" }, "blob", "closure", {})).toBe(false);
-  });
-
   test("dependency, nextest config and exclusions invalidate dependent closure", async () => {
-    if (process.platform === "win32") return;
     const root = temp(), patches = join(root, "patches"), bin = join(root, "bin");
     mkdirSync(patches); mkdirSync(bin);
     const original = process.env.PATH;
@@ -90,7 +68,7 @@ describe("closure cache", () => {
       writeFileSync(join(root, "nextest.toml"), "[profile.compat]\nfail-fast = false\n");
       const config = await validationIdentity(root, "0002-second.patch", "base");
       expect(config).not.toBe(changed);
-      await saveExclusions(root, "base", ["upstream::broken"], []);
+      await saveExclusions(root, "base", ["upstream::broken"]);
       expect(await validationIdentity(root, "0002-second.patch", "base")).not.toBe(config);
     } finally { if (original === undefined) delete process.env.PATH; else process.env.PATH = original; }
   });

@@ -1,4 +1,3 @@
-import { dlopen, FFIType, read as ffiRead } from "bun:ffi";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -104,61 +103,10 @@ function ensureSdkDependencies(root: string, directory: string): void {
 }
 
 
-type Exchange = {
-  swap: (from: Uint8Array, to: Uint8Array) => number;
-  errno: () => number | null;
-};
-
-// Keep the native library loaded for the lifetime of its function pointers.
-let nativeExchange: Exchange | undefined;
-
-function exchangeSdkPaths(from: string, to: string): void {
-  if (!nativeExchange) {
-    if (process.platform !== "linux" && process.platform !== "darwin") {
-      throw new Error(`atomic SDK directory exchange is unavailable on ${process.platform}; existing SDK preserved`);
-    }
-    try {
-      if (process.platform === "linux") {
-        const libc = dlopen("libc.so.6", {
-          renameat2: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
-          __errno_location: { args: [], returns: FFIType.ptr },
-        });
-        nativeExchange = {
-          // AT_FDCWD = -100, RENAME_EXCHANGE = 2.
-          swap: (a, b) => libc.symbols.renameat2(-100, a, -100, b, 2),
-          errno: () => {
-            const address = libc.symbols.__errno_location();
-            return address === null ? null : ffiRead.i32(address);
-          },
-        };
-      } else {
-        const libc = dlopen("/usr/lib/libSystem.B.dylib", {
-          renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
-          __error: { args: [], returns: FFIType.ptr },
-        });
-        nativeExchange = {
-          // RENAME_SWAP = 2.
-          swap: (a, b) => libc.symbols.renamex_np(a, b, 2),
-          errno: () => {
-            const address = libc.symbols.__error();
-            return address === null ? null : ffiRead.i32(address);
-          },
-        };
-      }
-    } catch (error) {
-      throw new Error(`atomic SDK directory exchange is unavailable on ${process.platform}; existing SDK preserved`, { cause: error });
-    }
-  }
-  if (nativeExchange.swap(Buffer.from(`${from}\0`), Buffer.from(`${to}\0`)) !== 0) {
-    throw new Error(`atomic SDK directory exchange failed (errno ${nativeExchange.errno()}); existing SDK preserved`);
-  }
-}
-
 /**
  * Materialize the pinned SDK without needing a patched worktree. Published SDK
  * directories are retained because another process may still be importing from
- * their real paths. Pointer replacement and physical-directory migration are
- * atomic; an unsupported directory exchange fails without touching the old SDK.
+ * their real paths.
  */
 export async function ensurePinnedSdk(root: string): Promise<string> {
   root = resolve(root);
@@ -181,7 +129,7 @@ export async function ensurePinnedSdk(root: string): Promise<string> {
     const tree = join(work, "tree");
     const archive = join(work, "source.tar");
     const target = join(cache, `.typescript-${randomUUID()}`);
-    const link = join(cache, `.typescript-previous-${randomUUID()}`);
+    const link = join(cache, `.typescript-link-${randomUUID()}`);
     let published = false;
     let targetCreated = false;
     let linkCreated = false;
@@ -195,7 +143,6 @@ export async function ensurePinnedSdk(root: string): Promise<string> {
       ensureSdkDependencies(root, tree);
       await atomicWrite(join(tree, MARKER), `${JSON.stringify({ version, commit }, null, 2)}\n`);
 
-      // Do not publish a stale extraction if the pin or its ref changed while building.
       if (pinnedVersion(root) !== version || resolveRelease(root, version, false) !== commit) {
         throw new Error("SDK version or upstream ref changed during materialization");
       }
@@ -204,12 +151,10 @@ export async function ensurePinnedSdk(root: string): Promise<string> {
       targetCreated = true;
       symlinkSync(basename(target), link, "dir");
       linkCreated = true;
-      if (existsSync(destination) && lstatSync(destination).isDirectory()) {
-        // Exchange in one syscall: the old physical tree remains at `link`.
-        exchangeSdkPaths(destination, link);
-      } else {
-        renameSync(link, destination);
+      if (existsSync(destination) && !lstatSync(destination).isSymbolicLink()) {
+        renameSync(destination, join(cache, `.typescript-previous-${randomUUID()}`));
       }
+      renameSync(link, destination);
       published = true;
       return destination;
     } finally {

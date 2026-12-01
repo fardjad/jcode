@@ -14,7 +14,7 @@
 type = "openai-compatible"
 url = "https://api.example.com/v1"
 # Provider-native fallback model for any role omitted from [models].
-model = "REPLACE_WITH_YOUR_MODEL"
+model = "openai/gpt-6-luna"
 api_key = "REPLACE_WITH_YOUR_API_KEY"
 auth = "bearer"
 # For header authentication (for example an Anthropic-compatible endpoint):
@@ -24,17 +24,17 @@ auth = "bearer"
 [models]
 # Usual routing: Sol coordinates and judges; Luna runs the swarm.
 # This example uses OpenRouter-style vendor-qualified model IDs.
-coordinator = "openai/gpt-6.1-sol"
+coordinator = "openai/gpt-6-luna"
 swarm = "openai/gpt-6-luna"
-judge = "openai/gpt-6.1-sol"
+judge = "openai/gpt-6.2-sol"
 # Accepted for compatibility; continuation is deterministic, not model-driven.
 # simulator = "openai/gpt-6.1-sol"
 
 # Optional per-blueprint overrides; keys must match discovered worker names.
 [worker_models]
 routine = "openai/gpt-6-luna"
-advanced = "openai/gpt-6.1-terra"
-expert = "anthropic/claude-opus-5-5"
+advanced = "openai/gpt-6-luna"
+expert = "openai/gpt-6-luna"
 
 [limits]
 # Usual budgets for scenarios without their own overrides.

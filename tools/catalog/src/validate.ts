@@ -10,50 +10,18 @@ import { prepareWorktree } from "./worktree";
 import { exclusionsPath, loadExclusions, NEXTEST_VERSION, runCommand, runNextest, saveExclusions, type Output } from "./nextest";
 import { isRustTest } from "./metadata";
 
-function shellWords(command: string): string[] {
-  const words: string[] = [];
-  let word = "", quote = "", started = false;
-  for (let i = 0; i < command.length; i++) {
-    const char = command[i]!;
-    if (!quote && /\s/.test(char)) {
-      if (started) { words.push(word); word = ""; started = false; }
-    } else if (char === "\\" && quote !== "'") {
-      if (++i >= command.length) throw new Error(`invalid command quoting: ${command}`);
-      word += command[i]!; started = true;
-    } else if ((char === "'" || char === '"') && (!quote || quote === char)) {
-      quote = quote ? "" : char; started = true;
-    } else { word += char; started = true; }
-  }
-  if (quote) throw new Error(`invalid command quoting: ${command}`);
-  if (started) words.push(word);
-  return words;
-}
-
-export function parseFailedTests(output: string): string[] {
-  return [...new Set([...output.replace(/\x1b\[[0-9;]*m/g, "").matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)].map(match => match[1]!))].sort();
-}
-
 export function executedTests(output: string): boolean {
   return [...output.replace(/\x1b\[[0-9;]*m/g, "").matchAll(/^test result: \S+\. (\d+) passed; (\d+) failed;/gm)]
     .some(match => Number(match[1]) + Number(match[2]) > 0);
 }
 
 export function appendSkips(command: string, exclusions: string[]): string {
-  const args = shellWords(command);
-  const delimiter = args.indexOf("--");
-  const selected = new Set<string>();
-  if (delimiter !== -1 && args.slice(delimiter + 1).includes("--exact")) {
-    const valueOptions = new Set(["-p", "--package", "--exclude", "--manifest-path", "--features", "--target", "--target-dir", "--profile", "-j", "--jobs", "--color", "--config", "--lockfile-path", "--bin", "--example", "--test", "--bench", "--message-format", "--artifact-dir", "--skip", "--test-threads", "--logfile", "--format", "--shuffle-seed"]);
-    let skip = false;
-    for (const arg of args.slice(2)) {
-      if (skip) { skip = false; continue; }
-      if (valueOptions.has(arg)) { skip = true; continue; }
-      if (!arg.startsWith("-") && arg.includes("::")) selected.add(arg);
-    }
-  }
-  const remaining = exclusions.filter(name => !selected.has(name));
+  const hasDelimiter = /\s--(?:\s|$)/.test(command);
+  const exact = hasDelimiter && /(?:^|\s)--exact(?:\s|$)/.test(command);
+  const tokens = exact ? new Set(command.split(/\s+/).map(t => t.replace(/^['"]|['"]$/g, ""))) : undefined;
+  const remaining = exclusions.filter(name => !tokens?.has(name));
   const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
-  return command + (remaining.length ? `${delimiter < 0 ? " --" : ""}${remaining.map(name => ` --skip ${quote(name)}`).join("")}` : "");
+  return command + (remaining.length ? `${hasDelimiter ? "" : " --"}${remaining.map(name => ` --skip ${quote(name)}`).join("")}` : "");
 }
 
 function git(worktree: string, args: string[]): string {
@@ -67,26 +35,19 @@ function assertClean(worktree: string, base?: string): void {
   if (base && git(worktree, ["rev-parse", "HEAD"]) !== base) throw new Error(`upstream learning requires clean base ${base}: ${worktree}`);
 }
 
-export async function runValidations(root: string, worktree: string, base: string, patches: Patch[], env: Record<string, string>, mode: "test" | "learn", output?: Output, lockFds?: number[]): Promise<string[]> {
-  const exclusions = mode === "learn" ? [] : (await loadExclusions(root, base))?.failed_validation_tests ?? [];
-  const failures = new Set<string>();
+export async function runValidations(root: string, worktree: string, base: string, patches: Patch[], env: Record<string, string>, output?: Output, lockFds?: number[]): Promise<void> {
+  const exclusions = (await loadExclusions(root, base))?.failed_tests ?? [];
   for (const patch of patches) {
     for (const declared of patch.metadata.commands) {
       const rust = isRustTest(declared);
-      if (mode === "learn" && !rust) continue;
-      const command = rust && mode === "test" ? appendSkips(declared, exclusions) : declared;
-      const heading = `${mode === "learn" ? "learning" : "validating"} ${patch.name}: ${command}\n`;
+      const command = rust ? appendSkips(declared, exclusions) : declared;
+      const heading = `validating ${patch.name}: ${command}\n`;
       process.stdout.write(heading); output?.(heading);
       const result = await runCommand(["bash", "-c", command], { cwd: worktree, env, output, lockFds });
-      if (mode === "learn") {
-        for (const name of parseFailedTests(result.stdout)) failures.add(name);
-      } else {
-        if (result.code !== 0) throw new Error(`validation failed in ${patch.name}: ${command}`);
-        if (rust && !executedTests(result.stdout)) throw new Error(`validation failed in ${patch.name}: ${command} (no tests executed)`);
-      }
+      if (result.code !== 0) throw new Error(`validation failed in ${patch.name}: ${command}`);
+      if (rust && !executedTests(result.stdout)) throw new Error(`validation failed in ${patch.name}: ${command} (no tests executed)`);
     }
   }
-  return [...failures].sort();
 }
 
 async function perform(root: string, base: string, catalog: Patch[], target: Patch | undefined, compatEach: boolean, output?: Output, runnerFd?: number): Promise<void> {
@@ -101,7 +62,7 @@ async function perform(root: string, base: string, catalog: Patch[], target: Pat
     assertClean(worktree);
     const checked = await runCommand(["cargo", "check", "--workspace", "--tests"], { cwd: worktree, env, output, lockFds });
     if (checked.code !== 0) throw new Error(`cargo check failed in ${worktree}`);
-    await runValidations(root, worktree, base, target ? [target] : catalog, env, "test", output, lockFds);
+    await runValidations(root, worktree, base, target ? [target] : catalog, env, output, lockFds);
     if (!target || compatEach) await runNextest(root, worktree, base, "test", env, output, lockFds);
   }));
 }
@@ -215,20 +176,24 @@ export async function testAll(root: string, options: { only?: string[]; force?: 
   });
 }
 
-export async function learnUpstream(root: string): Promise<void> {
+export async function learnUpstream(root: string, options: { merge?: boolean; repeat?: number } = {}): Promise<void> {
   root = resolve(root);
   const base = resolveBase(root);
+  const repeat = options.repeat ?? 1;
+  if (!Number.isInteger(repeat) || repeat < 1) throw new Error("repeat must be a positive integer");
   const target = join(root, ".tools", "cargo-target", "upstream-learning");
   await withFileLock(join(target, "catalog.lock"), fd => withIsolatedEnv(async env => {
     env.CARGO_TARGET_DIR = target;
     env.JCODE_CATALOG_ROOT = root;
+    const existing = options.merge ? await loadExclusions(root, base) : null;
     const worktree = await prepareWorktree(root, "patch-learn", base, [], undefined, [fd]);
     assertClean(worktree, base);
-    const nextest = await runNextest(root, worktree, base, "learn", env, undefined, [fd]);
-    assertClean(worktree, base);
-    const validation = await runValidations(root, worktree, base, await discoverPatches(root), env, "learn", undefined, [fd]);
-    assertClean(worktree, base);
+    const failed = new Set<string>(existing?.failed_tests ?? []);
+    for (let i = 0; i < repeat; i++) {
+      for (const name of await runNextest(root, worktree, base, "learn", env, undefined, [fd])) failed.add(name);
+      assertClean(worktree, base);
+    }
     if (resolveBase(root) !== base) throw new Error("upstream pin changed during learning");
-    await saveExclusions(root, base, nextest, validation);
+    await saveExclusions(root, base, [...failed]);
   }));
 }

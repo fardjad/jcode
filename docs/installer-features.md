@@ -20,3 +20,11 @@ export JCODE_UPDATE_REPO="OWNER/REPOSITORY"
 ```
 
 When `JCODE_UPDATE_REPO` is unset, `fardjad/jcode` is used.
+
+For source updates, a reused managed checkout must be clean and its `origin`
+must match the selected repository. Otherwise the update stops without changing
+the checkout or rewriting its remote.
+
+When saving an update channel, the installer preserves linked configuration
+files and private overrides. If it cannot safely update the main configuration,
+it leaves the file unchanged and reports the failure.

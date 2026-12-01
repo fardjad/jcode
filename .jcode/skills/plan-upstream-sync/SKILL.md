@@ -175,8 +175,9 @@ Start only after the user explicitly approves execution of this plan.
 2. `just set-version vX.Y.Z <reviewed-target-hash>`. It refuses a tag that moved
    since review. From here on every recipe works on the new release.
 3. `just learn-upstream-exclusions`. It records tests that already fail on clean
-   upstream, for both the compatibility suite and every patch's Validation
-   commands, so later runs do not blame patches for them. Never add a manual
+   upstream via `cargo-nextest` (and applies the same exclusions to both
+   compatibility and patch Validation runs), so later runs do not blame patches
+   for them. Use `--repeat N` or `--merge` to capture flaky upstream failures. Never add a manual
    `--skip` to patch metadata for an upstream failure.
 4. `just create-patched-copy`. Patches apply with `git am --3way`. If a patch
    fails to apply, the copy stops at that patch. Resolve it in `.patched-jcode`,

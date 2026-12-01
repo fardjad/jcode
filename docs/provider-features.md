@@ -44,8 +44,8 @@ should stay off.
 Set `[provider].allowed_providers` to restrict model selection, model cycling,
 fallback, and completion requests to listed families. An absent or empty list
 keeps normal unrestricted behavior for other families. The jcode hosted family
-is denied unless it is explicitly listed in `allowed_providers`, and it is
-never the default or automatically selected (patch `0004-disable-hosted-and-promotional-features.patch`).
+is always denied, including when explicitly listed in `allowed_providers`
+(patch `0004-disable-hosted-and-promotional-features.patch`).
 
 ```toml
 [provider]
@@ -66,7 +66,6 @@ cursor
 bedrock
 openrouter
 openai-compatible
-jcode
 grok-build
 ```
 
@@ -74,8 +73,7 @@ Important distinctions:
 
 - `openrouter` permits OpenRouter at its configured endpoint.
 - `openai-compatible` permits named OpenAI-compatible profiles.
-- `jcode` permits jcode hosted routes only when explicitly listed in
-  `allowed_providers`; otherwise the family is denied.
+- `jcode` is recognized but cannot enable hosted routes in this fork.
 - `grok-build` permits Grok Build routes.
 
 The allowlist does not prevent provider startup, credential discovery, or

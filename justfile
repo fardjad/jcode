@@ -39,8 +39,8 @@ test-all-patches *args:
     bun tools/catalog/src/cli.ts patches test --all {{args}}
 
 # Learn baseline test failures from clean upstream, never from patched source.
-learn-upstream-exclusions:
-    bun tools/catalog/src/cli.ts patches learn
+learn-upstream-exclusions *args:
+    bun tools/catalog/src/cli.ts patches learn {{args}}
 
 # Build exact catalog binaries and run paid worker evaluations, optionally by scenario.
 eval-workers scenario="":

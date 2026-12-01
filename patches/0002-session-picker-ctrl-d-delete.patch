@@ -3,28 +3,32 @@ From: Fardjad Davari <fardjad.davari2@jumbo.com>
 Date: Sat, 26 Sep 2026 19:15:47 +0200
 Subject: [PATCH] feat: delete sessions from picker with Ctrl+D
 
-X-Jcode-Patch-Intent: Delete the selected session directly from the session picker
+X-Jcode-Patch-Intent: Delete supported selected sessions directly from the session picker
 X-Jcode-Patch-Depends-On: none
 X-Jcode-Patch-File: 0002-session-picker-ctrl-d-delete.patch
 
 Patch intent:
-Add Ctrl+D to delete the selected session from the session picker without a
-confirmation prompt. Remove the backing local snapshot and journal or the
-external transcript, then remove the row from the open picker.
+Let Ctrl+D delete a selected local session or supported external transcript
+without confirmation, then remove its row while keeping the picker open.
+Unsupported remote and multi-file sessions remain in the picker with a notice;
+a local row removal must not be reported as remote deletion.
 
 Why it exists:
-Users need a fast way to remove obsolete sessions while reviewing their
-session history. This intentionally provides no undo or confirmation step.
+Users need a fast way to remove obsolete sessions, but deletion must not claim
+success when the picker cannot remove the backing session. There is no undo or
+confirmation for supported deletion.
 
 Upstream integration points:
-SessionPicker::handle_overlay_key routes Ctrl+D to deletion. Session storage
-paths provide the local snapshot and journal paths, and the picker cache is
-invalidated so a later /resume does not show a deleted session. Server-group
-sessions are removed from their group in all_server_groups.
+SessionPicker routes Ctrl+D to deletion and uses session storage paths for
+local snapshots and journals or the supported external transcript path. Picker
+lists, server groups and caches are updated after deletion. Remote leases and
+unsupported multi-file sources are not treated as deletable local sessions.
 
 Update guidance:
-Preserve the unmodified d debug toggle. Keep deletion scoped to the selected
-entry and remove every storage file owned by that supported session source.
+Preserve the plain d debug toggle. Remove only the selected supported source's
+owned files, tolerate missing files, and report storage errors. Keep unsupported
+remote and multi-file entries and their backing state intact; do not silently
+remove their rows or claim remote deletion. Invalidate stale picker caches.
 
 Validation:
 cargo test -p jcode-tui ctrl_d_deletes_the_selected_session_without_closing_the_picker --lib
@@ -32,138 +36,456 @@ cargo test -p jcode-tui ctrl_d_deletes_external --lib
 cargo test -p jcode-tui ctrl_d_deletes_session_with_missing --lib
 cargo test -p jcode-tui deleted_session_invalidates --lib
 cargo test -p jcode-tui ctrl_d_deletes_session_from_server_group --lib
+cargo test -p jcode-tui ctrl_d_deletes_neither_cloud_only_nor_migrated_local_sessions --lib
+cargo test -p jcode-tui ctrl_d_deletes_no_opencode_multifile_session --lib
+cargo test -p jcode-tui ctrl_d_deletes_partially_then_reports_a_local_storage_error --lib
 ---
- crates/jcode-tui/src/tui/session_picker.rs    |  52 ++++
- .../src/tui/session_picker/loading.rs         |   3 +
- .../src/tui/session_picker/render.rs          |   4 +-
- .../jcode-tui/src/tui/session_picker_tests.rs | 232 +++++++++++++++++-
- 4 files changed, 288 insertions(+), 3 deletions(-)
+ crates/jcode-tui/src/tui/session_picker.rs    | 133 +++++-
+ .../src/tui/session_picker/loading.rs         |  49 +-
+ .../src/tui/session_picker/render.rs          |   5 +-
+ .../jcode-tui/src/tui/session_picker_tests.rs | 444 ++++++++++++++++++
+ 4 files changed, 623 insertions(+), 8 deletions(-)
 
 diff --git a/crates/jcode-tui/src/tui/session_picker.rs b/crates/jcode-tui/src/tui/session_picker.rs
-index 2fed445ee..de0d9e66b 100644
+index 70744295e..d0e935ca9 100644
 --- a/crates/jcode-tui/src/tui/session_picker.rs
 +++ b/crates/jcode-tui/src/tui/session_picker.rs
-@@ -860,6 +860,55 @@ impl SessionPicker {
+@@ -280,6 +280,8 @@ pub struct SessionPicker {
+     all_server_groups: Vec<ServerGroup>,
+     /// All orphan sessions (unfiltered, for rebuilding)
+     all_orphan_sessions: Vec<SessionInfo>,
++    /// Successfully deleted IDs must not return in an in-flight list refresh.
++    deleted_session_ids: HashSet<String>,
+     /// Map from items index to sessions index (only for Session items)
+     item_to_session: Vec<Option<usize>>,
+     list_state: ListState,
+@@ -307,6 +309,8 @@ pub struct SessionPicker {
+     pub(crate) search_active: bool,
+     /// Feedback from the most recent clipboard action, cleared on the next key.
+     copy_notice: Option<&'static str>,
++    /// Feedback from a failed deletion, cleared on the next key.
++    delete_notice: Option<String>,
+     /// Hidden test session count (debug + canary)
+     hidden_test_count: usize,
+     /// Which pane has keyboard focus
+@@ -401,6 +405,7 @@ impl SessionPicker {
+             all_sessions: sessions,
+             all_server_groups: Vec::new(),
+             all_orphan_sessions: Vec::new(),
++            deleted_session_ids: HashSet::new(),
+             item_to_session: Vec::new(),
+             list_state: ListState::default(),
+             scroll_offset: 0,
+@@ -416,6 +421,7 @@ impl SessionPicker {
+             search_query: String::new(),
+             search_active: false,
+             copy_notice: None,
++            delete_notice: None,
+             hidden_test_count,
+             focus: PaneFocus::Sessions,
+             selected_session_ids: HashSet::new(),
+@@ -466,6 +472,7 @@ impl SessionPicker {
+             all_sessions: Vec::new(),
+             all_server_groups: Vec::new(),
+             all_orphan_sessions: Vec::new(),
++            deleted_session_ids: HashSet::new(),
+             item_to_session: Vec::new(),
+             list_state: ListState::default(),
+             scroll_offset: 0,
+@@ -481,6 +488,7 @@ impl SessionPicker {
+             search_query: String::new(),
+             search_active: false,
+             copy_notice: None,
++            delete_notice: None,
+             hidden_test_count: 0,
+             focus: PaneFocus::Sessions,
+             selected_session_ids: HashSet::new(),
+@@ -563,6 +571,7 @@ impl SessionPicker {
+             all_sessions,
+             all_server_groups: server_groups,
+             all_orphan_sessions,
++            deleted_session_ids: HashSet::new(),
+             item_to_session: Vec::new(),
+             list_state: ListState::default(),
+             scroll_offset: 0,
+@@ -578,6 +587,7 @@ impl SessionPicker {
+             search_query: String::new(),
+             search_active: false,
+             copy_notice: None,
++            delete_notice: None,
+             hidden_test_count,
+             focus: PaneFocus::Sessions,
+             selected_session_ids: HashSet::new(),
+@@ -765,6 +775,15 @@ impl SessionPicker {
+         mut server_groups: Vec<ServerGroup>,
+         mut orphan_sessions: Vec<SessionInfo>,
+     ) {
++        // A cached or fresh background result may have been scanned before a
++        // deletion completed. Keep those rows out for this picker's lifetime.
++        if !self.deleted_session_ids.is_empty() {
++            for group in &mut server_groups {
++                group.sessions.retain(|session| !self.deleted_session_ids.contains(&session.id));
++            }
++            orphan_sessions.retain(|session| !self.deleted_session_ids.contains(&session.id));
++        }
++
+         // Remember what the user was looking at so we can restore it after the
+         // data swap + item rebuild.
+         let selected_id = self.selected_session().map(|session| session.id.clone());
+@@ -961,6 +980,105 @@ impl SessionPicker {
          self.selected_session_ids.len()
      }
 
-+    /// Delete the selected session and remove it from this picker immediately.
-+    ///
-+    /// Local jcode sessions have both a snapshot and an optional journal. Other
-+    /// session sources expose their backing transcript through `external_path`.
++    /// Delete only backing storage whose ownership is known to the picker.
 +    fn delete_selected_session(&mut self) -> Result<()> {
 +        let Some(session) = self.selected_session() else {
 +            return Ok(());
 +        };
++        let cloud_group = match self.selected_session_ref() {
++            Some(SessionRef::Group { group_idx, .. }) => self
++                .all_server_groups
++                .get(group_idx)
++                .is_some_and(|group| group.icon == "☁"),
++            _ => false,
++        };
++        if cloud_group || session.server_icon.as_deref() == Some("☁") {
++            anyhow::bail!("Cloud sessions cannot be deleted from this picker");
++        }
++
 +        let session_id = session.id.clone();
-+        let paths = match session.resume_target {
-+            ResumeTarget::JcodeSession { ref session_id } => {
++        let (path, journal) = match &session.resume_target {
++            ResumeTarget::JcodeSession { session_id } => {
++                if crate::storage::read_session_lease(session_id)
++                    .and_then(|lease| lease.away_host)
++                    .is_some_and(|host| !host.trim().is_empty())
++                {
++                    anyhow::bail!("Cloud sessions cannot be deleted from this picker");
++                }
 +                let snapshot = crate::session::session_path(session_id)?;
-+                vec![
-+                    snapshot.clone(),
-+                    crate::session::session_journal_path_from_snapshot(&snapshot),
-+                ]
++                let journal = crate::session::session_journal_path_from_snapshot(&snapshot);
++                (snapshot, Some(journal))
 +            }
-+            _ => session
-+                .external_path
-+                .as_deref()
-+                .map(std::path::PathBuf::from)
-+                .into_iter()
-+                .collect(),
++            ResumeTarget::ClaudeCodeSession { session_path, .. }
++            | ResumeTarget::CodexSession { session_path, .. }
++            | ResumeTarget::PiSession { session_path }
++            | ResumeTarget::CursorSession { session_path, .. } => {
++                if session_path.trim().is_empty()
++                    || session.external_path.as_deref().is_some_and(|path| path != session_path)
++                {
++                    anyhow::bail!("Session backing path is unavailable or inconsistent");
++                }
++                (PathBuf::from(session_path), None)
++            }
++            // OpenCode stores messages and parts separately from this metadata file.
++            ResumeTarget::OpenCodeSession { .. } => {
++                anyhow::bail!("OpenCode sessions cannot be deleted from this picker");
++            }
 +        };
 +
-+        for path in paths {
++        for path in std::iter::once(path).chain(journal) {
 +            match std::fs::remove_file(&path) {
 +                Ok(()) => {}
 +                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-+                Err(err) => return Err(err.into()),
++                Err(err) => {
++                    // An earlier file may already be gone, so stale cache data
++                    // must not be published even when the operation fails.
++                    invalidate_session_list_cache();
++                    return Err(anyhow::anyhow!("Could not delete {}: {err}", path.display()));
++                }
 +            }
 +        }
 +
++        let cache_result = loading::invalidate_session_list_cache_checked();
++        self.deleted_session_ids.insert(session_id.clone());
++        // The visible and search references index the backing vectors, which
++        // are about to shift. Do not let rebuild resolve old indices as rows.
++        self.list_state.select(None);
++        self.items.clear();
++        self.visible_sessions.clear();
++        self.item_to_session.clear();
++        self.cached_search_query.clear();
++        self.cached_search_refs.clear();
++        self.search_selection.stop();
 +        self.all_sessions.retain(|session| session.id != session_id);
-+        self.all_orphan_sessions
-+            .retain(|session| session.id != session_id);
++        self.all_orphan_sessions.retain(|session| session.id != session_id);
 +        for group in &mut self.all_server_groups {
 +            group.sessions.retain(|session| session.id != session_id);
 +        }
 +        self.selected_session_ids.remove(&session_id);
 +        self.crashed_session_ids.remove(&session_id);
++        if let Some(info) = &mut self.crashed_sessions {
++            if let Some(index) = info.session_ids.iter().position(|id| id == &session_id) {
++                info.session_ids.remove(index);
++                info.display_names.remove(index);
++            }
++            if info.session_ids.is_empty() {
++                self.crashed_sessions = None;
++            }
++        }
 +        self.preview_load_failures.remove(&session_id);
++        self.preview_extras.remove(&session_id);
 +        self.pending_preview_load = None;
++        self.pending_workspace_load = None;
++        self.preview_shown_id = None;
++        self.preview_hold = None;
 +        self.preview_cache = None;
-+        invalidate_session_list_cache();
++        self.preview_reuse = Default::default();
++        self.preview_fingerprints.get_mut().clear();
 +        self.rebuild_items();
-+        Ok(())
++        cache_result
 +    }
 +
      fn toggle_selected_session(&mut self) {
+         self.search_selection.stop();
          let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
-             return;
-@@ -1322,6 +1371,9 @@ impl SessionPicker {
-             KeyCode::Char('/') => {
-                 self.search_active = true;
+@@ -1517,6 +1635,7 @@ impl SessionPicker {
+         modifiers: KeyModifiers,
+     ) -> Result<OverlayAction> {
+         self.copy_notice = None;
++        self.delete_notice = None;
+         if let Some(action) = self.handle_claude_takeover_confirmation_key(code, modifiers) {
+             return Ok(action);
+         }
+@@ -1535,6 +1654,17 @@ impl SessionPicker {
+                 _ => {}
              }
-+            KeyCode::Char('d') if modifiers.contains(KeyModifiers::CONTROL) => {
-+                self.delete_selected_session()?;
+         }
++        // This also applies while editing a search query: delete the row the
++        // user can currently see, without consuming a character in the query.
++        if !self.onboarding_banner_active()
++            && code == KeyCode::Char('d')
++            && modifiers.contains(KeyModifiers::CONTROL)
++        {
++            if let Err(err) = self.delete_selected_session() {
++                self.delete_notice = Some(err.to_string());
 +            }
-             KeyCode::Char('d') => {
-                 self.toggle_test_sessions();
-             }
++            return Ok(OverlayAction::Continue);
++        }
+         // Search editing must work even before the first cached list arrives.
+         // Keep the query in picker state so reseeding applies it to new entries.
+         if self.search_active {
+@@ -2463,7 +2593,8 @@ impl SessionPicker {
+                         Ok(finished) => {
+                             if finished {
+                                 updates = None;
+-                                if self.all_sessions.is_empty()
++                                if self.deleted_session_ids.is_empty()
++                                    && self.all_sessions.is_empty()
+                                     && self.all_server_groups.iter().all(|g| g.sessions.is_empty())
+                                     && self.all_orphan_sessions.is_empty()
+                                 {
 diff --git a/crates/jcode-tui/src/tui/session_picker/loading.rs b/crates/jcode-tui/src/tui/session_picker/loading.rs
-index c40046b09..a73ea1e38 100644
+index 1c3aa6302..086e2b68b 100644
 --- a/crates/jcode-tui/src/tui/session_picker/loading.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/loading.rs
-@@ -187,6 +187,9 @@ pub fn invalidate_session_list_cache() {
-         state.generation = state.generation.wrapping_add(1);
-         state.entry = None;
-     }
-+    if let Ok(path) = session_list_disk_cache_path() {
-+        let _ = std::fs::remove_file(path);
-+    }
+@@ -158,6 +158,8 @@ struct SessionListCacheEntry {
+ #[derive(Default)]
+ struct SessionListCacheState {
+     generation: u64,
++    /// Do not serve a disk cache that could not be removed after invalidation.
++    disk_invalidated: bool,
+     entry: Option<SessionListCacheEntry>,
  }
 
- #[cfg(test)]
+@@ -187,9 +189,32 @@ fn session_list_cache() -> &'static Mutex<SessionListCacheState> {
+ }
+
+ pub fn invalidate_session_list_cache() {
+-    if let Ok(mut state) = session_list_cache().lock() {
+-        state.generation = state.generation.wrapping_add(1);
+-        state.entry = None;
++    if let Err(err) = invalidate_session_list_cache_checked() {
++        crate::logging::debug(&format!("failed to invalidate session picker disk cache: {err:#}"));
++    }
++}
++
++pub(super) fn invalidate_session_list_cache_checked() -> Result<()> {
++    // Serialize disk removal with disk-cache publication as well as the
++    // in-memory generation change, so an older scan cannot publish afterward.
++    let mut state = session_list_cache().lock().unwrap_or_else(|err| err.into_inner());
++    state.generation = state.generation.wrapping_add(1);
++    state.entry = None;
++    state.disk_invalidated = true;
++    let path = session_list_disk_cache_path()?;
++    match std::fs::remove_file(&path) {
++        Ok(()) => {
++            state.disk_invalidated = false;
++            Ok(())
++        }
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
++            state.disk_invalidated = false;
++            Ok(())
++        }
++        Err(err) => Err(anyhow::anyhow!(
++            "Could not invalidate session picker cache {}: {err}",
++            path.display()
++        )),
+     }
+ }
+
+@@ -264,9 +289,9 @@ fn write_grouped_session_list_disk_cache(
+     scan_limit: usize,
+     server_groups: &[ServerGroup],
+     orphan_sessions: &[SessionInfo],
+-) {
++) -> bool {
+     let Ok(path) = session_list_disk_cache_path() else {
+-        return;
++        return false;
+     };
+     let cache =
+         grouped_session_list_disk_cache(sessions_dir, scan_limit, server_groups, orphan_sessions);
+@@ -276,10 +301,16 @@ fn write_grouped_session_list_disk_cache(
+             path.display(),
+             err
+         ));
++        return false;
+     }
++    true
+ }
+
+ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionInfo>)> {
++    let state = session_list_cache().lock().ok()?;
++    if state.disk_invalidated {
++        return None;
++    }
+     let sessions_dir = storage::jcode_dir().ok()?.join("sessions");
+     let scan_limit = session_scan_limit();
+     let path = session_list_disk_cache_path().ok()?;
+@@ -2913,6 +2944,7 @@ fn cloud_session_stub(lease: &storage::SessionLease) -> SessionInfo {
+ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
+     let sessions_dir = storage::jcode_dir()?.join("sessions");
+     let scan_limit = session_scan_limit();
++    let cache_generation = session_list_cache().lock().ok().map(|state| state.generation);
+     // An explicit picker refresh must see newly closed/created sessions even
+     // when another scan populated the five-second in-process cache recently.
+     let all_sessions = load_sessions_inner(true)?;
+@@ -2984,7 +3016,12 @@ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
+         b_latest.cmp(&a_latest)
+     });
+
+-    write_grouped_session_list_disk_cache(&sessions_dir, scan_limit, &groups, &orphan_sessions);
++    if let Ok(mut state) = session_list_cache().lock()
++        && Some(state.generation) == cache_generation
++        && write_grouped_session_list_disk_cache(&sessions_dir, scan_limit, &groups, &orphan_sessions)
++    {
++        state.disk_invalidated = false;
++    }
+
+     Ok((groups, orphan_sessions))
+ }
 diff --git a/crates/jcode-tui/src/tui/session_picker/render.rs b/crates/jcode-tui/src/tui/session_picker/render.rs
-index a7df2aa81..f044ce55e 100644
+index 48a3543b4..859cdd5e2 100644
 --- a/crates/jcode-tui/src/tui/session_picker/render.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/render.rs
-@@ -632,10 +632,10 @@ impl SessionPicker {
-         } else {
-             match crate::config::config().keybindings.session_picker_enter {
-                 crate::config::SessionPickerResumeAction::CurrentTerminal => {
--                    " Space select · Enter in place · Ctrl+Enter new terminal · d debug · / search · h/l focus · ↑↓ · q ".to_string()
-+                    " Space select · Enter in place · Ctrl+Enter new terminal · Ctrl+D delete · d debug · / search · h/l focus · ↑↓ · q ".to_string()
-                 }
-                 crate::config::SessionPickerResumeAction::NewTerminal => {
--                    " Space select · Enter new terminal · Ctrl+Enter in place · d debug · / search · h/l focus · ↑↓ · q ".to_string()
-+                    " Space select · Enter new terminal · Ctrl+Enter in place · Ctrl+D delete · d debug · / search · h/l focus · ↑↓ · q ".to_string()
-                 }
+@@ -795,7 +795,9 @@ impl SessionPicker {
+
+         title_parts.push(Span::styled(" ", Style::default()));
+
+-        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
++        let help_segments: Vec<String> = if let Some(notice) = &self.delete_notice {
++            vec![notice.clone()]
++        } else if let Some(notice) = self.copy_notice {
+             vec![notice.to_string()]
+         } else if self.search_submission_pending() {
+             vec![
+@@ -855,6 +857,7 @@ impl SessionPicker {
              }
-         };
+             segs.push("q close".to_string());
+             segs.push("Space select".to_string());
++            segs.push("Ctrl+D delete".to_string());
+             segs.push("y copy ID".to_string());
+             if self.show_test_sessions {
+                 segs.push("d hide debug".to_string());
 diff --git a/crates/jcode-tui/src/tui/session_picker_tests.rs b/crates/jcode-tui/src/tui/session_picker_tests.rs
-index c151cda83..e269f3fd1 100644
+index e2934dd2b..a46707160 100644
 --- a/crates/jcode-tui/src/tui/session_picker_tests.rs
 +++ b/crates/jcode-tui/src/tui/session_picker_tests.rs
-@@ -1119,6 +1119,237 @@ fn test_space_selects_multiple_sessions_and_enter_returns_them() {
+@@ -116,6 +116,30 @@ fn make_session_with_flags(
      }
+ }
+
++struct DeletionTestHome {
++    temp: tempfile::TempDir,
++    previous_home: Option<std::ffi::OsString>,
++}
++
++impl DeletionTestHome {
++    fn new() -> Self {
++        let temp = tempfile::tempdir().expect("temp dir");
++        let previous_home = std::env::var_os("JCODE_HOME");
++        crate::env::set_var("JCODE_HOME", temp.path());
++        Self { temp, previous_home }
++    }
++}
++
++impl Drop for DeletionTestHome {
++    fn drop(&mut self) {
++        if let Some(previous_home) = self.previous_home.take() {
++            crate::env::set_var("JCODE_HOME", previous_home);
++        } else {
++            crate::env::remove_var("JCODE_HOME");
++        }
++    }
++}
++
+ #[test]
+ fn cloud_session_picker_renders_host_and_preserves_resume_target() {
+     let mut session = make_session(
+@@ -371,6 +395,33 @@ fn test_toggle_test_sessions_rebuilds_visibility() {
+     assert_eq!(picker.hidden_test_count, 1);
+ }
+
++#[test]
++fn ctrl_d_deletes_no_session_when_plain_d_toggles_debug_or_picker_is_loading() {
++    let normal = make_session("session_normal", "normal", false, SessionStatus::Closed);
++    let debug = make_session("session_debug", "debug", true, SessionStatus::Closed);
++    let mut picker = SessionPicker::new(vec![normal, debug]);
++    assert_eq!(picker.visible_session_count(), 1);
++    assert!(matches!(
++        picker.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::empty()).unwrap(),
++        OverlayAction::Continue
++    ));
++    assert!(picker.show_test_sessions);
++    assert_eq!(picker.visible_session_count(), 2);
++
++    let mut loading = SessionPicker::loading();
++    assert!(matches!(
++        loading.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL).unwrap(),
++        OverlayAction::Continue
++    ));
++    assert!(!loading.show_test_sessions);
++    assert_eq!(loading.visible_session_count(), 0);
++    assert!(matches!(
++        loading.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::empty()).unwrap(),
++        OverlayAction::Continue
++    ));
++    assert!(loading.show_test_sessions);
++}
++
+ #[test]
+ fn test_new_grouped_hides_debug_by_default() {
+     let normal = make_session("session_normal", "normal", false, SessionStatus::Closed);
+@@ -1142,6 +1193,399 @@ fn saved_placement_recent_bookmark_still_gets_header() {
+     );
  }
 
 +#[test]
 +fn ctrl_d_deletes_the_selected_session_without_closing_the_picker() {
 +    let _env_lock = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let previous_home = std::env::var("JCODE_HOME").ok();
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let _home = DeletionTestHome::new();
 +
 +    let mut session = Session::create_with_id(
 +        "session_delete_selected".to_string(),
 +        Some("/tmp/delete-selected".to_string()),
 +        Some("Delete selected".to_string()),
 +    );
-+    session.save().expect("save session");
++    session.save_prepared().expect("save session");
 +    let snapshot = crate::session::session_path(&session.id).expect("session path");
 +    let journal = crate::session::session_journal_path_from_snapshot(&snapshot);
 +    std::fs::write(&journal, "journal").expect("write journal");
++    assert!(snapshot.exists());
++    assert!(journal.exists());
 +
 +    let mut picker = SessionPicker::new(vec![make_session(
 +        &session.id,
@@ -180,11 +502,6 @@ index c151cda83..e269f3fd1 100644
 +    assert!(!journal.exists());
 +    assert_eq!(picker.visible_session_count(), 0);
 +
-+    if let Some(previous_home) = previous_home {
-+        crate::env::set_var("JCODE_HOME", previous_home);
-+    } else {
-+        crate::env::remove_var("JCODE_HOME");
-+    }
 +}
 +
 +/// Deleting a session backed by an external transcript (e.g. Claude Code)
@@ -192,12 +509,10 @@ index c151cda83..e269f3fd1 100644
 +#[test]
 +fn ctrl_d_deletes_external_transcript_session() {
 +    let _env_lock = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let previous_home = std::env::var("JCODE_HOME").ok();
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let home = DeletionTestHome::new();
 +
 +    // Create a fake external transcript file.
-+    let external_file = temp.path().join("claude_session.jsonl");
++    let external_file = home.temp.path().join("claude_session.jsonl");
 +    std::fs::write(&external_file, "{\"type\":\"assistant\"}").expect("write external file");
 +
 +    let mut session = make_session("external_claude", "claude-ext", false, SessionStatus::Closed);
@@ -219,11 +534,6 @@ index c151cda83..e269f3fd1 100644
 +    assert!(!external_file.exists(), "external file must be deleted");
 +    assert_eq!(picker.visible_session_count(), 0);
 +
-+    if let Some(previous_home) = previous_home {
-+        crate::env::set_var("JCODE_HOME", previous_home);
-+    } else {
-+        crate::env::remove_var("JCODE_HOME");
-+    }
 +}
 +
 +
@@ -232,32 +542,39 @@ index c151cda83..e269f3fd1 100644
 +#[test]
 +fn ctrl_d_deletes_session_with_missing_backing_files() {
 +    let _env_lock = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let previous_home = std::env::var("JCODE_HOME").ok();
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let home = DeletionTestHome::new();
 +
-+    let session_id = "session_already_gone";
-+    // Do NOT create the snapshot or journal files.
-+    let mut picker = SessionPicker::new(vec![make_session(
-+        session_id,
++    // Missing local snapshot/journal
++    let mut local_picker = SessionPicker::new(vec![make_session(
++        "session_already_gone",
 +        "gone",
 +        false,
 +        SessionStatus::Closed,
 +    )]);
-+    assert_eq!(picker.visible_session_count(), 1);
++    assert!(matches!(
++        local_picker
++            .handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++            .expect("delete missing local session"),
++        OverlayAction::Continue
++    ));
++    assert_eq!(local_picker.visible_session_count(), 0);
 +
-+    let action = picker
-+        .handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
-+        .expect("delete missing session");
-+
-+    assert!(matches!(action, OverlayAction::Continue));
-+    assert_eq!(picker.visible_session_count(), 0);
-+
-+    if let Some(previous_home) = previous_home {
-+        crate::env::set_var("JCODE_HOME", previous_home);
-+    } else {
-+        crate::env::remove_var("JCODE_HOME");
-+    }
++    // Missing external transcript
++    let missing_path = home.temp.path().join("missing-transcript.jsonl");
++    let mut external = make_session("external_missing", "external-missing", false, SessionStatus::Closed);
++    external.source = SessionSource::ClaudeCode;
++    external.resume_target = ResumeTarget::ClaudeCodeSession {
++        session_id: "external_missing".into(),
++        session_path: missing_path.to_string_lossy().to_string(),
++    };
++    let mut external_picker = SessionPicker::new(vec![external]);
++    assert!(matches!(
++        external_picker
++            .handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++            .expect("delete missing external transcript"),
++        OverlayAction::Continue
++    ));
++    assert_eq!(external_picker.visible_session_count(), 0);
 +}
 +
 +
@@ -265,24 +582,22 @@ index c151cda83..e269f3fd1 100644
 +/// deleted session does not reappear when the picker is reopened from the
 +/// cache. This verifies `invalidate_session_list_cache` is called on delete.
 +#[test]
-+fn deleted_session_invalidates_disk_cache() {
++fn ctrl_d_deletes_and_deleted_session_invalidates_disk_cache() {
 +    let _env_lock = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let previous_home = std::env::var("JCODE_HOME").ok();
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let home = DeletionTestHome::new();
 +
 +    let mut session = Session::create_with_id(
 +        "session_cache_invalidation".to_string(),
 +        Some("/tmp/cache-inv".to_string()),
 +        Some("Cache invalidation".to_string()),
 +    );
-+    session.save().expect("save session");
++    session.save_prepared().expect("save session");
 +    let snapshot = crate::session::session_path(&session.id).expect("session path");
 +    let journal = crate::session::session_journal_path_from_snapshot(&snapshot);
 +    std::fs::write(&journal, "journal").expect("write journal");
 +
 +    // Write a fake disk cache file so we can verify it is removed on delete.
-+    let cache_dir = temp.path().join("cache");
++    let cache_dir = home.temp.path().join("cache");
 +    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
 +    let cache_file = cache_dir.join("session-picker-list-v2.json");
 +    std::fs::write(&cache_file, "{}").expect("write cache file");
@@ -307,11 +622,6 @@ index c151cda83..e269f3fd1 100644
 +        "disk cache must be invalidated after delete"
 +    );
 +
-+    if let Some(previous_home) = previous_home {
-+        crate::env::set_var("JCODE_HOME", previous_home);
-+    } else {
-+        crate::env::remove_var("JCODE_HOME");
-+    }
 +}
 +
 +/// Deleting a session from a server group must remove it from the group's
@@ -321,19 +631,19 @@ index c151cda83..e269f3fd1 100644
 +#[test]
 +fn ctrl_d_deletes_session_from_server_group() {
 +    let _env_lock = crate::storage::lock_test_env();
-+    let temp = tempfile::tempdir().expect("temp dir");
-+    let previous_home = std::env::var("JCODE_HOME").ok();
-+    crate::env::set_var("JCODE_HOME", temp.path());
++    let _home = DeletionTestHome::new();
 +
 +    let mut session = Session::create_with_id(
 +        "session_in_server_group".to_string(),
 +        Some("/tmp/server-group".to_string()),
 +        Some("Server group session".to_string()),
 +    );
-+    session.save().expect("save session");
++    session.save_prepared().expect("save session");
 +    let snapshot = crate::session::session_path(&session.id).expect("session path");
 +    let journal = crate::session::session_journal_path_from_snapshot(&snapshot);
 +    std::fs::write(&journal, "journal").expect("write journal");
++    assert!(snapshot.exists());
++    assert!(journal.exists());
 +
 +    let session_info = make_session(
 +        &session.id,
@@ -372,21 +682,187 @@ index c151cda83..e269f3fd1 100644
 +        "session must be removed from all_server_groups"
 +    );
 +
-+    if let Some(previous_home) = previous_home {
-+        crate::env::set_var("JCODE_HOME", previous_home);
-+    } else {
-+        crate::env::remove_var("JCODE_HOME");
++}
++
++#[test]
++fn ctrl_d_deletes_neither_cloud_only_nor_migrated_local_sessions() {
++    let _env_lock = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++
++    for (id, local_snapshot, write_lease, cloud_group_icon) in [
++        ("session_cloud_only", false, true, true),
++        ("session_cloud_with_snapshot", true, true, true),
++        ("session_cloud_group", true, false, true),
++        ("session_away_lease", true, true, false),
++    ] {
++        let snapshot = crate::session::session_path(id).expect("session path");
++        if local_snapshot {
++            let mut session = Session::create_with_id(id.to_string(), None, None);
++            session.save_prepared().expect("save local snapshot");
++            assert!(snapshot.exists());
++        }
++        if write_lease {
++            crate::storage::write_session_lease(&crate::storage::SessionLease {
++                session_id: id.to_string(),
++                epoch: 1,
++                away_host: Some("dev-cloud".into()),
++                repo_root: None,
++                last_sync_snapshot: None,
++                last_sync_head: None,
++                updated_at: Utc::now().to_rfc3339(),
++            })
++            .expect("write cloud lease");
++        }
++        let mut session = make_session(id, id, false, SessionStatus::Closed);
++        if cloud_group_icon {
++            session.server_name = Some("cloud: dev-cloud".into());
++            session.server_icon = Some("☁".into());
++        }
++        let mut picker = SessionPicker::new_grouped(
++            vec![ServerGroup {
++                name: if cloud_group_icon { "cloud: dev-cloud" } else { "server" }.into(),
++                icon: if cloud_group_icon { "☁" } else { "" }.into(),
++                version: String::new(),
++                git_hash: String::new(),
++                is_running: false,
++                sessions: vec![session],
++            }],
++            vec![],
++        );
++
++        let action = picker
++            .handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++            .expect("cloud rejection keeps the picker open");
++        assert!(matches!(action, OverlayAction::Continue));
++        assert!(picker.delete_notice.is_some(), "cloud deletion must be reported for {id}");
++        assert_eq!(picker.selected_session().map(|s| s.id.as_str()), Some(id));
++        assert_eq!(snapshot.exists(), local_snapshot);
++        if write_lease {
++            assert_eq!(
++                crate::storage::read_session_lease(id).unwrap().away_host.as_deref(),
++                Some("dev-cloud")
++            );
++        }
 +    }
++}
++
++#[test]
++fn ctrl_d_deletes_no_opencode_multifile_session() {
++    let _env_lock = crate::storage::lock_test_env();
++    let home = DeletionTestHome::new();
++    let root = home.temp.path().join(".local/share/opencode/storage");
++    let session_file = root.join("session/project/ses_123.json");
++    let message_file = root.join("message/ses_123/msg_123.json");
++    let part_file = root.join("part/msg_123/prt_123.json");
++    for path in [&session_file, &message_file, &part_file] {
++        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++    }
++    std::fs::write(&session_file, r#"{"id":"ses_123"}"#).unwrap();
++    std::fs::write(&message_file, r#"{"id":"msg_123","role":"user"}"#).unwrap();
++    std::fs::write(&part_file, r#"{"type":"text","text":"hello"}"#).unwrap();
++    let path = session_file.to_string_lossy().to_string();
++    let mut session = make_session("opencode:ses_123", "opencode", false, SessionStatus::Closed);
++    session.source = SessionSource::OpenCode;
++    session.resume_target = ResumeTarget::OpenCodeSession {
++        session_id: "ses_123".into(),
++        session_path: path.clone(),
++    };
++    session.external_path = Some(path);
++    let mut picker = SessionPicker::new(vec![session]);
++
++    let action = picker.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++        .expect("unsupported deletion keeps the picker open");
++    assert!(matches!(action, OverlayAction::Continue));
++    assert!(picker.delete_notice.is_some(), "unsupported deletion must be reported");
++    assert_eq!(picker.visible_session_count(), 1);
++    assert!(session_file.exists());
++    assert!(part_file.exists());
++    assert!(message_file.exists());
++}
++
++#[test]
++fn ctrl_d_deletes_partially_then_reports_a_local_storage_error() {
++    let _env_lock = crate::storage::lock_test_env();
++    let home = DeletionTestHome::new();
++    let id = "session_delete_journal_error";
++    let mut session = Session::create_with_id(id.to_string(), None, None);
++    session.save_prepared().expect("save snapshot");
++    let snapshot = crate::session::session_path(id).expect("session path");
++    let journal = crate::session::session_journal_path_from_snapshot(&snapshot);
++    std::fs::create_dir(&journal).expect("make journal undeletable as a file");
++    let cache_file = home.temp.path().join("cache/session-picker-list-v2.json");
++    std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
++    std::fs::write(&cache_file, "{}").unwrap();
++    assert!(snapshot.exists());
++    let mut picker = SessionPicker::new(vec![make_session(id, id, false, SessionStatus::Closed)]);
++
++    let action = picker.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++        .expect("storage error keeps the picker open");
++    assert!(matches!(action, OverlayAction::Continue));
++    assert!(picker.delete_notice.is_some(), "storage failure must be reported");
++    assert_eq!(picker.selected_session().map(|s| s.id.as_str()), Some(id));
++    assert!(journal.is_dir());
++    assert!(!snapshot.exists(), "snapshot was deleted before the journal error");
++    assert!(!cache_file.exists(), "a partial deletion must invalidate the cache");
++}
++
++#[test]
++fn ctrl_d_deletes_filtered_selection_without_resurrection_on_reseed() {
++    let _env_lock = crate::storage::lock_test_env();
++    let _home = DeletionTestHome::new();
++    let deleted = make_session("session_delete_match", "delete-match", false, SessionStatus::Closed);
++    let kept = make_session("session_keep_match", "keep-match", false, SessionStatus::Closed);
++    let mut picker = SessionPicker::new(vec![deleted.clone(), kept.clone()]);
++    picker.search_query = "delete-match".into();
++    picker.search_active = true;
++    picker.rebuild_items();
++    wait_for_picker_search(&mut picker);
++    assert_eq!(picker.selected_session().map(|s| s.id.as_str()), Some(deleted.id.as_str()));
++
++    let action = picker.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++        .expect("delete filtered session");
++    assert!(matches!(action, OverlayAction::Continue));
++    wait_for_picker_search(&mut picker);
++    assert!(picker.search_active);
++    assert_eq!(picker.search_query, "delete-match");
++    assert_eq!(picker.visible_session_count(), 0);
++
++    picker.reseed_grouped(Vec::new(), vec![deleted, kept.clone()]);
++    wait_for_picker_search(&mut picker);
++    assert_eq!(picker.visible_session_count(), 0);
++    picker.search_active = false;
++    picker.search_query.clear();
++    picker.rebuild_items();
++    assert_eq!(picker.visible_session_count(), 1);
++    assert_eq!(picker.selected_session().map(|s| s.id.as_str()), Some(kept.id.as_str()));
++}
++
++#[test]
++fn ctrl_d_deletes_neither_external_file_when_backing_paths_disagree() {
++    let _env_lock = crate::storage::lock_test_env();
++    let home = DeletionTestHome::new();
++    let target_path = home.temp.path().join("target.jsonl");
++    let external_path = home.temp.path().join("other.jsonl");
++    std::fs::write(&target_path, "target").unwrap();
++    std::fs::write(&external_path, "other").unwrap();
++    let mut session = make_session("external_mismatch", "external-mismatch", false, SessionStatus::Closed);
++    session.source = SessionSource::ClaudeCode;
++    session.resume_target = ResumeTarget::ClaudeCodeSession {
++        session_id: "external_mismatch".into(),
++        session_path: target_path.to_string_lossy().to_string(),
++    };
++    session.external_path = Some(external_path.to_string_lossy().to_string());
++    let mut picker = SessionPicker::new(vec![session]);
++
++    let action = picker.handle_overlay_key(KeyCode::Char('d'), KeyModifiers::CONTROL)
++        .expect("path mismatch keeps the picker open");
++    assert!(matches!(action, OverlayAction::Continue));
++    assert!(picker.delete_notice.is_some(), "path mismatch must be reported");
++    assert_eq!(picker.visible_session_count(), 1);
++    assert_eq!(std::fs::read_to_string(&target_path).unwrap(), "target");
++    assert_eq!(std::fs::read_to_string(&external_path).unwrap(), "other");
 +}
 +
  #[test]
  fn test_rebuild_items_prunes_selected_sessions_hidden_by_filter() {
      let mut saved = make_session("session_saved", "saved", false, SessionStatus::Closed);
-@@ -2617,7 +2848,6 @@ fn preview_without_search_has_no_highlight_and_scrolls_to_bottom() {
-         "no search means no highlight color in preview"
-     );
- }
--
- #[test]
- fn onboarding_start_label_marks_home_directory() {
-     let Some(home) = dirs::home_dir() else {
