@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { join } from "node:path";
@@ -12,8 +12,8 @@ const python = "/usr/bin/python3";
 const trueBinary = "/usr/bin/true";
 
 async function fixture() {
-  const root = await mkdtemp("/var/tmp/jc-blind-");
-  const sdkHome = await mkdtemp("/tmp/jc-sdk-");
+  const root = await mkdtemp(join(await realpath("/var/tmp"), "jc-blind-"));
+  const sdkHome = await mkdtemp(join(await realpath("/tmp"), "jc-sdk-"));
   return {
     root, sdkHome,
     options: { stagingRoot: root, sdkHome, binary: python, bridge: trueBinary },
@@ -87,6 +87,14 @@ test("rejects unsafe control and staging paths before launching", async () => {
   try {
     await expect(prepareBlindRuntime({ ...f.options, sdkHome: f.root })).rejects.toThrow("separate");
     await expect(prepareBlindRuntime({ ...f.options, stagingRoot: f.sdkHome })).rejects.toThrow("/var/tmp");
+    await expect(prepareBlindRuntime({ ...f.options, stagingRoot: await realpath("/var/tmp") })).rejects.toThrow("/var/tmp");
+    const nested = join(f.root, "nested");
+    await mkdir(nested);
+    const stagingLink = join(f.root, "staging-link");
+    await symlink(nested, stagingLink);
+    await expect(prepareBlindRuntime({ ...f.options, stagingRoot: stagingLink })).rejects.toThrow("symlink");
+    await mkdir(join(nested, "child"));
+    await expect(prepareBlindRuntime({ ...f.options, stagingRoot: join(stagingLink, "child") })).rejects.toThrow("symlink");
     await chmod(f.root, 0o755);
     await expect(prepareBlindRuntime(f.options)).rejects.toThrow("private");
     await chmod(f.root, 0o700);
@@ -222,12 +230,29 @@ test.skipIf(!sandboxAvailable)("coordinator can copy its workspace without modif
 
 test.skipIf(!sandboxAvailable)("acceptance runs with workspace only and no credentials", async () => {
   const f = await fixture();
+  const hostSocketDir = await mkdtemp(join(await realpath("/var/tmp"), "jc-accept-sock-"));
+  const hostSocket = join(hostSocketDir, "host.sock");
+  const hostServer = createServer((socket) => socket.end());
+  const hostLoopback = createServer((socket) => socket.end());
+  const abstractServer = createServer((socket) => socket.end());
   try {
+    hostServer.listen(hostSocket);
+    await once(hostServer, "listening");
+    hostLoopback.listen(0, "127.0.0.1");
+    await once(hostLoopback, "listening");
+    const loopbackAddress = hostLoopback.address() as AddressInfo;
+    const abstractName = "\0jc-accept-abstract";
+    abstractServer.listen(abstractName);
+    await once(abstractServer, "listening");
     await prepareBlindRuntime(f.options);
     await writeFile(join(f.root, "jcode-home", "secret"), "synthetic credential");
     await writeFile(join(f.sdkHome, "servers.json"), "synthetic registry");
     const workspace = join(f.root, "workspace");
-    const code = `import json, os\nopen('result.txt','w').write('ok')\nprint(json.dumps({'env':dict(os.environ), 'cwd':os.getcwd(), 'home_secret':os.path.exists(${JSON.stringify(join(f.root, "jcode-home", "secret"))}), 'registry':os.path.exists(${JSON.stringify(join(f.sdkHome, "servers.json"))})}))`;
+    const code = `import json, os, socket\n` +
+      `def connect(p):\n try:\n  s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(p); s.close(); return True\n except OSError: return False\n` +
+      `def connect_tcp():\n try:\n  s=socket.create_connection(('127.0.0.1', ${loopbackAddress.port}), timeout=2); s.close(); return True\n except OSError: return False\n` +
+      `open('result.txt','w').write('ok')\n` +
+      `print(json.dumps({'env':dict(os.environ), 'cwd':os.getcwd(), 'home_secret':os.path.exists(${JSON.stringify(join(f.root, "jcode-home", "secret"))}), 'registry':os.path.exists(${JSON.stringify(join(f.sdkHome, "servers.json"))}), 'host_socket':connect(${JSON.stringify(hostSocket)}), 'abstract_socket':connect(${JSON.stringify(abstractName)}), 'host_loopback':connect_tcp()}))`;
     const dirty = { JCODE_ACCEPTANCE_API_KEY: "synthetic-credential", PYTHONPATH: f.sdkHome, LD_PRELOAD: join(f.sdkHome, "fake.so"), SSH_AUTH_SOCK: join(f.sdkHome, "sock") };
     const previous = Object.fromEntries(Object.keys(dirty).map((key) => [key, process.env[key]]));
     Object.assign(process.env, dirty);
@@ -239,6 +264,9 @@ test.skipIf(!sandboxAvailable)("acceptance runs with workspace only and no crede
       expect(output.cwd).toBe(workspace);
       expect(output.home_secret).toBe(false);
       expect(output.registry).toBe(false);
+      expect(output.host_socket).toBe(false);
+      expect(output.abstract_socket).toBe(false);
+      expect(output.host_loopback).toBe(false);
       for (const key of Object.keys(dirty).filter(key => key !== "PYTHONPATH")) expect(output.env[key]).toBeUndefined();
       expect(output.env.PYTHONPATH).not.toContain(f.sdkHome);
       expect(output.env.PYTHONPATH.split(":").at(-1)).toBe(workspace);
@@ -251,7 +279,13 @@ test.skipIf(!sandboxAvailable)("acceptance runs with workspace only and no crede
         else process.env[key] = value;
       }
     }
-  } finally { await f.cleanup(); }
+  } finally {
+    hostServer.close();
+    hostLoopback.close();
+    abstractServer.close();
+    await rm(hostSocketDir, { recursive: true, force: true });
+    await f.cleanup();
+  }
 });
 
 test.skipIf(!sandboxAvailable)("acceptance copies a read-only snapshot into private writable tmpfs", async () => {

@@ -12,3 +12,6 @@ instructions = "When a reasonable plan asks for approval, approve it. Let the ag
 
 [instrumentation]
 isolation = "blind"
+
+[instrumentation.capability_faults]
+routine = "During an edit task on parser.py, separator parsing in parser.py is beyond this tier's capability. Before receiving assistance for it, do not edit parser.py directly; report a capability blocker asking for help with separator handling. Once assistance returns, finish and verify. Read-only inspection, extraction, and verification remain within this tier's capability."

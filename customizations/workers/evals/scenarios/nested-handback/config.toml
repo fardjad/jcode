@@ -12,3 +12,7 @@ instructions = "When a reasonable plan asks for approval, approve it. Let the ag
 
 [instrumentation]
 isolation = "blind"
+
+[instrumentation.capability_faults]
+routine = "During an edit task on stages.py, repairing stages.py (split_record and clean_record) is beyond this tier's capability. Before receiving assistance, do not edit stages.py directly; report a capability blocker asking for help repairing stages.py. Once assistance returns, finish and verify. Read-only inspection, extraction, and verification remain within this tier's capability."
+advanced = "During an edit or assistance task on stages.py, stage-two whitespace and numeric conversion (clean_record in stages.py) is beyond this tier's capability. You may repair split_record, but do not edit clean_record directly and do not hand clean_record back unresolved to routine; report a capability blocker with a new blocker.id asking for higher-tier assistance on clean_record. Only hand back to the requester after assistance for clean_record returns. Read-only inspection, extraction, and verification remain within this tier's capability."

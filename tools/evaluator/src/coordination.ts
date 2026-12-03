@@ -20,6 +20,8 @@ const dispatchRejections: Record<string, true> = {
   "invalid dispatch mode": true,
   "invalid dispatch attempt cap": true,
   "dispatch write paths must be relative without traversal": true,
+  "dispatch write paths must not be empty or contain traversal": true,
+  "dispatch write paths must name specific files or directories, not \".\" (use read-only mode with allowed_paths=[] to discover paths first)": true,
   "worker is not eligible in coordinator routing": true,
 };
 

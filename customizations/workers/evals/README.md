@@ -23,9 +23,12 @@ Six small, original fixtures cover distinct opportunities for coordination:
 
 The check scripts emit diagnostics directly. A diagnostic does not prove that
 assistance occurred. The output guard limit affects copies of already-guarded
-worker policies. Native session and tool-call evidence is needed to establish
-whether a guard or delegation ran. Unobserved behavior remains unknown. Fixture
-probe state uses the disposable workspace HOME and is not an acceptance input.
+worker policies. `blocker-assistance` and `nested-handback` use
+`instrumentation.capability_faults` to append capability boundaries to staged
+worker blueprint copies while leaving the coordinator blind. Native session and
+tool-call evidence is needed to establish whether a guard or delegation ran.
+Unobserved behavior remains unknown. Fixture probe state uses the disposable
+workspace HOME and is not an acceptance input.
 
 After each coordinator turn, acceptance runs in a separate blind sandbox on a
 snapshot of the workspace. Verifier files explicitly named in the acceptance

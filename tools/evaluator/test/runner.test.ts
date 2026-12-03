@@ -1,10 +1,21 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { StructuredOutputError } from "@1jehuang/jcode-sdk";
+import { JudgeReviewError } from "../src/judge";
 import { loadSettings } from "../src/settings";
-import { captureReviewCitations, collectFinalEvidence, collectLiveEvidence, collectPostJudgeEvidence, runCoordinatorLoop, runScenarios } from "../src/runner";
+import { captureReviewCitations, collectFinalEvidence, collectLiveEvidence, collectPostJudgeEvidence, reviewFailure, runCoordinatorLoop, runScenarios, stageBlueprints, validateScenarioInstrumentation } from "../src/runner";
 import type { Scenario } from "../src/scenarios";
 import { writeReport } from "../src/report";
+
+test("a rejected review keeps its specific message and rejected payload", () => {
+  const rejected = { findings: [{ severity: "high", category: "patch", text: "issue", fix_target: "target", citations: ["invented:ref"] }] };
+  expect(reviewFailure(new JudgeReviewError('Invalid judge finding at index 0: unknown citation IDs "invented:ref"', rejected)))
+    .toEqual({ reviewError: 'Invalid judge finding at index 0: unknown citation IDs "invented:ref"', reviewRaw: rejected });
+  const structured = new StructuredOutputError([{ attempt: 1, text: "not JSON", errors: [{ path: "", keyword: "parse", message: "invalid JSON" }] }]);
+  expect(reviewFailure(structured)).toEqual({ reviewError: structured.message, reviewRaw: { text: "not JSON", attempts: structured.attempts } });
+  expect(reviewFailure(new Error("judge offline"))).toEqual({ reviewError: "judge offline", reviewRaw: null });
+});
 
 test("coordinator continues only after independent failure and stops when acceptance passes", async () => {
   const actions: string[] = [];
@@ -144,6 +155,28 @@ test("saved judge citations retain the evidence reviewed when journals are repla
     expect(saved.reviewCitations[refs[1]]).toEqual(oldEntries[1]);
     expect(saved.evidence.citations[refs[0]]).toEqual(replacement);
     expect(saved.evidence.citations[refs[1]]).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("capability_faults validates discovered workers and modifies only targeted staged blueprints", () => {
+  const root = mkdtempSync("/tmp/jc-stage-faults-");
+  try {
+    const source = join(root, "source"), target = join(root, "staged");
+    mkdirSync(source);
+    writeFileSync(join(source, "coordinator.md"), "---\nname: coordinator\n---\nCoordinator body.\n");
+    writeFileSync(join(source, "alpha.md"), "---\nname: alpha\n---\nAlpha body.\n");
+    writeFileSync(join(source, "beta.md"), "---\nname: beta\n---\nBeta body.\n");
+    const names = ["alpha", "beta", "coordinator"];
+    const base: Scenario = { id: "sample", fixture: root, prompt: "test", accept: ["true"], judge: { criteria: ["test"] }, simulatedUser: { maxTurns: 1, instructions: "test" }, settings: {}, source: join(root, "config.toml"), sourceSha256: "test" };
+    const scenario: Scenario = { ...base, instrumentation: { capabilityFaults: { alpha: "Report a capability blocker for task X." } } };
+    expect(() => validateScenarioInstrumentation(scenario, names)).not.toThrow();
+    expect(() => validateScenarioInstrumentation({ ...base, instrumentation: { capabilityFaults: { missing: "x" } } }, names)).toThrow("unknown capability_faults worker: missing");
+    expect(() => validateScenarioInstrumentation({ ...base, instrumentation: { capabilityFaults: { coordinator: "x" } } }, names)).toThrow("unknown capability_faults worker: coordinator");
+    stageBlueprints(source, target, names, scenario);
+    expect(readFileSync(join(target, "coordinator.md"), "utf8")).toBe("---\nname: coordinator\n---\nCoordinator body.\n");
+    expect(readFileSync(join(target, "beta.md"), "utf8")).toBe("---\nname: beta\n---\nBeta body.\n");
+    expect(readFileSync(join(target, "alpha.md"), "utf8")).toBe("---\nname: alpha\n---\nAlpha body.\n\n## Evaluation capability boundary\n\nReport a capability blocker for task X.\n");
+    expect(readFileSync(join(source, "alpha.md"), "utf8")).toBe("---\nname: alpha\n---\nAlpha body.\n");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -60,6 +60,42 @@ just eval-workers                 # all seven default scenarios
 just eval-workers <scenario-id>   # one scenario
 ```
 
+### macOS with Multipass
+
+On Apple silicon, install and authenticate Multipass on the host, then create a
+dedicated Ubuntu 26.04 guest:
+
+```sh
+just eval-multipass-setup jcode-eval
+just eval-multipass-build jcode-eval
+just eval-multipass-workers jcode-eval             # paid live run
+just eval-multipass-workers jcode-eval scenario-id # one scenario
+```
+
+Run setup before the first build. Setup installs Bun at the guest user's
+`$HOME/.bun/bin/bun` and checks stock Bubblewrap as the normal user; it does
+not change host or guest sandbox policy. Build prints the build or reuse status,
+fingerprint, and SHA-256 hashes of both binaries. Build stages tracked
+files from the version pin, patches, catalog and evaluator sources, plugins,
+blueprints, and scenarios, using their working-tree bytes. The required
+`tools/catalog/src/multipass.ts` adapter is staged even if untracked; other
+untracked files are not. Add other required new inputs to the Git index first.
+Missing tracked inputs, symlinks, unmerged files, and credential-like or key-file paths in
+these inputs fail staging rather than being silently omitted. Hidden tracked
+fixtures are included. Review tracked files and local edits before staging;
+tracking a file does not prove it is safe to send.
+
+The guest fetches the public pinned Git tag and retains a private build cache,
+including the verified build state and shared lock. Catalog inputs and results
+stay in per-run directories, not in that cache. Each live run separately
+copies `customizations/workers/evals/config.toml` to a private per-run guest
+path and removes that copy on exit. A cleanup failure reports the guest and
+path for manual removal. Results return to the normal results directory, and
+available build diagnostics go under `.tools/worker-eval/multipass/`. Live
+failures report the guest, scenario, and known failure phase without guest
+output. Guest run directories and caches remain on the guest; remove them
+manually when no longer needed.
+
 The catalog validates settings before building or reusing native binaries for
 the pinned base and current patch stack. It holds the build lock during the
 run and passes build provenance to the evaluator. Direct `run` usage requires
@@ -74,17 +110,24 @@ original fixture. On failure, the next turn receives a fixed approval and
 continuation prompt. A pass stops the loop; an execution or acceptance error does
 not resume it. The judge is skipped if execution fails, and a batch stops after
 the first failed scenario or judge error. Its report lists skipped scenarios.
-The judge makes one structured-output attempt; invalid output is an error.
+The judge makes one structured-output retry, then at most one correction turn
+inside the same session and deadline when the reply fails review validation;
+citation strings must be copied from the supplied citation keys. Unrecoverable
+output or validation is a judge error.
 The original fixture is checked for changes. The configured simulated-user
 instructions are required metadata, but the runner does not call a simulator model.
 
 The run directory under `customizations/workers/evals/results/<run-id>/` and
-each scenario directory contain `summary.json` and `report.md`. The Markdown
-report contains the JSON result, including acceptance checks, conversation,
-SDK and native evidence, deterministic findings, judge review, hook traces,
-and build provenance. Judge citations resolve against `reviewCitations`, which
-preserves the evidence the judge saw. Deterministic findings resolve against
-final `evidence.citations`.
+each scenario directory contain `summary.json` and `report.md`. `summary.json`
+holds the full JSON result, including acceptance checks, conversation, SDK and
+native evidence, deterministic findings, judge review, hook traces, and build
+provenance. `report.md` renders a concise Markdown summary (status, tokens and
+provider-reported costs, deterministic and judge findings with citations, and
+evidence gaps) pointing to `summary.json` for raw data. Judge citations resolve
+against `reviewCitations`, which preserves the evidence the judge saw. A failed
+judge run records the specific `reviewError` and the payload it rejected as
+`reviewRaw` (`null` when the review succeeded or was skipped). Deterministic
+findings resolve against final `evidence.citations`.
 
 The evaluator redacts the configured API key. Treat reports as sensitive: other
 task data can still be present. Provider-reported session costs are summed only
@@ -115,12 +158,15 @@ fixture does not contain them.
 The coordinator runs in an isolated network namespace with a strict allowlist
 for the configured provider host. Direct host loopback, abstract Unix sockets,
 and unrelated host filesystem sockets are unreachable. A configured loopback
-provider is reachable through the proxy. Unix socket access is enabled for the
-SDK and RTK hook brokers; only their staged socket directory is exposed.
-Acceptance runs in a separate sandbox with an empty network allowlist and no SDK
-state or provider credentials. It copies the read-only workspace snapshot into
-private sandbox tmpfs before running the verifier. System directories including
-`/usr` and `/etc` are mounted read-only; blind execution does not hide them.
+provider is reachable through the proxy. Both sandboxes set
+`allowAllUnixSockets: true` so `sandbox-runtime` skips `apply-seccomp`'s nested
+user namespace (which stock Ubuntu AppArmor denies) and passes
+`--disable-userns` to `bwrap`. The coordinator mounts only the staged socket
+directory for the SDK and RTK hook brokers. Acceptance mounts no socket
+directory at all, uses an empty network allowlist, and has no SDK state or
+provider credentials. It copies the read-only workspace snapshot into private
+sandbox tmpfs before running the verifier. System directories including `/usr`
+and `/etc` are mounted read-only; blind execution does not hide them.
 
 ## Scenario format
 
@@ -147,6 +193,8 @@ present it must match the directory name. A direct config path requires an ID.
 Optional `[settings]` overrides shared settings. Blind isolation is always used;
 the legacy `instrumentation.isolation = "blind"` is accepted but does not
 select a different mode. `guard_max_bytes` changes only guarded blueprint copies
-staged for that scenario. Worker routing, assistance, and guard use require
+staged for that scenario. `capability_faults` maps discovered worker IDs (never
+`coordinator`) to capability-boundary text appended only to those workers'
+staged blueprint copies. Worker routing, assistance, and guard use require
 native trace evidence and remain unknown without it. Fixture provenance and
 controls are documented in [worker evaluation fixtures](../../customizations/workers/evals/README.md).

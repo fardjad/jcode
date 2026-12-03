@@ -27,3 +27,53 @@ test("writes owner-only redacted reports retaining findings, gaps and provider c
     expect(summary["[REDACTED]"]).toBe("hidden");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("renders a concise Markdown summary instead of dumping raw transcripts and events", async () => {
+  const root = await mkdtemp(join(tmpdir(), "judge-report-md-"));
+  try {
+    const bigPayload = "x".repeat(50_000);
+    const scenario = {
+      id: "extraction",
+      execution: { status: "completed", error: null, termination: "accepted" },
+      acceptance: { status: "pass", command: ["python3", "-m", "unittest"] },
+      acceptanceChecks: [{ status: "fail" }, { status: "pass" }],
+      events: [{ ev: "runtime_info", blob: bigPayload }],
+      findings: [],
+      review: {
+        findings: [{
+          severity: "medium",
+          category: "plugin",
+          text: "First verification lacked checks.",
+          fix_target: "dispatch preflight",
+          citations: ["dispatch:verify"],
+        }],
+      },
+      reviewError: null,
+      reviewSkipped: null,
+      evidence: {
+        sessions: [{
+          id: "coord-1",
+          persisted: {
+            parent_id: null,
+            messages: [{ id: "m1", content: [{ type: "text", text: bigPayload }], token_usage: { input_tokens: 1000, output_tokens: 50, cache_read_input_tokens: 800 } }],
+          },
+        }],
+        records: [],
+        citations: { "dispatch:verify": { blob: bigPayload } },
+        gaps: ["SDK tools unavailable for worker"],
+        costs: { totalUsd: null, bySession: { "coord-1": null }, inputTokens: 1000, outputTokens: 50, cacheReadInputTokens: 800 },
+      },
+    };
+    await writeReport(root, { scenarios: [scenario], skippedScenarios: ["other"] }, []);
+    const markdown = await readFile(join(root, "report.md"), "utf8");
+    expect(markdown).not.toContain(bigPayload);
+    expect(markdown).toContain("extraction");
+    expect(markdown).toContain("First verification lacked checks.");
+    expect(markdown).toContain("`dispatch:verify`");
+    expect(markdown).toContain("Provider-reported cost: unknown");
+    expect(markdown).toContain("SDK tools unavailable for worker");
+    expect(markdown).toContain("Skipped scenarios: `other`");
+    expect(markdown).toContain("`summary.json`");
+    expect(markdown.length).toBeLessThan(3000);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -53,10 +53,14 @@ blueprint, plugin, scenario, and settings identities without printing credential
 
 ## 3. Run once through the isolated recipe
 
-Run `just eval-workers <scenario-id>` or `just eval-workers` from the catalog
-root. The recipe uses the isolated evaluator, snapshotted blueprints and RTK.
-Delegation authority comes from native blueprint frontmatter and config overrides,
-not a delegation-guard plugin. Do not read or print private credentials.
+On Linux, run `just eval-workers <scenario-id>` or `just eval-workers` from the
+catalog root. On macOS, the blind Bubblewrap runtime requires Linux, so run
+`just eval-multipass-workers <guest> <scenario-id>` (or
+`just eval-multipass-workers <guest>`) against an Ubuntu 26.04 Multipass guest
+prepared with `just eval-multipass-setup <guest>`. Both recipes use the
+isolated evaluator, snapshotted blueprints, and RTK. Delegation authority comes
+from native blueprint frontmatter and config overrides, not a delegation-guard
+plugin. Do not read or print private credentials.
 
 ## 4. Read dimensions, cost, and evidence independently
 

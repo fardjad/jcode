@@ -8,7 +8,7 @@ export interface Scenario {
   judge: { criteria: string[] };
   simulatedUser: { maxTurns: number; instructions: string };
   settings: SettingsOverrides; source: string; sourceSha256: string;
-  instrumentation?: { guardMaxBytes?: number };
+  instrumentation?: { guardMaxBytes?: number; capabilityFaults?: Record<string, string> };
 }
 export interface FileState { sha256: string; mode: number; binary: boolean }
 export type FixtureBaseline = Record<string, FileState>;
@@ -55,10 +55,23 @@ function loadFile(path: string, expectedId?: string): Scenario {
   snapshot(fixture);
   let instrumentation: Scenario["instrumentation"];
   if (value.instrumentation !== undefined) {
-    if (!object(value.instrumentation) || Object.keys(value.instrumentation).some(k => !["isolation", "guard_max_bytes"].includes(k)) || (value.instrumentation.isolation !== undefined && value.instrumentation.isolation !== "blind")) throw new Error("instrumentation allows blind isolation and guard_max_bytes only");
+    if (!object(value.instrumentation) || Object.keys(value.instrumentation).some(k => !["isolation", "guard_max_bytes", "capability_faults"].includes(k)) || (value.instrumentation.isolation !== undefined && value.instrumentation.isolation !== "blind")) throw new Error("instrumentation allows blind isolation, guard_max_bytes, and capability_faults only");
     const max = value.instrumentation.guard_max_bytes;
     if (max !== undefined && (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1)) throw new Error("instrumentation guard_max_bytes must be a positive integer");
-    instrumentation = max === undefined ? {} : { guardMaxBytes: max as number };
+    let capabilityFaults: Record<string, string> | undefined;
+    if (value.instrumentation.capability_faults !== undefined) {
+      const faults = value.instrumentation.capability_faults;
+      if (!object(faults) || !Object.keys(faults).length) throw new Error("instrumentation capability_faults must be a nonempty table");
+      capabilityFaults = {};
+      for (const [worker, text] of Object.entries(faults)) {
+        if (worker === "coordinator" || !/^[a-z0-9][a-z0-9_-]*$/.test(worker)) throw new Error(`instrumentation capability_faults worker ID is invalid: ${worker}`);
+        if (typeof text !== "string" || !text.trim()) throw new Error(`instrumentation capability_faults for ${worker} must be nonempty text`);
+        capabilityFaults[worker] = text.trim();
+      }
+    }
+    instrumentation = {};
+    if (max !== undefined) instrumentation.guardMaxBytes = max as number;
+    if (capabilityFaults !== undefined) instrumentation.capabilityFaults = capabilityFaults;
   }
   return { id, fixture, prompt: value.prompt.trim(), accept: value.accept, judge: { criteria: value.judge.criteria.map(x => x.trim()) }, simulatedUser: { maxTurns: value.simulated_user.max_turns as number, instructions: value.simulated_user.instructions.trim() }, settings: value.settings === undefined ? {} : validateScenarioOverrides(value.settings), source: resolve(path), sourceSha256: hash(raw), instrumentation };
 }

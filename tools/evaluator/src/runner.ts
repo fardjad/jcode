@@ -1,10 +1,10 @@
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { JcodeClient, type RunOptions, type TurnResult } from "@1jehuang/jcode-sdk";
+import { JcodeClient, StructuredOutputError, type RunOptions, type TurnResult } from "@1jehuang/jcode-sdk";
 import { prepareBlindRuntime, runBlindCommand } from "./blind_runtime";
 import { collectEvidence, type EvidenceClient } from "./evidence";
 import { analyzeCoordination } from "./coordination";
-import { runJudge } from "./judge";
+import { buildJudgeInput, JudgeReviewError, runJudge } from "./judge";
 import { startPluginBroker } from "./plugin";
 import { prepareFixture, verifyFixture, type Scenario } from "./scenarios";
 import { mergeSettings, type EvaluationSettings } from "./settings";
@@ -12,7 +12,7 @@ import { writeReport } from "./report";
 import type { EvidenceBundle, Review } from "./types";
 
 export interface RunArguments { binary: string; bridge: string; blueprints: string; plugins: string; output: string; buildProvenance?: string; }
-interface ScenarioOutcome extends Record<string, unknown> { execution: { status: string; error: string | null }; acceptance: Record<string, unknown>; reviewError: string | null; }
+interface ScenarioOutcome extends Record<string, unknown> { execution: { status: string; error: string | null }; acceptance: Record<string, unknown>; reviewError: string | null; reviewRaw: unknown | null; }
 const continuation = "Approved. Proceed with implementation and verification according to your plan. Make sound implementation decisions yourself without weakening acceptance.";
 
 export function blueprintNames(directory: string): string[] {
@@ -31,12 +31,22 @@ export function validateWorkerOverrides(settings: EvaluationSettings, names: str
   }
 }
 
-function stageBlueprints(source: string, target: string, names: string[], scenario: Scenario): void {
+export function validateScenarioInstrumentation(scenario: Scenario, names: string[]): void {
+  for (const worker of Object.keys(scenario.instrumentation?.capabilityFaults ?? {})) {
+    if (worker === "coordinator" || !names.includes(worker)) throw new Error(`unknown capability_faults worker: ${worker}`);
+  }
+}
+
+export function stageBlueprints(source: string, target: string, names: string[], scenario: Scenario): void {
   mkdirSync(target, { recursive: true, mode: 0o700 }); let guards = 0;
   for (const name of names) {
     let text = readFileSync(join(source, `${name}.md`), "utf8");
     if (scenario.instrumentation?.guardMaxBytes !== undefined) {
       text = text.replace(/output-guard:\s*\{\s*max-bytes:\s*\d+\s*\}/g, () => { guards++; return `output-guard: {max-bytes: ${scenario.instrumentation!.guardMaxBytes}}`; });
+    }
+    const fault = name === "coordinator" ? undefined : scenario.instrumentation?.capabilityFaults?.[name];
+    if (fault !== undefined) {
+      text = `${text.trimEnd()}\n\n## Evaluation capability boundary\n\n${fault}\n`;
     }
     writeFileSync(join(target, `${name}.md`), text, { mode: 0o600, flag: "wx" });
   }
@@ -76,7 +86,7 @@ function rejectSymlinks(root: string): void {
 
 /** Run unchanged fixture verifier files against a separate snapshot of the produced code. */
 export async function runAcceptance(scenario: Scenario, workspace: string, baseline: ReturnType<typeof prepareFixture>, timeoutMs: number): Promise<Record<string, unknown>> {
-  const target = mkdtempSync("/var/tmp/jcode-accept-");
+  const target = mkdtempSync(join(realpathSync("/var/tmp"), "jcode-accept-"));
   try {
     cpSync(workspace, target, { recursive: true, dereference: false });
     rejectSymlinks(target);
@@ -126,6 +136,13 @@ export async function collectLiveEvidence(client: EvidenceClient, coordinatorId:
     getHistory: async id => { check(id); return client.getHistory(id); },
     listTools: async id => { check(id); return client.listTools(id); },
   }, jcodeHome, blueprints, { attachedSessionId: coordinatorId });
+}
+
+/** Keep the specific judge failure and the payload it rejected for the report. */
+export function reviewFailure(error: unknown): { reviewError: string; reviewRaw: unknown } {
+  if (error instanceof JudgeReviewError) return { reviewError: error.message, reviewRaw: error.rawReview ?? null };
+  if (error instanceof StructuredOutputError) return { reviewError: error.message, reviewRaw: { text: error.lastText, attempts: error.attempts } };
+  return { reviewError: error instanceof Error ? error.message : String(error), reviewRaw: null };
 }
 
 /** Preserve exactly what the judge cited before journals or task records change. */
@@ -178,17 +195,17 @@ export async function collectFinalEvidence(live: EvidenceBundle, jcodeHome: stri
 }
 
 export async function runScenario(args: RunArguments, scenario: Scenario, shared: EvaluationSettings, names: string[]): Promise<ScenarioOutcome> {
-  const settings = mergeSettings(shared, scenario.settings); validateWorkerOverrides(settings, names);
+  const settings = mergeSettings(shared, scenario.settings); validateWorkerOverrides(settings, names); validateScenarioInstrumentation(scenario, names);
   const buildProvenance: unknown = args.buildProvenance ? JSON.parse(readFileSync(args.buildProvenance, "utf8")) : null;
-  const staging = mkdtempSync("/var/tmp/jcode-eval-");
-  const sdkHome = mkdtempSync("/tmp/jcode-sdk-");
+  const staging = mkdtempSync(join(realpathSync("/var/tmp"), "jcode-eval-"));
+  const sdkHome = mkdtempSync(join(realpathSync("/tmp"), "jcode-sdk-"));
   const workspace = join(staging, "workspace"), configDir = join(staging, "config"), blueprintDir = join(configDir, "blueprints"), bin = join(staging, "bin");
   const output = join(args.output, scenario.id);
   const originalEnv = { ...process.env }; const toolPath = process.env.PATH ?? "/usr/bin:/bin";
   let client: JcodeClient | undefined; let broker: Awaited<ReturnType<typeof startPluginBroker>> | undefined;
   let coordinatorId: string | undefined;
   let baseline: ReturnType<typeof prepareFixture> | undefined;
-  let evidence: EvidenceBundle | undefined; let executionError: string | undefined; let reviewError: string | undefined;
+  let evidence: EvidenceBundle | undefined; let executionError: string | undefined; let reviewError: string | undefined; let reviewRaw: unknown = null;
   let reviewSkipped: string | null = "execution did not reach judge";
   let acceptance: Record<string, unknown> = { status: "not-run" }; let review: Review | undefined; let reviewCitations: Record<string, unknown> | null = null; let diff: unknown;
   let conversation: Record<string, unknown>[] = [], events: unknown[] = [], acceptanceChecks: Record<string, unknown>[] = [], initialTools: unknown = null, termination = "startup-error";
@@ -228,9 +245,10 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
         const activeJudge = existsSync(apiSocket)
           ? (judgeClient = await JcodeClient.connect({ socketPath: apiSocket, requestTimeoutMs: settings.limits.turnTimeoutSeconds * 1000 }))
           : client;
-        review = await runJudge(activeJudge, workspace, `worker_acceptance:${settings.modelFor("judge")}`, settings.effortFor("judge"), { scenario: { id: scenario.id, prompt: scenario.prompt, criteria: scenario.judge.criteria }, conversation, events, initialTools, acceptance, acceptanceChecks, diff, evidence, deterministic }, evidence.citations, settings.limits.turnTimeoutSeconds * 1000, id => { if (id !== coordinatorId) excludedSessions.add(id); });
-        reviewCitations = captureReviewCitations(review, evidence.citations);
-      } catch (error) { reviewError = error instanceof Error ? error.message : String(error); }
+        const judgeInput = buildJudgeInput({ scenario: { id: scenario.id, prompt: scenario.prompt, criteria: scenario.judge.criteria }, conversation, initialTools, acceptance, acceptanceChecks, diff, evidence, deterministic });
+        review = await runJudge(activeJudge, workspace, `worker_acceptance:${settings.modelFor("judge")}`, settings.effortFor("judge"), judgeInput.payload, judgeInput.citations, settings.limits.turnTimeoutSeconds * 1000, id => { if (id !== coordinatorId) excludedSessions.add(id); });
+        reviewCitations = captureReviewCitations(review, judgeInput.citations);
+      } catch (error) { ({ reviewError, reviewRaw } = reviewFailure(error)); }
       finally { if (judgeClient) { try { await judgeClient.close(); } catch {} } }
       evidence = await collectPostJudgeEvidence(client, evidence, jcodeHome, blueprintDir, excludedSessions);
     } else reviewSkipped = "execution failed";
@@ -244,7 +262,7 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
     for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, originalEnv);
     if (baseline) { try { verifyFixture(scenario, baseline); } catch (error) { executionError ??= String(error); } }
   }
-  const result = { id: scenario.id, scenarioSource: { path: scenario.source, sha256: scenario.sourceSha256 }, execution: { status: executionError ? "error" : "completed", error: executionError ?? null, termination }, conversation, events, initialTools, acceptance, acceptanceChecks, diff, findings: evidence ? analyzeCoordination(evidence) : [], review: review ?? null, reviewCitations, reviewError: reviewError ?? null, reviewSkipped, evidence: evidence ?? null, hookTrace: broker?.traces ?? [], buildProvenance };
+  const result = { id: scenario.id, scenarioSource: { path: scenario.source, sha256: scenario.sourceSha256 }, execution: { status: executionError ? "error" : "completed", error: executionError ?? null, termination }, conversation, events, initialTools, acceptance, acceptanceChecks, diff, findings: evidence ? analyzeCoordination(evidence) : [], review: review ?? null, reviewCitations, reviewError: reviewError ?? null, reviewRaw, reviewSkipped, evidence: evidence ?? null, hookTrace: broker?.traces ?? [], buildProvenance };
   try { await writeReport(output, result, [settings.apiKey]); }
   finally { rmSync(staging, { recursive: true, force: true }); rmSync(sdkHome, { recursive: true, force: true }); }
   return result;
@@ -252,7 +270,7 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
 
 export async function runScenarios(args: RunArguments, scenarios: Scenario[], settings: EvaluationSettings): Promise<number> {
   const names = blueprintNames(args.blueprints);
-  for (const scenario of scenarios) validateWorkerOverrides(mergeSettings(settings, scenario.settings), names);
+  for (const scenario of scenarios) { validateWorkerOverrides(mergeSettings(settings, scenario.settings), names); validateScenarioInstrumentation(scenario, names); }
   mkdirSync(args.output, { recursive: true, mode: 0o700 });
   const results = [];
   for (const scenario of scenarios) {

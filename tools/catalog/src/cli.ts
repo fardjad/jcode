@@ -7,6 +7,7 @@ import { ensurePinnedSdk } from "./sdk";
 import { checkCatalog, checkIsolation, createPatched, snapshotPatches, listPatches } from "./patches";
 import { validateStack, learnUpstream, testAll, testPatch } from "./validate";
 import { prepareWorkerEvalBuild, runWorkerEvaluation } from "./eval";
+import { multipass } from "./multipass";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const help = `Develop and validate the jcode patch catalog.
@@ -17,6 +18,7 @@ Usage: bun tools/catalog/src/cli.ts COMMAND
   patches test [PATCH] [--all] [--only PATCH]... [--force] [--compat-each]
   patches learn [--merge] [--repeat N]
   workers build | evaluate [SCENARIO]
+  workers multipass setup | build | evaluate GUEST [SCENARIO]
   version set RELEASE [EXPECTED_COMMIT]
   install | test | push | sdk-sync
 `;
@@ -102,8 +104,20 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
     return;
   }
   if (group === "workers") {
+    if (command === "multipass") {
+      const [action, guest, scenario, ...extra] = rest;
+      if ((action !== "setup" && action !== "build" && action !== "evaluate") || !guest || extra.length || (scenario !== undefined && action !== "evaluate")) throw new Error("usage: workers multipass setup|build|evaluate GUEST [SCENARIO]");
+      await multipass({ root, action, guest, scenario, clientHome: originalEnv.HOME }); return;
+    }
     if (command === "build") { expectNoArgs(rest); console.log(JSON.stringify(await prepareWorkerEvalBuild(root))); return; }
-    if (command === "evaluate") { if (rest.length > 1) throw new Error("expected at most one scenario"); await runWorkerEvaluation(root, rest[0]); return; }
+    if (command === "evaluate") {
+      if (rest.length > 1) throw new Error("expected at most one scenario");
+      if (process.platform !== "linux") {
+        throw new Error("local worker evaluation requires Linux; on macOS use `just eval-multipass-workers <guest> [scenario]`");
+      }
+      await runWorkerEvaluation(root, rest[0]);
+      return;
+    }
   }
   if (group === "patches") {
     if (command === "test") {

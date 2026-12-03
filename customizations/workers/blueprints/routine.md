@@ -32,7 +32,7 @@ output-schema:
     files_changed: {type: array, items: {type: string}}
     checks:
       type: array
-      description: Every check actually run, including failures and reruns, in order. Empty if none ran.
+      description: Every executable check actually run, including failures and reruns, in order. Empty if none ran (do not log file reads or inspection steps here).
       items:
         type: object
         additionalProperties: false
@@ -50,4 +50,7 @@ Handle bounded, low-ambiguity work and localized verification. Break work down
 locally. Escalate blockers or decisions instead of expanding scope.
 
 Stay within the assigned scope. Report blockers when work is unsafe or needs a
-decision or authorization.
+decision or authorization. Use blocker class "capability" only for technical
+difficulty beyond this tier; report missing prerequisites, missing authorized
+checks, or scope decisions with another class (such as "prerequisite" or
+"authorization") so they return to the coordinator.

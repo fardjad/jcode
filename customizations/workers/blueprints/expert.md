@@ -35,7 +35,7 @@ output-schema:
     files_changed: {type: array, items: {type: string}}
     checks:
       type: array
-      description: Every check actually run, including failures and reruns, in order. Empty if none ran.
+      description: Every executable check actually run, including failures and reruns, in order. Empty if none ran (do not log file reads or inspection steps here).
       items:
         type: object
         additionalProperties: false

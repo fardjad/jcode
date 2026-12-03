@@ -15,17 +15,14 @@ reads. Coordinator policy controls dispatch, retries, assistance, check caps
 and same-session handback. Dispatch freezes worker, extractor and communication
 policies for the operation; SDK and native tool permissions remain enforced.
 
-Align jcode's effective system prompts with coordinator and worker blueprints:
-remove base system_prompt.md directives that conflict with coordinator approval
-gates, worker scope boundaries, and uncapped worker reports ("Fix problems over
-surfacing them.", "Do things before you are asked.", "Accomplish user intent
-over literals.", and "User response summary should be under 5 lines."). Load
+Align dispatched worker and extractor prompts with their blueprints: load
 dispatched worker and extractor blueprint instructions in session.system_prompt
 (appending AGENTS.md for dispatched workers without DEFAULT_SYSTEM_PROMPT,
-MERMAID_PROMPT, or Available Skills). Gate coordinator routing, dispatch_task,
-and root extraction on swarm_enabled; hide upstream swarm tools and suppress
-SWARM_USER_MESSAGE_REMINDER whenever coordinator routing or a worker blueprint
-is active.
+MERMAID_PROMPT, or Available Skills) while keeping base system_prompt.md
+unchanged for coordinator and default sessions. Gate coordinator routing,
+dispatch_task, and root extraction on swarm_enabled; hide upstream swarm tools
+and suppress SWARM_USER_MESSAGE_REMINDER whenever coordinator routing or a
+worker blueprint is active.
 
 When explicitly enabled, the output guard bounds text, titles and serialized
 metadata, saves withheld results and permits authorized, scoped read-only
@@ -41,29 +38,25 @@ panes without taking focus. Close panes and remove finished or blocked workers
 from live state while retaining persisted sessions and operation records.
 
 Why it exists:
-Reusable roles and validated contracts make delegation repeatable. Trimming
-conflicting base-prompt directives, placing worker blueprint instructions in the
-system prompt, and keeping upstream swarm mutually exclusive with coordinator
-routing prevent prompt/tool contradictions. Policy, scoped extraction and
-bounded text reduce unnecessary context without removing worker tools or
-pretending attachments are size-limited. Observers make live work visible
-without giving the viewer session control.
+Reusable roles and validated contracts make delegation repeatable. Placing
+worker blueprint instructions in session.system_prompt and keeping upstream
+swarm mutually exclusive with coordinator routing prevent prompt and tool
+contradictions without removing upstream autonomy guidance from the base
+prompt. Policy, scoped extraction and bounded text reduce unnecessary context
+without removing worker tools or pretending attachments are size-limited.
+Observers make live work visible without giving the viewer session control.
 
 Upstream integration points:
-worker_blueprint, system_prompt.md, prompt_tests.rs and configuration in
-jcode-base and jcode-config-types; blueprint tools, output boundary, extraction
-scope, agent lifecycle, prompting, turn execution, swarm, server dispatcher,
-internal commands and observer in jcode-app-core; protocol and swarm types;
-terminal launch and TUI replay, rendering and status paths.
+worker_blueprint and configuration in jcode-base and jcode-config-types;
+blueprint tools, output boundary, extraction scope, agent lifecycle, prompting,
+turn execution, swarm, server dispatcher, internal commands and observer in
+jcode-app-core; protocol and swarm types; terminal launch and TUI replay,
+rendering and status paths.
 
 Update guidance:
-On upstream syncs, inspect crates/jcode-base/src/prompt/system_prompt.md for
-any newly added directives that override coordinator approval gates, worker
-scope/escalation boundaries, or uncapped worker reports, and keep
-built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts enforcing the
-trimmed set. Keep dispatched worker and extractor instructions in
-session.system_prompt and keep coordinator routing and upstream swarm mutually
-exclusive (both gated off when swarm is disabled).
+Keep dispatched worker and extractor instructions in session.system_prompt and
+keep coordinator routing and upstream swarm mutually exclusive (both gated off
+when swarm is disabled).
 Keep schema and tool policy validation, frozen communication and extractor
 snapshots, process-local counters and authorized extraction across spawn,
 restore and clear. Do not reintroduce external_write_paths or separate grant
@@ -78,7 +71,6 @@ platform-specific extraction coverage.
 
 Validation:
 cargo test -p jcode-base worker_blueprint --lib
-cargo test -p jcode-base built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts --lib
 cargo test -p jcode-app-core blueprint --lib
 cargo test -p jcode-app-core worker_output --lib
 cargo test -p jcode-app-core dispatcher:: --lib
@@ -178,11 +170,11 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/debug_session_admin.rs         |    3 +
  .../jcode-app-core/src/server/debug_tests.rs  |    2 +
  .../src/server/dispatch_observer.rs           |  539 ++++
- .../src/server/dispatcher/mod.rs              |  454 ++++
- .../src/server/dispatcher/runtime.rs          |  441 ++++
- .../src/server/dispatcher/runtime_store.rs    |  681 +++++
- .../src/server/dispatcher/runtime_tests.rs    | 2235 +++++++++++++++++
- .../src/server/dispatcher/tests.rs            |  381 +++
+ .../src/server/dispatcher/mod.rs              |  464 ++++
+ .../src/server/dispatcher/runtime.rs          |  451 ++++
+ .../src/server/dispatcher/runtime_store.rs    |  684 +++++
+ .../src/server/dispatcher/runtime_tests.rs    | 2240 +++++++++++++++++
+ .../src/server/dispatcher/tests.rs            |  426 ++++
  .../src/server/extraction_handler.rs          |  267 ++
  .../src/server/extraction_handler_tests.rs    |  618 +++++
  .../src/server/extraction_operation.rs        |  462 ++++
@@ -190,7 +182,8 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-app-core/src/server/headless.rs  |  106 +-
  .../src/server/idle_hibernation.rs            |    1 +
  .../src/server/internal_command.rs            | 1048 ++++++++
- .../src/server/lane_dispatch.rs               |    1 +
+ .../src/server/lane_dispatch.rs               |   42 +-
+ .../src/server/lane_dispatch_tests.rs         |   28 +
  .../src/server/live_context_tests.rs          |    1 +
  crates/jcode-app-core/src/server/live_turn.rs |  168 +-
  .../jcode-app-core/src/server/reload_tests.rs |    1 +
@@ -212,7 +205,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
- crates/jcode-app-core/src/tool/blueprint.rs   | 1258 ++++++++++
+ crates/jcode-app-core/src/tool/blueprint.rs   | 1258 +++++++++
  .../src/tool/blueprint_tests.rs               | 1706 +++++++++++++
  crates/jcode-app-core/src/tool/check.rs       |   76 +
  crates/jcode-app-core/src/tool/codemode.rs    |   14 +-
@@ -240,8 +233,6 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-base/src/config_tests.rs         |   53 +
  crates/jcode-base/src/hooks.rs                |    5 +
  crates/jcode-base/src/lib.rs                  |    1 +
- crates/jcode-base/src/prompt/system_prompt.md |    4 -
- crates/jcode-base/src/prompt_tests.rs         |    8 +-
  crates/jcode-base/src/session.rs              |  109 +
  crates/jcode-base/src/session/journal.rs      |    5 +-
  crates/jcode-base/src/session_tests/cases.rs  |  289 +++
@@ -272,7 +263,7 @@ cargo test -p jcode-swarm-core --lib
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 154 files changed, 24534 insertions(+), 436 deletions(-)
+ 153 files changed, 24670 insertions(+), 430 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/mod.rs
@@ -10776,10 +10767,10 @@ index 000000000..97d26ee1f
 +pub use unix::run_viewer;
 diff --git a/crates/jcode-app-core/src/server/dispatcher/mod.rs b/crates/jcode-app-core/src/server/dispatcher/mod.rs
 new file mode 100644
-index 000000000..e8596995d
+index 000000000..42b025b09
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/mod.rs
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,464 @@
 +//! Deterministic routing state. No session or tool execution is performed here.
 +#![allow(dead_code)]
 +
@@ -10887,12 +10878,22 @@ index 000000000..e8596995d
 +    pub command: String,
 +    pub outcome: String,
 +}
-+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 +pub enum BlockerClass {
 +    Capability,
 +    Environment,
-+    #[serde(other)]
 +    Other,
++}
++
++impl<'de> Deserialize<'de> for BlockerClass {
++    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++        let value = String::deserialize(deserializer)?;
++        Ok(match value.trim().to_ascii_lowercase().as_str() {
++            "capability" => Self::Capability,
++            "environment" => Self::Environment,
++            _ => Self::Other,
++        })
++    }
 +}
 +#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 +pub enum Report {
@@ -11236,10 +11237,10 @@ index 000000000..e8596995d
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..2f727d65c
+index 000000000..db4f297ed
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,451 @@
 +//! Server adapter for dispatcher owners and bounded blocker consultations.
 +
 +use super::runtime_store::{DispatchOperation, Phase, RuntimeStore, TaskInput, WorkerSnapshot};
@@ -11574,7 +11575,12 @@ index 000000000..2f727d65c
 +                        format!("Retry your existing assignment in this same session under its original limits. Your prior blocker report:\n{}", serde_json::to_string_pretty(report)?)
 +                    };
 +                    operation = self.store.reserve_resume(&resolved)?;
-+                    prompt.push_str("\n\nSubmit a fresh report for this turn.");
++                    let resumed_is_helper = operation.actors.iter().find(|actor| actor.session_id == *session).is_some_and(|actor| actor.purpose.is_some());
++                    if resumed_is_helper {
++                        prompt.push_str("\n\nSubmit a fresh report for this turn. As the blocker-assistance helper, use outer status resolved on success (not completed).");
++                    } else {
++                        prompt.push_str("\n\nSubmit a fresh report for this turn. As the task owner, use outer status completed on success (not resolved).");
++                    }
 +                    receivers.insert(session.clone(), self.store.bind_report(&operation)?);
 +                }
 +                _ => {
@@ -11592,7 +11598,7 @@ index 000000000..2f727d65c
 +        "if":{"required":["status"],"properties":{"status":{"const":"blocked"}}},"then":{"required":["blocker"]},"else":{"if":{"required":["status"]},"then":{"not":{"required":["blocker"]}}},"properties":{
 +        "status":{"enum":["completed","blocked","resolved"]},
 +        "result":original,
-+        "identity":{"type":"object","additionalProperties":false,"required":["task_id","session_id","turn_serial","blocker_id","source_session_id"],"properties":{
++        "identity":{"type":"object","description":"Omit this field; the server binds identity automatically.","additionalProperties":false,"required":["task_id","session_id","turn_serial","blocker_id","source_session_id"],"properties":{
 +            "task_id":{"type":"string"},"session_id":{"type":"string"},"turn_serial":{"type":"integer","minimum":0},
 +            "blocker_id":{"type":["string","null"]},"source_session_id":{"type":["string","null"]}
 +        }},
@@ -11601,7 +11607,7 @@ index 000000000..2f727d65c
 +            "inputs":{"type":"array","items":{"type":"string"}},"evidence":{"type":"string"},
 +            "checks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["command","outcome"],"properties":{"command":{"type":"string"},"outcome":{"type":"string"}}}},
 +            "no_check_reason":{"type":["string","null"],"description":"Required and nonblank when no checks ran."},
-+            "minimum_resolution":{"type":"string"},"write_paths":{"type":"array","items":{"type":"string"}}
++            "minimum_resolution":{"type":"string"},"write_paths":{"type":"array","items":{"type":"string"},"description":"Files the assisting worker must edit (subset of allowed_paths). Leave [] ONLY for read-only/advisory help; if the helper must edit a file, include its path here."}
 +        }}
 +    }})
 +}
@@ -11628,8 +11634,13 @@ index 000000000..2f727d65c
 +}
 +
 +fn worker_prompt(_snapshot: &WorkerSnapshot, input: &serde_json::Value, checks: &[super::runtime_store::DeclaredCheck], _session: &str, _turn_serial: u64, assistance: bool) -> Result<String> {
-+    let purpose = if assistance { "Task purpose: blocker assistance. Diagnose or resolve only this blocker and hand substantial remaining work back. Use outer status resolved for a resolution." } else { "Task purpose: task owner. Completed means ready for coordinator acceptance, not independently verified." };
-+    Ok(format!("## Task\n\n{}\n\n{}\nDeclared verification checks: {}\nUse the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker. Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include a structured blocker only for outer blocked; on outer blocked, if blocker.checks is empty, explain why in blocker.no_check_reason. For completed or resolved reports without checks, leave result.checks empty.\n", serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?))
++    let purpose = if assistance { "Task purpose: blocker assistance. Diagnose or resolve only this blocker and hand substantial remaining work back. Use outer status resolved for a resolution. If you hit a narrower blocker requiring higher-tier assistance, submit outer status blocked with a NEW distinct blocker.id (do not reuse the incoming blocker_id)." } else { "Task purpose: task owner. Completed means ready for coordinator acceptance, not independently verified. Use outer status completed on success." };
++    let check_guidance = if checks.is_empty() {
++        "Declared verification checks: [] (no checks authorized; if verification is handled separately, submit outer status completed/resolved with result.checks=[] and report shell observations in result.findings; report an authorization blocker only if your objective explicitly requires running an unauthorized check)."
++    } else {
++        "Use the check tool with an authorized check ID for verification. Bash commands do not count as checks. List check-tool runs in result.checks; report ordinary shell commands and results as observations in result.findings. If a required check is not authorized, report the blocker."
++    };
++    Ok(format!("## Task\n\n{}\n\n{}\nDeclared verification checks: {}\n{} Do not dispatch or spawn assistance.\n\nSubmit the dispatcher report via submit_report with outer status (completed, blocked, or resolved) and the complete worker report in result (the server binds identity automatically). Result status is done for outer completed or resolved, and blocked or needs_decision for outer blocked. Include top-level blocker (sibling of status and result, not inside result) only for outer blocked, using blocker.class \"capability\" for technical difficulty beyond this tier, \"environment\" for transient environment failures, or another class to return to the coordinator, and blocker.write_paths set to [] for advisory-only assistance or only the exact subset of allowed_paths that needs editing; on outer blocked, if blocker.checks is empty, explain why in blocker.no_check_reason. For completed or resolved reports without checks, leave result.checks empty.\n", serde_json::to_string_pretty(input)?, purpose, serde_json::to_string(checks)?, check_guidance))
 +}
 +
 +pub(crate) fn resolve_configured(input: &TaskInput) -> Result<(Policy, WorkerSnapshot)> {
@@ -11683,10 +11694,10 @@ index 000000000..2f727d65c
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
 new file mode 100644
-index 000000000..bc924c42e
+index 000000000..8849de86c
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
-@@ -0,0 +1,681 @@
+@@ -0,0 +1,684 @@
 +//! Process-local dispatch operations with write-only snapshots for offline evaluation.
 +//! Runtime authority is never reconstructed from the snapshot directory after restart.
 +
@@ -11936,6 +11947,9 @@ index 000000000..bc924c42e
 +    let mut canonical_paths = Vec::new();
 +    for raw in paths {
 +        let path = Path::new(raw);
++        if path.components().any(|c| matches!(c, std::path::Component::CurDir)) {
++            anyhow::bail!("dispatch write paths must name specific files or directories, not \".\" (use read-only mode with allowed_paths=[] to discover paths first)");
++        }
 +        ensure!(super::valid_path(raw), "dispatch write paths must not be empty or contain traversal");
 +        let absolute = if path.is_absolute() {
 +            path.to_path_buf()
@@ -12309,7 +12323,7 @@ index 000000000..bc924c42e
 +                (false, Report::Completed | Report::Blocked(_)) => true,
 +                (true, Report::Resolved | Report::Blocked(_)) => true,
 +                _ => false,
-+            }, "dispatcher report kind does not match actor purpose");
++            }, "dispatcher report kind does not match actor purpose: {}", if actor.purpose.is_some() { "blocker assistance helper must use resolved or blocked" } else { "task owner must use completed or blocked" });
 +            let mut persisted_value = value.clone();
 +            if let Some(obj) = persisted_value.as_object_mut() {
 +                obj.insert("identity".into(), serde_json::to_value(&canonical_identity)?);
@@ -12370,10 +12384,10 @@ index 000000000..bc924c42e
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 new file mode 100644
-index 000000000..69dcad0e2
+index 000000000..0c4923a43
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
-@@ -0,0 +1,2235 @@
+@@ -0,0 +1,2240 @@
 +use super::*;
 +use crate::message::{Message, StreamEvent, ToolDefinition};
 +use crate::provider::EventStream;
@@ -13426,6 +13440,11 @@ index 000000000..69dcad0e2
 +    traversal.allowed_paths = vec!["../outside".into()];
 +    let error = store.prepare_with_root("parent", "traversal", traversal, policy.clone(), snapshot.clone(), Some(&project)).unwrap_err().to_string();
 +    assert!(error.contains("dispatch write paths must not be empty or contain traversal"), "{error}");
++    let mut dot_root = input.clone();
++    dot_root.task_id = "dot-root".into();
++    dot_root.allowed_paths = vec![".".into()];
++    let error = store.prepare_with_root("parent", "dot-root", dot_root, policy.clone(), snapshot.clone(), Some(&project)).unwrap_err().to_string();
++    assert!(error.contains("dispatch write paths must name specific files or directories, not \".\""), "{error}");
 +    let mut invalid_read_only = input.clone();
 +    invalid_read_only.task_id = "invalid-read-only".into();
 +    invalid_read_only.mode = "read-only".into();
@@ -14611,10 +14630,10 @@ index 000000000..69dcad0e2
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/tests.rs b/crates/jcode-app-core/src/server/dispatcher/tests.rs
 new file mode 100644
-index 000000000..0fef821a1
+index 000000000..cde1234da
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/tests.rs
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,426 @@
 +use super::*;
 +use serde_json::json;
 +
@@ -14955,6 +14974,51 @@ index 000000000..0fef821a1
 +    assert_eq!(t.apply("child-check-1", Event::FailedCheck { session:"adv".into() }).unwrap(), Decision::Continue);
 +    assert_eq!(t.apply("child-resolved", report("adv", Report::Resolved)).unwrap(), Decision::Handback { session:"owner".into() });
 +    assert_eq!(t.apply("resume", Event::Resume { session:"owner".into() }).unwrap(), Decision::Continue);
++}
++
++#[test]
++fn blocker_class_deserializes_case_insensitively() {
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""capability""#).unwrap(),
++        BlockerClass::Capability
++    );
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""Capability""#).unwrap(),
++        BlockerClass::Capability
++    );
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""CAPABILITY""#).unwrap(),
++        BlockerClass::Capability
++    );
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""environment""#).unwrap(),
++        BlockerClass::Environment
++    );
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""Environment""#).unwrap(),
++        BlockerClass::Environment
++    );
++    assert_eq!(
++        serde_json::from_str::<BlockerClass>(r#""authorization""#).unwrap(),
++        BlockerClass::Other
++    );
++    let mut t = task("routine");
++    let raw: Blocker = serde_json::from_value(serde_json::json!({
++        "id": "b1",
++        "class": "capability",
++        "question": "q",
++        "inputs": ["src/lib.rs"],
++        "evidence": "e",
++        "checks": [{ "command": "cargo test", "outcome": "fail" }],
++        "no_check_reason": null,
++        "minimum_resolution": "fix",
++        "write_paths": ["src/lib.rs"]
++    }))
++    .unwrap();
++    assert!(matches!(
++        t.apply("1", blocked("owner", raw)).unwrap(),
++        Decision::Assist { worker, .. } if worker == "advanced"
++    ));
 +    assert_eq!(t.apply("owner-check-2", Event::FailedCheck { session:"owner".into() }).unwrap(), Decision::ReturnCoordinator);
 +}
 +#[test]
@@ -15271,7 +15335,7 @@ index 000000000..8abc789d4
 +mod tests;
 diff --git a/crates/jcode-app-core/src/server/extraction_handler_tests.rs b/crates/jcode-app-core/src/server/extraction_handler_tests.rs
 new file mode 100644
-index 000000000..44378fa72
+index 000000000..38c930f8a
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/extraction_handler_tests.rs
 @@ -0,0 +1,618 @@
@@ -15504,7 +15568,7 @@ index 000000000..44378fa72
 +        crate::tool::blueprint::ExtractTool.execute(args, ctx)).await.unwrap();
 +    assert_eq!(again.output, out.output);
 +    assert_eq!(calls.load(Ordering::SeqCst), after_first);
-+    let op = store.lookup("parent", "m:c", "facts?", &[PathBuf::from(&input)]).unwrap().unwrap();
++    let op = store.lookup("parent", "1:m:c", "facts?", &[PathBuf::from(&input)]).unwrap().unwrap();
 +    assert!(matches!(op.state, ExtractionState::Resolved { .. }));
 +    assert!(!handler.sessions.read().await.contains_key(&op.child_session_id), "finished extraction child should be removed from resident sessions");
 +    assert!(!handler.swarm_members.read().await.contains_key(&op.child_session_id), "finished extraction child should be removed from swarm_members");
@@ -15534,7 +15598,7 @@ index 000000000..44378fa72
 +    std::fs::rename(&replacement, &input).unwrap();
 +    let err = handler.extract("parent", "op2", "facts?", &[input.clone()], std::future::pending()).await.unwrap_err();
 +    assert!(err.to_string().contains("explicit decision"), "{err}");
-+    let replayed = handler.extract("parent", "m:c", "facts?", &[input], std::future::pending()).await.unwrap();
++    let replayed = handler.extract("parent", "1:m:c", "facts?", &[input], std::future::pending()).await.unwrap();
 +    let ExtractionState::Resolved { report } = &op.state else { panic!("operation was not resolved") };
 +    assert_eq!(&replayed, report);
 +    assert_eq!(calls.load(Ordering::SeqCst), after_first);
@@ -15633,7 +15697,7 @@ index 000000000..44378fa72
 +        model: bp.model.unwrap(), effort: None, role_instructions: bp.body,
 +    };
 +    let store = ExtractionOperations::in_directory(home.path().join("ops"));
-+    let operation = store.prepare("parent", "m:replay", "facts?", &[input.clone()], snapshot).unwrap();
++    let operation = store.prepare("parent", "1:m:replay", "facts?", &[input.clone()], snapshot).unwrap();
 +    store.prepare_child(&operation).unwrap();
 +    drop(store);
 +    if replaced {
@@ -17606,10 +17670,67 @@ index 000000000..8993edb73
 +    }
 +}
 diff --git a/crates/jcode-app-core/src/server/lane_dispatch.rs b/crates/jcode-app-core/src/server/lane_dispatch.rs
-index 29f584da7..79332eb2d 100644
+index 29f584da7..f1ff63453 100644
 --- a/crates/jcode-app-core/src/server/lane_dispatch.rs
 +++ b/crates/jcode-app-core/src/server/lane_dispatch.rs
-@@ -267,6 +267,7 @@ async fn spawn_lane_worker(
+@@ -122,9 +122,45 @@ pub(crate) fn dispatchable_lanes(todos: &[TodoItem]) -> Vec<String> {
+         .collect()
+ }
+
++/// Returns true when policy-driven coordinator routing is configured and
++/// `dispatch_task` is globally allowed, in which case `todo` lanes are
++/// bookkeeping-only and must not auto-spawn upstream swarm workers.
++fn coordinator_routing_active() -> bool {
++    coordinator_routing_active_for(crate::config::config())
++}
++
++pub(super) fn coordinator_routing_active_for(config: &crate::config::Config) -> bool {
++    let selection = config.tools.selection();
++    let dispatch_globally_allowed = !selection.disabled_tools.contains("dispatch_task")
++        && selection
++            .allowed_tools
++            .as_ref()
++            .is_none_or(|tools| tools.contains("dispatch_task"));
++    if !dispatch_globally_allowed {
++        return false;
++    }
++    match crate::worker_blueprint::load_coordinator_blueprint(
++        config.agents.worker_blueprints_dir.as_deref(),
++    ) {
++        crate::worker_blueprint::CoordinatorLoadResult::Ok(coordinator) => coordinator
++            .merged_policy(
++                config
++                    .agents
++                    .worker_blueprints
++                    .get(crate::worker_blueprint::COORDINATOR_ID),
++            )
++            .ok()
++            .and_then(|(_, routing)| routing)
++            .is_some_and(|routing| {
++                crate::server::dispatcher::Policy::from_routing(&routing).is_ok()
++            }),
++        _ => false,
++    }
++}
++
+ /// React to a todo save: spawn workers for newly dispatchable lanes.
+ pub(super) fn on_todos_saved(session_id: &str, todos: &[TodoItem]) {
+-    if CONTEXT.get().is_none() {
++    if CONTEXT.get().is_none() || coordinator_routing_active() {
+         return;
+     }
+     let lanes = dispatchable_lanes(todos);
+@@ -143,6 +179,9 @@ async fn dispatch(session_id: String, lanes: Vec<String>) {
+     let Some(context) = CONTEXT.get() else {
+         return;
+     };
++    if coordinator_routing_active() {
++        return;
++    }
+     // Only a root session (no spawner) coordinates worker lanes. Workers get
+     // their lane with owners cleared, so this is defense in depth.
+     let is_root = context
+@@ -267,6 +306,7 @@ async fn spawn_lane_worker(
          None,
          None,
          None,
@@ -17617,6 +17738,42 @@ index 29f584da7..79332eb2d 100644
          &tx,
          &context.sessions,
          &context.global_session_id,
+diff --git a/crates/jcode-app-core/src/server/lane_dispatch_tests.rs b/crates/jcode-app-core/src/server/lane_dispatch_tests.rs
+index 4cc3da64f..d346f0631 100644
+--- a/crates/jcode-app-core/src/server/lane_dispatch_tests.rs
++++ b/crates/jcode-app-core/src/server/lane_dispatch_tests.rs
+@@ -93,3 +93,31 @@ fn normalize_makes_owner_lane_wide() {
+     assert_eq!(todos[1].lane_owner.as_deref(), Some("worker"));
+     assert_eq!(todos[2].lane_owner, None);
+ }
++
++#[test]
++fn coordinator_routing_suppresses_lane_auto_dispatch() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut cfg = crate::config::Config::default();
++    cfg.agents.worker_blueprints_dir = Some(dir.path().to_string_lossy().into_owned());
++    assert!(!super::coordinator_routing_active_for(&cfg));
++
++    std::fs::write(
++        dir.path().join("coordinator.md"),
++        r#"---
++routing:
++  workers: [routine]
++  budget: {retries: 2, assistance-sessions: 3}
++  on-blocked:
++    capability: {action: assist-next, on-unavailable: return}
++    environment: {action: retry, worker: same, max-retries: 1, on-exhausted: return}
++    default: {action: return}
++---
++Plan and delegate.
++"#,
++    )
++    .unwrap();
++    assert!(super::coordinator_routing_active_for(&cfg));
++
++    cfg.tools.disabled = vec!["dispatch_task".into()];
++    assert!(!super::coordinator_routing_active_for(&cfg));
++}
 diff --git a/crates/jcode-app-core/src/server/live_context_tests.rs b/crates/jcode-app-core/src/server/live_context_tests.rs
 index 9c1209d95..741661c24 100644
 --- a/crates/jcode-app-core/src/server/live_context_tests.rs
@@ -19168,7 +19325,7 @@ index 1964fb78c..d405fdcb9 100644
                      (i, tool_name, result)
 diff --git a/crates/jcode-app-core/src/tool/blueprint.rs b/crates/jcode-app-core/src/tool/blueprint.rs
 new file mode 100644
-index 000000000..c5fceb34b
+index 000000000..5a1f19458
 --- /dev/null
 +++ b/crates/jcode-app-core/src/tool/blueprint.rs
 @@ -0,0 +1,1258 @@
@@ -19329,7 +19486,7 @@ index 000000000..c5fceb34b
 +    fn parameters_schema(&self) -> Value {
 +        json!({"type":"object","additionalProperties":false,"required":["intent","task_id","worker","objective","mode","inputs","allowed_paths","non_goals","acceptance","time_budget_minutes","attempt_cap"],"properties":{
 +            "intent":super::intent_schema_property(),"task_id":{"type":"string"},"worker":{"type":"string","description":"Exact case-sensitive worker ID from coordinator routing."},"objective":{"type":"string"},"mode":{"enum":["edit","read-only"]},
-+            "inputs":{"type":"array","items":{"type":"string"}},"allowed_paths":{"type":"array","items":{"type":"string"},"description":"Writable task paths, relative to the working directory or absolute, not read inputs. Use [] for read-only tasks."},"non_goals":{"type":"array","items":{"type":"string"}},
++            "inputs":{"type":"array","items":{"type":"string"}},"allowed_paths":{"type":"array","items":{"type":"string"},"description":"Writable task paths (specific files or subdirectories, not \".\"), relative to the working directory or absolute, not read inputs. Use [] for read-only tasks."},"non_goals":{"type":"array","items":{"type":"string"}},
 +            "acceptance":{"type":"string"},"checks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","command"],"properties":{"id":{"type":"string","minLength":1},"command":{"type":"string","minLength":1,"description":"Executable shell text, not a description. Use the prescribed test runner when declaring a test; put inspection-only criteria in acceptance."},"timeout_seconds":{"type":"integer","minimum":1,"description":"Optional check timeout in seconds, at most the task time budget. Defaults to 120 seconds."}}}},"assistance_checks":{"type":"array","items":{"type":"string"},"description":"IDs of declared checks explicitly authorized for bounded assistance."},"time_budget_minutes":{"type":"integer","minimum":1},"attempt_cap":{"type":"integer","minimum":1,"maximum":2,"description":"Maximum failed authorized checks per worker. The dispatcher stops at the cap, including expected failures; allow room for a retry within the limit."},"context":{"type":"string"}
 +        }})
 +    }
@@ -19352,7 +19509,7 @@ index 000000000..c5fceb34b
 +    fn parameters_schema(&self) -> Value {
 +        json!({"type":"object", "required":["intent", "input_paths", "question"], "properties":{
 +            "intent":super::intent_schema_property(),
-+            "input_paths":{"type":"array","items":{"type":"string"}},
++            "input_paths":{"type":"array","items":{"type":"string"},"description":"Exact canonical absolute file paths to inspect (not relative paths; resolve against the workspace root first)."},
 +            "question":{"type":"string"}
 +        }})
 +    }
@@ -25332,45 +25489,6 @@ index 76eba5840..fe86b35f1 100644
  #[cfg(not(feature = "embeddings"))]
  pub use embedding_stub as embedding;
  pub use jcode_core::{terminal_eprint, terminal_eprintln, terminal_print, terminal_println};
-diff --git a/crates/jcode-base/src/prompt/system_prompt.md b/crates/jcode-base/src/prompt/system_prompt.md
-index 1ebb18e2c..577c6225f 100644
---- a/crates/jcode-base/src/prompt/system_prompt.md
-+++ b/crates/jcode-base/src/prompt/system_prompt.md
-@@ -7,10 +7,6 @@ You are not vanilla jcode; you are a fork based on the patches of Fardjad: <http
- ## Autonomy and persistence
-
- Have autonomy. Persist to completing a task.
--Fix problems over surfacing them.
--Do things before you are asked.
--Accomplish user intent over literals.
--User response summary should be under 5 lines.
- Hesitate for destructive or non-reversible actions. Examples: Completing a payment, deleting a database, sending an email.
-
- ## Coding
-diff --git a/crates/jcode-base/src/prompt_tests.rs b/crates/jcode-base/src/prompt_tests.rs
-index 57702cbdb..54227e6b7 100644
---- a/crates/jcode-base/src/prompt_tests.rs
-+++ b/crates/jcode-base/src/prompt_tests.rs
-@@ -31,14 +31,16 @@ fn built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts() {
-                 "You are Jcode.",
-                 "Jcode is open source: <https://github.com/1jehuang/jcode>",
-                 "You are not vanilla jcode; you are a fork based on the patches of Fardjad: <https://github.com/fardjad/jcode>",
--                "Do things before you are asked.",
--                "Accomplish user intent over literals.",
--                "User response summary should be under 5 lines.",
-+                "Have autonomy. Persist to completing a task.",
-                 "Only commit when asked.",
-             ] {
-                 assert!(prompt.contains(directive), "missing directive: {directive}");
-             }
-             for directive in [
-+                "Fix problems over surfacing them.",
-+                "Do things before you are asked.",
-+                "Accomplish user intent over literals.",
-+                "User response summary should be under 5 lines.",
-                 "Commit as you go.",
-                 "Requesting input from user is a blocking action",
-                 "Use the todo tool when available",
 diff --git a/crates/jcode-base/src/session.rs b/crates/jcode-base/src/session.rs
 index 79851fb34..738231584 100644
 --- a/crates/jcode-base/src/session.rs

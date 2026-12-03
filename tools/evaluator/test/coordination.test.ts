@@ -94,7 +94,13 @@ test("dispatch errors require evidence of rejection and retain unknown causes as
     expect(f.evidence.gaps).toContain("dispatch_task rejected by native input or policy validation for root/c: invalid dispatch attempt cap");
     expect(f.evidence.gaps.some(g => g.includes("error cause not classified"))).toBe(false);
   } finally { await f.dispose(); }
-  for (const content of ["Error: worker is not eligible in coordinator routing", 'Error: worker "Routine" is not eligible in coordinator routing; eligible worker IDs (case-sensitive): ["routine", "advanced"]', 'Error: worker "wrong\\"name" is not eligible in coordinator routing; eligible worker IDs (case-sensitive): ["routine"]']) {
+  for (const content of [
+    "Error: worker is not eligible in coordinator routing",
+    'Error: worker "Routine" is not eligible in coordinator routing; eligible worker IDs (case-sensitive): ["routine", "advanced"]',
+    'Error: worker "wrong\\"name" is not eligible in coordinator routing; eligible worker IDs (case-sensitive): ["routine"]',
+    "dispatch write paths must not be empty or contain traversal",
+    'dispatch write paths must name specific files or directories, not "." (use read-only mode with allowed_paths=[] to discover paths first)',
+  ]) {
     const f = await fixture(base(), [], result(content));
     try {
       analyzeCoordination(f.evidence);

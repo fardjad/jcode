@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync } from "node:fs";
 import { mkdir, open, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { gitExecutable, withIsolatedEnv } from "./isolation";
@@ -40,8 +40,12 @@ export type WorkerBuildProvenance = Stamp & {
   binary_paths: Record<string, string>;
 };
 
-function evaluationDir(root: string): string { return join(root, ".tools", "worker-eval"); }
-function targetDir(root: string): string { return join(root, ".tools", "cargo-target", "worker-eval"); }
+function canonicalIfPresent(path: string): string {
+  try { return realpathSync(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return path; throw error; }
+}
+function evaluationDir(root: string): string { return canonicalIfPresent(join(root, ".tools", "worker-eval")); }
+function targetDir(root: string): string { return join(canonicalIfPresent(join(root, ".tools", "cargo-target")), "worker-eval"); }
 function binaryPaths(root: string): Record<string, string> {
   const suffix = process.platform === "win32" ? ".exe" : "";
   return Object.fromEntries(targets.map(({ binary }) => [binary, join(targetDir(root), "debug", binary + suffix)]));
@@ -247,7 +251,9 @@ export async function runWorkerEvaluation(root: string, scenario?: string): Prom
   if (checked.code !== 0 || checked.interrupted) throw new Error(`settings preflight failed with exit status ${checked.code}; no build was started`);
   const runId = `worker-eval-${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")}-${process.pid}-${randomUUID()}`;
   const output = join(evals, "results", runId);
-  const provenancePath = join(evaluationDir(root), "provenance", `${runId}.json`);
+  const localEvaluationDir = join(root, ".tools", "worker-eval");
+  const provenanceDir = evaluationDir(root) === localEvaluationDir ? join(localEvaluationDir, "provenance") : join(root, ".tools", "worker-eval-provenance");
+  const provenancePath = join(provenanceDir, `${runId}.json`);
   await withFileLock(join(evaluationDir(root), "build.lock"), async (fd) => {
     const start = performance.now();
     const result = await prepareLocked(root, fd);

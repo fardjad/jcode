@@ -44,3 +44,24 @@ test("scenario schema rejects symlinks and detects source mutation", () => {
     expect(readFileSync(join(root, "workspace", "file"), "utf8")).toBe("one");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("scenario instrumentation validates capability_faults worker keys and text", () => {
+  const root = mkdtempSync(join(tmpdir(), "eval-faults-"));
+  try {
+    const fixture = join(root, "fixtures"); mkdirSync(fixture); writeFileSync(join(fixture, "file"), "one");
+    const base = `id="sample"\nprompt="test"\naccept=["true"]\n[judge]\ncriteria=["test"]\n[simulated_user]\nmax_turns=1\ninstructions="proceed"\n`;
+    const file = join(root, "config.toml");
+    writeFileSync(file, `${base}[instrumentation]\nisolation="blind"\n[instrumentation.capability_faults]\nworker_a="  escalate this  "\n`);
+    expect(loadScenarios(file)[0]?.instrumentation).toEqual({ capabilityFaults: { worker_a: "escalate this" } });
+    for (const invalid of [
+      `[instrumentation.capability_faults]\n`,
+      `[instrumentation.capability_faults]\ncoordinator="never allowed"\n`,
+      `[instrumentation.capability_faults]\nBadName="invalid slug"\n`,
+      `[instrumentation.capability_faults]\nworker_a="   "\n`,
+      `[instrumentation]\ncapability_faults="not-a-table"\n`,
+    ]) {
+      writeFileSync(file, `${base}${invalid}`);
+      expect(() => loadScenarios(file)).toThrow();
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

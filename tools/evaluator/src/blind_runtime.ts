@@ -75,10 +75,11 @@ function settings(
   allowRead: string[],
   allowWrite: string[],
   denyWrite: string[],
-  allowAllUnixSockets = false,
 ): string {
   return JSON.stringify({
-    network: { allowedDomains, deniedDomains: [], strictAllowlist: true, ...(allowAllUnixSockets ? { allowAllUnixSockets: true } : {}) },
+    // Skip apply-seccomp's nested userns (blocked by stock Ubuntu AppArmor);
+    // bwrap --unshare-net, mount isolation, and --disable-userns fence sockets.
+    network: { allowedDomains, deniedDomains: [], strictAllowlist: true, allowAllUnixSockets: true },
     filesystem: {
       denyRead: ["/", "/var", "/tmp", "/sys"],
       allowRead: [...new Set(["/usr", "/etc", "/bin", "/lib", "/lib64", "/sbin", dirname(dirname(sandboxRuntimeCli())), ...allowRead])],
@@ -122,7 +123,8 @@ async function runSrt(
  */
 export async function prepareBlindRuntime(options: BlindRuntimeOptions): Promise<{ binary: string }> {
   const root = await realDirectory(options.stagingRoot, "staging root");
-  if (!contains("/var/tmp", root) || root === "/var/tmp") {
+  const varTmp = await realpath("/var/tmp");
+  if (!contains(varTmp, root) || root === varTmp) {
     throw new Error("blind staging root must be a private directory under /var/tmp");
   }
   const rootInfo = await lstat(root);
@@ -139,7 +141,8 @@ export async function prepareBlindRuntime(options: BlindRuntimeOptions): Promise
   }
   const sdkHome = await realDirectory(options.sdkHome, "SDK control home");
   if (contains(root, sdkHome) || contains(sdkHome, root)) throw new Error("SDK control home must be separate from the staging tree");
-  if ((!contains("/tmp", sdkHome) && !contains("/var/tmp", sdkHome)) || ["/tmp", "/var/tmp"].includes(sdkHome)) {
+  const tmp = await realpath("/tmp");
+  if ((!contains(tmp, sdkHome) && !contains(varTmp, sdkHome)) || [tmp, varTmp].includes(sdkHome)) {
     throw new Error("SDK control home must be a private directory under /tmp or /var/tmp");
   }
   const sdkInfo = await lstat(sdkHome);
@@ -192,7 +195,7 @@ export async function prepareBlindRuntime(options: BlindRuntimeOptions): Promise
 
   const lockedPaths = [...readonlyPaths, bin, settingsPath];
   const allowedDomains = [...new Set(options.allowedDomains ?? [])];
-  const sandboxSettings = settings(ripgrepPath(), allowedDomains, [root, sdkRun], [root, sdkRun], lockedPaths, true);
+  const sandboxSettings = settings(ripgrepPath(), allowedDomains, [root, sdkRun], [root, sdkRun], lockedPaths);
   await writeSettings(settingsPath, sandboxSettings);
   for (const path of lockedPaths) {
     const info = await lstat(path);
@@ -245,10 +248,11 @@ export async function runBlindCommand(options: BlindCommandOptions): Promise<{
   if (!options.argv.length || !options.argv[0]) throw new Error("acceptance command must not be empty");
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) throw new Error("acceptance timeout must be positive");
   const workspace = await realDirectory(options.workspace, "acceptance workspace");
-  if (!contains("/var/tmp", workspace) || workspace === "/var/tmp") {
+  const varTmp = await realpath("/var/tmp");
+  if (!contains(varTmp, workspace) || workspace === varTmp) {
     throw new Error("acceptance workspace must be a private directory under /var/tmp");
   }
-  const settingsRoot = await mkdtemp("/var/tmp/jcode-accept-settings-");
+  const settingsRoot = await mkdtemp(join(varTmp, "jcode-accept-settings-"));
   try {
     const settingsPath = join(settingsRoot, "sandbox-settings.json");
     const launchDir = options.copyWorkspace ? join(settingsRoot, "launch") : workspace;

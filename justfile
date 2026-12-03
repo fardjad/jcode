@@ -46,6 +46,18 @@ learn-upstream-exclusions *args:
 eval-workers scenario="":
     bun tools/catalog/src/cli.ts workers evaluate {{scenario}}
 
+# Create an Ubuntu 26.04 ARM64 evaluation guest (explicit setup only).
+eval-multipass-setup guest:
+    bun tools/catalog/src/cli.ts workers multipass setup "{{guest}}"
+
+# Build in an existing evaluation guest without reading evaluation credentials.
+eval-multipass-build guest:
+    bun tools/catalog/src/cli.ts workers multipass build "{{guest}}"
+
+# Run paid evaluations in an existing guest.
+eval-multipass-workers guest scenario="":
+    bun tools/catalog/src/cli.ts workers multipass evaluate "{{guest}}" {{scenario}}
+
 # Refresh .patched-jcode, build a release binary, and install it locally.
 install-patched-version:
     bun tools/catalog/src/cli.ts install

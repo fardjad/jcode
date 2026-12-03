@@ -5,7 +5,7 @@ import { delimiter, extname, join } from "node:path";
 const MAX_SOCKET_PATH_BYTES = 104;
 const SOCKET_NAMES = ["jcode.sock", "jcode-debug.sock"];
 const PROVIDER_ROUTING = /^(?:JCODE_(?:PROVIDER|MODEL|ANTHROPIC_|BEDROCK_|COPILOT_|GEMINI_|OPENAI_|OPENROUTER_)|JCODE_(?:RUNTIME_PROVIDER|ACTIVE_PROVIDER|INITIAL_PROVIDER_EXPLICIT|NAMED_PROVIDER_PROFILE))/;
-const TOOL_NAMES = ["bun", "node", "just", "git", "rg", "python", "python3", "cargo", "rustc", "rustup", "cc", "c++", "make", "cmake", "ninja", "pkg-config", "rtk"] as const;
+const TOOL_NAMES = ["bun", "node", "just", "git", "rg", "python", "python3", "cargo", "rustc", "rustup", "cc", "c++", "make", "cmake", "ninja", "pkg-config", "rtk", "multipass"] as const;
 
 /** Prefer a short, non-inherited temp parent so nested runs can bind sockets. */
 export function shortTempRoot(): string {
