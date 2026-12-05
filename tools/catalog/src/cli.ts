@@ -8,6 +8,7 @@ import { checkCatalog, checkIsolation, createPatched, snapshotPatches, listPatch
 import { validateStack, learnUpstream, testAll, testPatch } from "./validate";
 import { prepareWorkerEvalBuild, runWorkerEvaluation } from "./eval";
 import { multipass } from "./multipass";
+import { cleanCatalog, formatCleanReport } from "./clean";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const help = `Develop and validate the jcode patch catalog.
@@ -20,6 +21,7 @@ Usage: bun tools/catalog/src/cli.ts COMMAND
   workers build | evaluate [SCENARIO]
   workers multipass setup | build | evaluate GUEST [SCENARIO]
   version set RELEASE [EXPECTED_COMMIT]
+  clean [--dry-run] [--all] [--guest GUEST]
   install | test | push | sdk-sync
 `;
 
@@ -77,7 +79,7 @@ async function setVersion(args: string[]): Promise<void> {
 
 async function testCatalog(): Promise<void> {
   await ensurePinnedSdk(root);
-  await run([process.execPath, "test", "tools/catalog/test", "tools/evaluator/test", "tools/scripts/setup_assets.test.ts"]);
+  await run([process.execPath, "test", "tools/catalog/test", "tools/evaluator/test", "tools/scripts/setup_assets.test.ts", "tools/scripts/reset_jcode_state.test.ts"]);
   await run(["python3", "-m", "unittest", "customizations/plugins/rtk/test_rtk_transform.py"]);
 }
 
@@ -85,6 +87,22 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
   const [group, command, ...rest] = args;
   if (!group || group === "--help" || group === "-h") { console.log(help); return; }
   if (group === "sdk-sync") { expectNoArgs(args.slice(1)); await ensurePinnedSdk(root); return; }
+  if (group === "clean") {
+    const cleanArgs = args.slice(1);
+    let dryRun = false, all = false, guest: string | undefined;
+    for (let i = 0; i < cleanArgs.length; i++) {
+      const arg = cleanArgs[i]!;
+      if (arg === "--dry-run") dryRun = true;
+      else if (arg === "--all") all = true;
+      else if (arg === "--guest") {
+        guest = cleanArgs[++i];
+        if (!guest) throw new Error("--guest requires a Multipass guest name");
+      } else throw new Error(`unknown clean option: ${arg}`);
+    }
+    const report = await cleanCatalog(root, { dryRun, all, guest });
+    console.log(formatCleanReport(report));
+    return;
+  }
   if (group === "version" && command === "set") { await setVersion(rest); return; }
   if (group === "push") {
     expectNoArgs(args.slice(1));

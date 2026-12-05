@@ -62,6 +62,14 @@ eval-multipass-workers guest scenario="":
 install-patched-version:
     bun tools/catalog/src/cli.ts install
 
+# Clean eval results, temp artifacts, and preserved worktrees (--all for Cargo caches, --guest NAME for VM, --dry-run to preview).
+clean *args:
+    bun tools/catalog/src/cli.ts clean {{args}}
+
+# Reset local jcode state while keeping symlinked repo assets, config.private.toml, auth/key files, and the repo checkout.
+reset-jcode *args:
+    bun tools/scripts/reset_jcode_state.ts {{args}}
+
 # Pin a canonical stable release, optionally checking its reviewed commit hash.
 set-version release expected="":
     bun tools/catalog/src/cli.ts version set "{{release}}" {{expected}}

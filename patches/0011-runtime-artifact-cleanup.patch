@@ -1,0 +1,660 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fardjad Davari <public@fardjad.com>
+Date: Sat, 5 Dec 2026 12:10:14 +0100
+Subject: [PATCH] feat: add TTL cleanup for runtime worker artifacts and
+ background tasks
+
+X-Jcode-Patch-Intent: Automatically prune stale runtime tool payloads, terminal dispatch/extraction ledgers, closed worker sessions, and old background task outputs
+X-Jcode-Patch-Depends-On: 0008-worker-blueprints-and-policy-driven-dispatch.patch
+X-Jcode-Patch-File: 0011-runtime-artifact-cleanup.patch
+
+Patch intent:
+Add a non-blocking runtime garbage collector (`server::runtime_gc`) invoked on
+server startup (plus a 6-hour periodic sweep for spilled tool payloads) that
+prunes stale runtime artifacts by age while leaving active sessions, non-terminal
+operations, and user sessions untouched.
+
+Why it exists:
+Patch 0008 persists spilled output-guard payloads, dispatch/extraction operation
+ledgers, and ephemeral `dispatch-*`/`extract-*` transcripts for crash recovery
+and offline evaluation, and upstream `BackgroundTaskManager` leaves completed
+`.output`/`.status.json` files on disk unless `bg cleanup` is called manually.
+Without bounded retention, long-lived machines accumulate unbounded disk state.
+Non-goals: never delete user-owned interactive sessions, active runtime files,
+authentication/config files, or recent (<24h/<7d) debugging and eval evidence.
+
+Upstream integration points:
+- `jcode_app_core::server` startup path (`crates/jcode-app-core/src/server.rs`)
+- `jcode_app_core::server::session_manager::SessionManager`
+- `jcode_base::storage::{jcode_dir, runtime_dir}`
+- `jcode_base::background::BackgroundTaskManager::global().cleanup(24)`
+- Patch 0008 `dispatch-operations/`, `extraction-operations/`, and `jcode-tool-payloads/` layouts
+
+Update guidance:
+Preserve the fail-safe invariants: never follow symlinks, skip active in-memory
+sessions and locked or non-terminal operation records, never touch session files
+outside the `dispatch-` and `extract-` prefixes, and log errors as warnings
+without blocking server startup. If upstream adds native GC for background tasks
+or sessions, drop the redundant collector pass and keep only the patch-0008
+artifact sweep.
+
+Validation:
+cargo test -p jcode-app-core server::runtime_gc:: --lib
+---
+ crates/jcode-app-core/src/server.rs           |   2 +
+ .../jcode-app-core/src/server/runtime_gc.rs   | 586 ++++++++++++++++++
+ 2 files changed, 588 insertions(+)
+ create mode 100644 crates/jcode-app-core/src/server/runtime_gc.rs
+
+diff --git a/crates/jcode-app-core/src/server.rs b/crates/jcode-app-core/src/server.rs
+index 03a5d8a7f..a73127421 100644
+--- a/crates/jcode-app-core/src/server.rs
++++ b/crates/jcode-app-core/src/server.rs
+@@ -65,6 +65,7 @@ mod reload_state;
+ mod reload_trace;
+ mod runtime;
+ mod runtime_commands;
++mod runtime_gc;
+ mod runtime_special_commands;
+ mod runtime_ssh_accounts;
+ mod runtime_ssh_host;
+@@ -2153,6 +2154,7 @@ impl Server {
+                 "Reload recovery GC failed during startup: {error}"
+             )),
+         }
++        runtime_gc::spawn_startup_and_periodic(Arc::clone(&self.sessions));
+
+         // Sessions the previous process image owned are about to reconnect.
+         // Parse the large ones in the background before their markers are
+diff --git a/crates/jcode-app-core/src/server/runtime_gc.rs b/crates/jcode-app-core/src/server/runtime_gc.rs
+new file mode 100644
+index 000000000..018060906
+--- /dev/null
++++ b/crates/jcode-app-core/src/server/runtime_gc.rs
+@@ -0,0 +1,586 @@
++//! TTL garbage collection for runtime worker artifacts and background tasks.
++//!
++//! Invoked asynchronously on server startup (plus a periodic sweep for spilled
++//! output-guard payloads) so long-lived machines do not accumulate unbounded
++//! runtime files while preserving active sessions, non-terminal operations,
++//! user-owned sessions, and recent debugging/evaluation evidence.
++
++use super::session_manager::SessionManager;
++use std::collections::HashSet;
++use std::fs::{self, OpenOptions};
++use std::path::Path;
++use std::sync::Arc;
++use std::time::{Duration, SystemTime};
++pub(crate) const DEFAULT_TOOL_PAYLOAD_TTL: Duration = Duration::from_secs(24 * 60 * 60);
++pub(crate) const DEFAULT_OPERATION_LEDGER_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
++pub(crate) const DEFAULT_WORKER_SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
++pub(crate) const DEFAULT_BG_TASK_MAX_AGE_HOURS: u64 = 24;
++pub(crate) const TOOL_PAYLOAD_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum LedgerKind {
++    Dispatch,
++    Extraction,
++}
++
++#[derive(Debug, Default, Clone, PartialEq, Eq)]
++pub(crate) struct RuntimeGcStats {
++    pub tool_payload_files: usize,
++    pub tool_payload_dirs: usize,
++    pub operation_ledgers: usize,
++    pub worker_sessions: usize,
++    pub background_tasks: usize,
++    pub errors: usize,
++}
++
++impl RuntimeGcStats {
++    fn total_removed(&self) -> usize {
++        self.tool_payload_files
++            + self.tool_payload_dirs
++            + self.operation_ledgers
++            + self.worker_sessions
++            + self.background_tasks
++    }
++}
++
++fn is_older_than(modified: SystemTime, max_age: Duration, now: SystemTime) -> bool {
++    match now.duration_since(modified) {
++        Ok(age) => age >= max_age,
++        Err(_) => false,
++    }
++}
++
++fn try_lock_path(lock_path: &Path) -> Option<fs::File> {
++    let file = OpenOptions::new().read(true).write(true).open(lock_path).ok()?;
++    file.try_lock().ok()?;
++    Some(file)
++}
++
++fn is_terminal_ledger(kind: LedgerKind, contents: &str) -> bool {
++    let Ok(value) = serde_json::from_str::<serde_json::Value>(contents) else {
++        return false;
++    };
++    let state = match kind {
++        LedgerKind::Dispatch => value
++            .get("phase")
++            .and_then(|phase| phase.get("state"))
++            .and_then(|s| s.as_str()),
++        LedgerKind::Extraction => value
++            .get("state")
++            .and_then(|state| state.get("state"))
++            .and_then(|s| s.as_str()),
++    };
++    match (kind, state) {
++        (LedgerKind::Dispatch, Some("resolved" | "halted")) => true,
++        (LedgerKind::Extraction, Some("resolved" | "cancelled")) => true,
++        _ => false,
++    }
++}
++
++pub(crate) fn prune_tool_payloads_in(
++    root: &Path,
++    active_sessions: &HashSet<String>,
++    max_age: Duration,
++    now: SystemTime,
++) -> (usize, usize, usize) {
++    let Ok(session_entries) = fs::read_dir(root) else {
++        return (0, 0, 0);
++    };
++    let mut removed_files = 0usize;
++    let mut removed_dirs = 0usize;
++    let mut errors = 0usize;
++
++    for entry in session_entries.flatten() {
++        let session_path = entry.path();
++        let Ok(meta) = fs::symlink_metadata(&session_path) else {
++            continue;
++        };
++        if meta.file_type().is_symlink() || !meta.is_dir() {
++            continue;
++        }
++        let session_name = entry.file_name();
++        let Some(session_id) = session_name.to_str() else {
++            continue;
++        };
++        if active_sessions.contains(session_id) {
++            continue;
++        }
++
++        let Ok(files) = fs::read_dir(&session_path) else {
++            errors += 1;
++            continue;
++        };
++        let mut remaining = 0usize;
++        for file_entry in files.flatten() {
++            let file_path = file_entry.path();
++            let Ok(file_meta) = fs::symlink_metadata(&file_path) else {
++                remaining += 1;
++                continue;
++            };
++            if file_meta.file_type().is_symlink() || !file_meta.is_file() {
++                remaining += 1;
++                continue;
++            }
++            let Ok(modified) = file_meta.modified() else {
++                remaining += 1;
++                continue;
++            };
++            if is_older_than(modified, max_age, now) {
++                if fs::remove_file(&file_path).is_ok() {
++                    removed_files += 1;
++                } else {
++                    errors += 1;
++                    remaining += 1;
++                }
++            } else {
++                remaining += 1;
++            }
++        }
++
++        if remaining == 0 && fs::remove_dir(&session_path).is_ok() {
++            removed_dirs += 1;
++        }
++    }
++
++    (removed_files, removed_dirs, errors)
++}
++
++pub(crate) fn prune_operation_ledgers_in(
++    dir: &Path,
++    kind: LedgerKind,
++    max_age: Duration,
++    now: SystemTime,
++) -> (usize, usize) {
++    let Ok(entries) = fs::read_dir(dir) else {
++        return (0, 0);
++    };
++    let mut removed = 0usize;
++    let mut errors = 0usize;
++    let mut sidecars = Vec::new();
++
++    for entry in entries.flatten() {
++        let path = entry.path();
++        let Ok(meta) = fs::symlink_metadata(&path) else {
++            continue;
++        };
++        if meta.file_type().is_symlink() || !meta.is_file() {
++            continue;
++        }
++        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
++            continue;
++        };
++        if name.ends_with(".lock") || name.ends_with(".bak") {
++            sidecars.push((path, meta));
++            continue;
++        }
++        if !name.ends_with(".json") {
++            continue;
++        }
++        let Ok(modified) = meta.modified() else {
++            continue;
++        };
++        if !is_older_than(modified, max_age, now) {
++            continue;
++        }
++        let Ok(contents) = fs::read_to_string(&path) else {
++            errors += 1;
++            continue;
++        };
++        if !is_terminal_ledger(kind, &contents) {
++            continue;
++        }
++
++        let lock_path = path.with_extension("lock");
++        let _lock_guard = if lock_path.exists() {
++            match try_lock_path(&lock_path) {
++                Some(guard) => Some(guard),
++                None => continue,
++            }
++        } else {
++            None
++        };
++
++        if fs::remove_file(&path).is_ok() {
++            removed += 1;
++            let bak_path = path.with_extension("bak");
++            if bak_path.exists() {
++                let _ = fs::remove_file(&bak_path);
++            }
++            if lock_path.exists() {
++                drop(_lock_guard);
++                let _ = fs::remove_file(&lock_path);
++            }
++        } else {
++            errors += 1;
++        }
++    }
++
++    for (path, meta) in sidecars {
++        if !path.exists() {
++            continue;
++        }
++        let json_path = path.with_extension("json");
++        if json_path.exists() {
++            continue;
++        }
++        let Ok(modified) = meta.modified() else {
++            continue;
++        };
++        if !is_older_than(modified, max_age, now) {
++            continue;
++        }
++        if path.extension().and_then(|e| e.to_str()) == Some("lock") {
++            let Some(guard) = try_lock_path(&path) else {
++                continue;
++            };
++            drop(guard);
++        }
++        if fs::remove_file(&path).is_ok() {
++            removed += 1;
++        } else {
++            errors += 1;
++        }
++    }
++
++    (removed, errors)
++}
++
++fn worker_session_id_from_filename(name: &str) -> Option<&str> {
++    if !name.starts_with("dispatch-") && !name.starts_with("extract-") {
++        return None;
++    }
++    Some(name.split('.').next().unwrap_or(name))
++}
++
++pub(crate) fn prune_worker_sessions_in(
++    sessions_dir: &Path,
++    active_sessions: &HashSet<String>,
++    max_age: Duration,
++    now: SystemTime,
++) -> (usize, usize) {
++    let Ok(entries) = fs::read_dir(sessions_dir) else {
++        return (0, 0);
++    };
++    let mut removed = 0usize;
++    let mut errors = 0usize;
++
++    for entry in entries.flatten() {
++        let path = entry.path();
++        let Ok(meta) = fs::symlink_metadata(&path) else {
++            continue;
++        };
++        if meta.file_type().is_symlink() || !meta.is_file() {
++            continue;
++        }
++        let file_name = entry.file_name();
++        let Some(name) = file_name.to_str() else {
++            continue;
++        };
++        let Some(session_id) = worker_session_id_from_filename(name) else {
++            continue;
++        };
++        if active_sessions.contains(session_id) {
++            continue;
++        }
++        let Ok(modified) = meta.modified() else {
++            continue;
++        };
++        if !is_older_than(modified, max_age, now) {
++            continue;
++        }
++        if fs::remove_file(&path).is_ok() {
++            removed += 1;
++        } else {
++            errors += 1;
++        }
++    }
++
++    (removed, errors)
++}
++
++pub(crate) async fn run_startup_gc(
++    active_sessions: &HashSet<String>,
++) -> RuntimeGcStats {
++    let now = SystemTime::now();
++    let mut stats = RuntimeGcStats::default();
++
++    let payload_root = crate::storage::runtime_dir().join("jcode-tool-payloads");
++    let (files, dirs, errs) = prune_tool_payloads_in(
++        &payload_root,
++        active_sessions,
++        DEFAULT_TOOL_PAYLOAD_TTL,
++        now,
++    );
++    stats.tool_payload_files += files;
++    stats.tool_payload_dirs += dirs;
++    stats.errors += errs;
++
++    if let Ok(jcode_dir) = crate::storage::jcode_dir() {
++        let (d_removed, d_errs) = prune_operation_ledgers_in(
++            &jcode_dir.join("dispatch-operations"),
++            LedgerKind::Dispatch,
++            DEFAULT_OPERATION_LEDGER_TTL,
++            now,
++        );
++        let (e_removed, e_errs) = prune_operation_ledgers_in(
++            &jcode_dir.join("extraction-operations"),
++            LedgerKind::Extraction,
++            DEFAULT_OPERATION_LEDGER_TTL,
++            now,
++        );
++        let (s_removed, s_errs) = prune_worker_sessions_in(
++            &jcode_dir.join("sessions"),
++            active_sessions,
++            DEFAULT_WORKER_SESSION_TTL,
++            now,
++        );
++        stats.operation_ledgers += d_removed + e_removed;
++        stats.worker_sessions += s_removed;
++        stats.errors += d_errs + e_errs + s_errs;
++    }
++
++    match crate::background::global()
++        .cleanup(DEFAULT_BG_TASK_MAX_AGE_HOURS)
++        .await
++    {
++        Ok(removed) => stats.background_tasks += removed,
++        Err(error) => {
++            stats.errors += 1;
++            crate::logging::warn(&format!("Background task startup GC failed: {error}"));
++        }
++    }
++
++    stats
++}
++
++pub(crate) fn spawn_startup_and_periodic(sessions: Arc<SessionManager>) {
++    tokio::spawn(async move {
++        let active: HashSet<String> = sessions.read().await.keys().cloned().collect();
++        let stats = run_startup_gc(&active).await;
++        if stats.total_removed() > 0 || stats.errors > 0 {
++            crate::logging::info(&format!(
++                "Runtime artifact GC: payloads={} files/{} dirs, ledgers={}, worker_sessions={}, bg_tasks={}, errors={}",
++                stats.tool_payload_files,
++                stats.tool_payload_dirs,
++                stats.operation_ledgers,
++                stats.worker_sessions,
++                stats.background_tasks,
++                stats.errors
++            ));
++        }
++
++        let mut interval = tokio::time::interval(TOOL_PAYLOAD_SWEEP_INTERVAL);
++        interval.tick().await;
++        loop {
++            interval.tick().await;
++            let active: HashSet<String> = sessions.read().await.keys().cloned().collect();
++            let payload_root = crate::storage::runtime_dir().join("jcode-tool-payloads");
++            let (files, dirs, errs) = prune_tool_payloads_in(
++                &payload_root,
++                &active,
++                DEFAULT_TOOL_PAYLOAD_TTL,
++                SystemTime::now(),
++            );
++            if files + dirs + errs > 0 {
++                crate::logging::debug(&format!(
++                    "Periodic tool payload GC: removed {} files/{} dirs, errors={}",
++                    files, dirs, errs
++                ));
++            }
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::background::BackgroundTaskManager;
++    use std::fs::FileTimes;
++
++    fn set_age(path: &Path, age: Duration, now: SystemTime) {
++        let modified = now.checked_sub(age).expect("valid timestamp");
++        let file = OpenOptions::new().write(true).open(path).expect("open for mtime");
++        file.set_times(FileTimes::new().set_modified(modified))
++            .expect("set mtime");
++    }
++
++    #[test]
++    fn tool_payloads_prunes_stale_and_preserves_recent_active_and_symlinks() {
++        let temp = tempfile::tempdir().expect("tempdir");
++        let external_temp = tempfile::tempdir().expect("external tempdir");
++        let now = SystemTime::now();
++        let old_dir = temp.path().join("dispatch-old");
++        let recent_dir = temp.path().join("dispatch-recent");
++        let active_dir = temp.path().join("dispatch-active");
++        let external = external_temp.path().join("external");
++        fs::create_dir_all(&old_dir).unwrap();
++        fs::create_dir_all(&recent_dir).unwrap();
++        fs::create_dir_all(&active_dir).unwrap();
++        fs::create_dir_all(&external).unwrap();
++
++        let old_file = old_dir.join("payload.txt");
++        let recent_file = recent_dir.join("payload.txt");
++        let active_file = active_dir.join("payload.txt");
++        let external_file = external.join("secret.txt");
++        fs::write(&old_file, "old").unwrap();
++        fs::write(&recent_file, "recent").unwrap();
++        fs::write(&active_file, "active").unwrap();
++        fs::write(&external_file, "keep").unwrap();
++
++        set_age(&old_file, Duration::from_secs(25 * 3600), now);
++        set_age(&recent_file, Duration::from_secs(2 * 3600), now);
++        set_age(&active_file, Duration::from_secs(48 * 3600), now);
++        set_age(&external_file, Duration::from_secs(48 * 3600), now);
++
++        #[cfg(unix)]
++        std::os::unix::fs::symlink(&external, temp.path().join("dispatch-link")).unwrap();
++
++        let active = HashSet::from(["dispatch-active".to_string()]);
++        let (files, dirs, errs) =
++            prune_tool_payloads_in(temp.path(), &active, DEFAULT_TOOL_PAYLOAD_TTL, now);
++
++        assert_eq!(errs, 0);
++        assert_eq!(files, 1);
++        assert_eq!(dirs, 1);
++        assert!(!old_dir.exists());
++        assert!(recent_file.exists());
++        assert!(active_file.exists());
++        assert!(external_file.exists());
++    }
++
++    #[test]
++    fn operation_ledgers_prunes_only_old_terminal_and_unlocked_records() {
++        let temp = tempfile::tempdir().expect("tempdir");
++        let now = SystemTime::now();
++        let old = Duration::from_secs(8 * 86_400);
++        let recent = Duration::from_secs(2 * 86_400);
++
++        let write_record = |stem: &str, json: &str, age: Duration, with_sidecars: bool| {
++            let p = temp.path().join(format!("{stem}.json"));
++            fs::write(&p, json).unwrap();
++            set_age(&p, age, now);
++            if with_sidecars {
++                let lock = temp.path().join(format!("{stem}.lock"));
++                let bak = temp.path().join(format!("{stem}.bak"));
++                fs::write(&lock, "").unwrap();
++                fs::write(&bak, json).unwrap();
++                set_age(&lock, age, now);
++                set_age(&bak, age, now);
++            }
++        };
++
++        write_record("resolved_old", r#"{"phase":{"state":"resolved"}}"#, old, true);
++        write_record("halted_old", r#"{"phase":{"state":"halted","reason":"cap"}}"#, old, true);
++        write_record("started_old", r#"{"phase":{"state":"started"}}"#, old, true);
++        write_record("resolved_recent", r#"{"phase":{"state":"resolved"}}"#, recent, true);
++        write_record("locked_old", r#"{"phase":{"state":"resolved"}}"#, old, true);
++
++        let orphan_lock = temp.path().join("orphan.lock");
++        fs::write(&orphan_lock, "").unwrap();
++        set_age(&orphan_lock, old, now);
++
++        // Hold an advisory lock on locked_old.lock to simulate an active writer.
++        let held = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(temp.path().join("locked_old.lock"))
++            .unwrap();
++        held.try_lock().unwrap();
++
++        let (removed, errs) =
++            prune_operation_ledgers_in(temp.path(), LedgerKind::Dispatch, DEFAULT_OPERATION_LEDGER_TTL, now);
++        drop(held);
++
++        assert_eq!(errs, 0);
++        assert_eq!(removed, 3); // resolved_old + halted_old + orphan.lock
++        assert!(!temp.path().join("resolved_old.json").exists());
++        assert!(!temp.path().join("resolved_old.lock").exists());
++        assert!(!temp.path().join("resolved_old.bak").exists());
++        assert!(!temp.path().join("halted_old.json").exists());
++        assert!(!orphan_lock.exists());
++        assert!(temp.path().join("started_old.json").exists());
++        assert!(temp.path().join("resolved_recent.json").exists());
++        assert!(temp.path().join("locked_old.json").exists());
++    }
++
++    #[test]
++    fn extraction_ledgers_prunes_resolved_and_cancelled_only() {
++        let temp = tempfile::tempdir().expect("tempdir");
++        let now = SystemTime::now();
++        let old = Duration::from_secs(9 * 86_400);
++
++        for (name, body) in [
++            ("done.json", r#"{"state":{"state":"resolved","report":"ok"}}"#),
++            ("cancelled.json", r#"{"state":{"state":"cancelled"}}"#),
++            ("prepared.json", r#"{"state":{"state":"prepared"}}"#),
++            ("started.json", r#"{"state":{"state":"started"}}"#),
++        ] {
++            let p = temp.path().join(name);
++            fs::write(&p, body).unwrap();
++            set_age(&p, old, now);
++        }
++
++        let (removed, errs) = prune_operation_ledgers_in(
++            temp.path(),
++            LedgerKind::Extraction,
++            DEFAULT_OPERATION_LEDGER_TTL,
++            now,
++        );
++        assert_eq!(errs, 0);
++        assert_eq!(removed, 2);
++        assert!(!temp.path().join("done.json").exists());
++        assert!(!temp.path().join("cancelled.json").exists());
++        assert!(temp.path().join("prepared.json").exists());
++        assert!(temp.path().join("started.json").exists());
++    }
++
++    #[test]
++    fn worker_sessions_never_touches_user_sessions_or_active_workers() {
++        let temp = tempfile::tempdir().expect("tempdir");
++        let now = SystemTime::now();
++        let old = Duration::from_secs(10 * 86_400);
++        let recent = Duration::from_secs(2 * 86_400);
++
++        let files = [
++            ("dispatch-old-1.json", old),
++            ("extract-old-2.json", old),
++            ("dispatch-active-3.json", old),
++            ("dispatch-recent-4.json", recent),
++            ("session_fox_user.json", Duration::from_secs(60 * 86_400)),
++        ];
++        for (name, age) in files {
++            let p = temp.path().join(name);
++            fs::write(&p, "{}").unwrap();
++            set_age(&p, age, now);
++        }
++
++        let active = HashSet::from(["dispatch-active-3".to_string()]);
++        let (removed, errs) =
++            prune_worker_sessions_in(temp.path(), &active, DEFAULT_WORKER_SESSION_TTL, now);
++
++        assert_eq!(errs, 0);
++        assert_eq!(removed, 2);
++        assert!(!temp.path().join("dispatch-old-1.json").exists());
++        assert!(!temp.path().join("extract-old-2.json").exists());
++        assert!(temp.path().join("dispatch-active-3.json").exists());
++        assert!(temp.path().join("dispatch-recent-4.json").exists());
++        assert!(temp.path().join("session_fox_user.json").exists());
++    }
++
++    #[tokio::test]
++    async fn background_task_cleanup_prunes_old_completed_files() {
++        let temp = tempfile::tempdir().expect("tempdir");
++        let now = SystemTime::now();
++        let old_output = temp.path().join("task1.output");
++        let recent_output = temp.path().join("task2.output");
++        fs::write(&old_output, "done").unwrap();
++        fs::write(&recent_output, "recent").unwrap();
++        set_age(&old_output, Duration::from_secs(30 * 3600), now);
++
++        let manager = BackgroundTaskManager::with_output_dir(temp.path().to_path_buf());
++        let removed = manager.cleanup(DEFAULT_BG_TASK_MAX_AGE_HOURS).await.unwrap();
++        assert_eq!(removed, 1);
++        assert!(!old_output.exists());
++        assert!(recent_output.exists());
++    }
++}

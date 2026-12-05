@@ -23,7 +23,7 @@ async function fixture(actualCli = false) {
     file("tools/package.json", "{}"); file("tools/bun.lock", "lock");
     file("tools/tsconfig.json", readFileSync(join(import.meta.dir, "../../tsconfig.json"), "utf8"));
     file("tools/evaluator/src/resolution-probe.ts", 'import { marker } from "@1jehuang/jcode-sdk"; console.log(marker);\n');
-    if (actualCli) for (const name of ["cli", "eval", "isolation", "metadata", "nextest", "patches", "primitives", "sdk", "validate", "worktree"]) {
+    if (actualCli) for (const name of ["clean", "cli", "eval", "isolation", "metadata", "nextest", "patches", "primitives", "sdk", "validate", "worktree"]) {
       file(`tools/catalog/src/${name}.ts`, readFileSync(join(import.meta.dir, `../src/${name}.ts`), "utf8"));
     }
     git("add", ".");
@@ -102,6 +102,15 @@ describe("Multipass boundary", () => {
     expect(install).toContain('export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"');
     expect(install).toContain('"$HOME/.bun/bin/bun" install --frozen-lockfile');
     expect(install).not.toContain("$PATH");
+  });
+
+  test("build and evaluate remove the guest run directory in finally without touching build-cache", async () => {
+    const f = await fixture();
+    await f.run("build");
+    const cleanup = f.calls().find(a => a[0] === "exec" && a[7] === 'rm -rf -- "$1"');
+    expect(cleanup).toBeDefined();
+    expect(cleanup![9]).toMatch(/\/\.local\/share\/jcode-multipass\/run-[0-9a-f-]+$/);
+    expect(cleanup![9]).not.toContain("build-cache");
   });
 
   test("staged evaluator resolves the synced SDK through the workspace tsconfig", async () => {

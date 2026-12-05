@@ -207,3 +207,18 @@ Review release notes for new hook settings, then restart jcode. To select a
 binary version, use `bash tools/scripts/install.sh vX.Y.Z` or
 `& .\tools\scripts\install.ps1 -Version vX.Y.Z`. This does not pin the
 checkout's assets.
+
+## Cleanup and reset
+
+Patch `0011-runtime-artifact-cleanup.patch` runs non-blocking TTL pruning on
+jcode server startup: spilled output-guard payloads (24h, plus a 6h periodic
+sweep), terminal dispatch/extraction ledgers (7d), closed `dispatch-*` /
+`extract-*` worker transcripts (7d; user sessions are never touched), and
+completed background task outputs (24h).
+
+- `just clean [--dry-run] [--all] [--guest GUEST]`: removes catalog evaluation
+  results, temporary staging/test directories, and stale preserved worktrees
+  (`--all` also clears Cargo target caches when no build lock is held).
+- `just reset-jcode [--dry-run] [--yes] [--force]`: removes all local jcode
+  runtime state while preserving repo-managed asset symlinks,
+  `config.private.toml`, authentication/key files, and `~/.jcode/source`.

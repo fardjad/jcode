@@ -174,7 +174,7 @@ curl -fsSL https://bun.sh/install | bash
     const runId = `run-${randomUUID()}`, run = `${base}/${runId}`, catalog = `${run}/catalog`;
     const temp = mkdtempSync(join(shortTempRoot(), "jcode-multipass-")); chmodSync(temp, 0o700);
     const stage = join(temp, "stage.tar"), returned = join(temp, "results.tar"), output = join(temp, "output");
-    let credentialAttempted = false, executionAttempted = false, primary: unknown;
+    let runCreated = false, credentialAttempted = false, executionAttempted = false, primary: unknown;
     const credential = `${catalog}/customizations/workers/evals/config.toml`;
     try {
       const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
@@ -200,6 +200,7 @@ curl -fsSL https://bun.sh/install | bash
       const version = entries.find(e => e.path === "VERSION.txt")!.data.toString("utf8").trim();
       if (!/^v\d+\.\d+\.\d+$/.test(version)) throw new Error("invalid stable version pin");
       const cache = `${base}/build-cache`;
+      runCreated = true;
       await exec(`test "$(id -u)" != 0; test "$(uname -m)" = aarch64; . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = 26.04; bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- /bin/true; umask 077; mkdir -p "$2/repo" "$2/evaluation" "$2/cargo-target"; mkdir "$1"; mkdir "$1/catalog"; test ! -e "$1/stage.tar"`, [run, cache]);
       await call(["transfer", stage, `${guest}:${run}/stage.tar`]);
       await exec(`cd "$1/catalog"; umask 022; tar --no-same-owner --no-same-permissions -xf "$1/stage.tar"; mkdir -p .tools; ln -s "$2/repo/.git" .git; ln -s "$2/evaluation" .tools/worker-eval; ln -s "$2/cargo-target" .tools/cargo-target; cd tools; export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"; "$HOME/.bun/bin/bun" install --frozen-lockfile`, [run, cache]);
@@ -241,6 +242,13 @@ curl -fsSL https://bun.sh/install | bash
             console.error(`Multipass ${source}: ${destination}`);
           }
         } catch (error) { primary = primary ? new AggregateError([primary, error], `${String(primary)}; results retrieval failed: ${String(error)}`) : error; }
+      }
+      if (runCreated) {
+        try {
+          await exec(`rm -rf -- "$1"`, [run], true);
+        } catch (error) {
+          console.error(`Multipass run cleanup warning (${guest}:${run}): ${String(error)}`);
+        }
       }
       rmSync(temp, { recursive: true, force: true });
     }
