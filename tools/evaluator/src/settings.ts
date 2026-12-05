@@ -11,11 +11,27 @@ export interface EvaluationLimits {
   swarmTimeoutMinutes: number;
   acceptanceTimeoutSeconds: number;
 }
+export interface DecisionLengthRange {
+  maxInputTokens: number;
+  model: string;
+}
+export interface DecisionsSettings {
+  provider?: string;
+  timeoutMs?: number;
+  defaultModel?: string;
+  rubricModel?: string;
+  lengthRanges?: DecisionLengthRange[];
+  blockerClassificationModel?: string;
+  typedExtractModel?: string;
+  reportGateModel?: string;
+  tierRoutingModel?: string;
+}
 export interface EvaluationSettings {
   provider: string; url: string; model: string; apiKey: string;
   auth: string; authHeader: string | null;
   models: Record<Role, string>; workerModels: Record<string, string>;
   limits: EvaluationLimits; effort: Partial<Record<Role, Effort>>; workerEffort: Record<string, Effort>;
+  decisions?: DecisionsSettings;
   modelFor(role: Role): string; modelForWorker(id: string): string;
   effortFor(role: Role): Effort | undefined; effortForWorker(id: string): Effort | undefined;
 }
@@ -24,6 +40,7 @@ const efforts = ["low", "medium", "high", "xhigh"];
 const tableKeys: Record<string, string[] | null> = {
   provider: ["type", "url", "model", "api_key", "auth", "auth_header"], models: [...roles],
   worker_models: null, limits: ["turn_timeout_seconds", "execution_timeout_seconds", "swarm_timeout_minutes", "acceptance_timeout_seconds"], effort: [...roles], worker_effort: null,
+  decisions: ["provider", "timeout_ms", "default_model", "rubric_model", "length_ranges", "blocker_classification_model", "typed_extract_model", "report_gate_model", "tier_routing_model"],
 };
 const credentials: Record<string, true> = { api_key: true, apikey: true, password: true, passwd: true, token: true, secret: true, secrets: true, credential: true, credentials: true, private_key: true, client_secret: true };
 const dataFor = new WeakMap<EvaluationSettings, SettingsOverrides>();
@@ -60,6 +77,27 @@ function validatePartial(value: unknown, publicOverrides = false): SettingsOverr
       } else if (name === "effort" || name === "worker_effort") {
         if (name === "worker_effort") workerKey(key);
         if (typeof v !== "string" || !efforts.includes(v)) throw new Error("effort must be low, medium, high or xhigh");
+      } else if (name === "decisions") {
+        if (key === "timeout_ms") {
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) throw new Error("decisions timeout_ms must be a positive integer");
+        } else if (key === "length_ranges") {
+          if (!Array.isArray(v)) throw new Error("decisions length_ranges must be an array");
+          let prev = 0;
+          for (const item of v) {
+            if (!table(item)) throw new Error("decisions length_ranges entries must be tables");
+            const maxTokens = item.max_input_tokens;
+            const rangeModel = item.model;
+            if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens <= prev) {
+              throw new Error("decisions length_ranges max_input_tokens must be strictly increasing positive integers");
+            }
+            if (!text(rangeModel) || rangeModel !== rangeModel.trim()) {
+              throw new Error("decisions length_ranges model must be nonempty trimmed text");
+            }
+            prev = maxTokens;
+          }
+        } else {
+          if (!text(v) || v !== v.trim()) throw new Error(`decisions ${key} must be nonempty trimmed text`);
+        }
       } else {
         if (name === "worker_models") workerKey(key);
         if (!text(v) || (name === "worker_models" && v !== v.trim())) throw new Error(`${name} ${key} must be nonempty model text`);
@@ -86,10 +124,30 @@ function build(data: SettingsOverrides): EvaluationSettings {
   const models = Object.fromEntries(roles.map(role => [role, concrete(data.models?.[role] ?? model, `${role} model`)])) as Record<Role, string>;
   const workerModels = Object.fromEntries(Object.entries(data.worker_models ?? {}).map(([k, v]) => [k, concrete(v, `worker ${k} model`)]));
   const l = data.limits ?? {};
+  const d = data.decisions;
+  const decisions: DecisionsSettings | undefined = d
+    ? {
+        provider: d.provider as string | undefined,
+        timeoutMs: d.timeout_ms as number | undefined,
+        defaultModel: d.default_model as string | undefined,
+        rubricModel: d.rubric_model as string | undefined,
+        lengthRanges: Array.isArray(d.length_ranges)
+          ? (d.length_ranges as Table[]).map(r => ({
+              maxInputTokens: r.max_input_tokens as number,
+              model: r.model as string,
+            }))
+          : undefined,
+        blockerClassificationModel: d.blocker_classification_model as string | undefined,
+        typedExtractModel: d.typed_extract_model as string | undefined,
+        reportGateModel: d.report_gate_model as string | undefined,
+        tierRoutingModel: d.tier_routing_model as string | undefined,
+      }
+    : undefined;
   const result: EvaluationSettings = {
     provider: p.type as string, url: p.url as string, model, apiKey, auth, authHeader: (p.auth_header as string | undefined) ?? null,
     models, workerModels, limits: { turnTimeoutSeconds: (l.turn_timeout_seconds as number) ?? 600, executionTimeoutSeconds: (l.execution_timeout_seconds as number) ?? null, swarmTimeoutMinutes: (l.swarm_timeout_minutes as number) ?? 10, acceptanceTimeoutSeconds: (l.acceptance_timeout_seconds as number) ?? 300 },
     effort: { ...data.effort } as Partial<Record<Role, Effort>>, workerEffort: { ...data.worker_effort } as Record<string, Effort>,
+    decisions,
     modelFor(role) { if (!roles.includes(role)) throw new Error("unknown evaluation model role"); return this.models[role]; },
     modelForWorker(id) { return this.workerModels[id] ?? this.modelFor("swarm"); },
     effortFor(role) { if (!roles.includes(role)) throw new Error("unknown evaluation effort role"); return this.effort[role]; },

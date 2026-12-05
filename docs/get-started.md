@@ -130,6 +130,34 @@ prefer_native = false
 fallback_engines = []
 # Set searxng_url locally, or use JCODE_SEARXNG_URL in your environment.
 # This engine needs an endpoint before it can perform searches.
+
+# Optional Decisions API routing and gates (blocker verification, typed
+# extract, done-report sanity gate, and worker = "auto" tier selection).
+[decisions]
+provider = "openrouter"
+timeout_ms = 10000
+default_model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 28000
+model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 1000000
+model = "openai/gpt-6-luna-decisions"
+
+[decisions.blocker_classification]
+model = "microsoft/microsoft-decision-1.1"
+override_threshold = 0.80
+
+[decisions.report_gate]
+model = "microsoft/microsoft-decision-1.1"
+reject_threshold = 0.80
+max_correction_turns = 1
+
+[decisions.tier_routing]
+model = "microsoft/microsoft-decision-1.1"
+min_confidence = 0.65
 ```
 
 - Sign in to your provider through jcode. Update `allowed_providers` and model

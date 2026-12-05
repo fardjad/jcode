@@ -35,3 +35,16 @@ export interface EvidenceBundle {
 export interface Review {
   findings: Finding[];
 }
+
+export interface RubricReport {
+  model: string;
+  provider: string | null;
+  estimatedInputTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Provider-reported USD cost, null when omitted. Never fabricated. */
+  costUsd: number | null;
+  probabilities: Record<string, number>;
+  /** Predicate keys with probability >= 0.5. */
+  flagged: string[];
+}

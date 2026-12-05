@@ -170,18 +170,19 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/debug_session_admin.rs         |    3 +
  .../jcode-app-core/src/server/debug_tests.rs  |    2 +
  .../src/server/dispatch_observer.rs           |  539 ++++
- .../src/server/dispatcher/mod.rs              |  464 ++++
- .../src/server/dispatcher/runtime.rs          |  451 ++++
- .../src/server/dispatcher/runtime_store.rs    |  684 +++++
+ .../src/server/dispatcher/decisions.rs        |  855 +++++++
+ .../src/server/dispatcher/mod.rs              |  483 ++++
+ .../src/server/dispatcher/runtime.rs          |  564 +++++
+ .../src/server/dispatcher/runtime_store.rs    |  871 +++++++
  .../src/server/dispatcher/runtime_tests.rs    | 2240 +++++++++++++++++
  .../src/server/dispatcher/tests.rs            |  426 ++++
- .../src/server/extraction_handler.rs          |  267 ++
+ .../src/server/extraction_handler.rs          |  344 +++
  .../src/server/extraction_handler_tests.rs    |  618 +++++
- .../src/server/extraction_operation.rs        |  462 ++++
+ .../src/server/extraction_operation.rs        |  516 ++++
  .../src/server/group_transfer_tests.rs        |    6 +
  crates/jcode-app-core/src/server/headless.rs  |  106 +-
  .../src/server/idle_hibernation.rs            |    1 +
- .../src/server/internal_command.rs            | 1048 ++++++++
+ .../src/server/internal_command.rs            | 1126 +++++++++
  .../src/server/lane_dispatch.rs               |   42 +-
  .../src/server/lane_dispatch_tests.rs         |   28 +
  .../src/server/live_context_tests.rs          |    1 +
@@ -205,7 +206,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
- crates/jcode-app-core/src/tool/blueprint.rs   | 1258 +++++++++
+ crates/jcode-app-core/src/tool/blueprint.rs   | 1277 ++++++++++
  .../src/tool/blueprint_tests.rs               | 1706 +++++++++++++
  crates/jcode-app-core/src/tool/check.rs       |   76 +
  crates/jcode-app-core/src/tool/codemode.rs    |   14 +-
@@ -224,7 +225,7 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-app-core/src/tool/tests/sdk.rs   |   34 +
  .../src/tool/worker_output_tests.rs           |  550 ++++
  crates/jcode-base/Cargo.toml                  |    2 +-
- crates/jcode-base/src/config.rs               |    1 +
+ crates/jcode-base/src/config.rs               |   12 +
  crates/jcode-base/src/config/config_file.rs   |   16 +-
  crates/jcode-base/src/config/default_file.rs  |    2 +
  .../jcode-base/src/config/display_summary.rs  |   75 +-
@@ -235,11 +236,12 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-base/src/lib.rs                  |    1 +
  crates/jcode-base/src/session.rs              |  109 +
  crates/jcode-base/src/session/journal.rs      |    5 +-
- crates/jcode-base/src/session_tests/cases.rs  |  289 +++
+ crates/jcode-base/src/session_tests/cases.rs  |  290 +++
  crates/jcode-base/src/terminal_launch.rs      |   90 +
  crates/jcode-base/src/worker_blueprint.rs     | 2150 ++++++++++++++++
- crates/jcode-config-types/src/delegation.rs   |  260 ++
- crates/jcode-config-types/src/lib.rs          |   65 +
+ crates/jcode-config-types/src/decisions.rs    |  340 +++
+ crates/jcode-config-types/src/delegation.rs   |  276 ++
+ crates/jcode-config-types/src/lib.rs          |   72 +
  .../src/lib_agents_defaults.rs                |    3 +
  crates/jcode-pdf/src/lib.rs                   |   17 +
  crates/jcode-protocol/src/lib.rs              |   11 +-
@@ -263,9 +265,10 @@ cargo test -p jcode-swarm-core --lib
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 153 files changed, 24670 insertions(+), 430 deletions(-)
+ 155 files changed, 26447 insertions(+), 430 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
+ create mode 100644 crates/jcode-app-core/src/server/dispatcher/decisions.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/mod.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/runtime.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
@@ -281,6 +284,7 @@ cargo test -p jcode-swarm-core --lib
  create mode 100644 crates/jcode-app-core/src/tool/extraction_scope.rs
  create mode 100644 crates/jcode-app-core/src/tool/worker_output_tests.rs
  create mode 100644 crates/jcode-base/src/worker_blueprint.rs
+ create mode 100644 crates/jcode-config-types/src/decisions.rs
  create mode 100644 crates/jcode-config-types/src/delegation.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -10765,12 +10769,873 @@ index 000000000..97d26ee1f
 +pub(crate) use unix::start_with as start_for_test;
 +#[cfg(unix)]
 +pub use unix::run_viewer;
+diff --git a/crates/jcode-app-core/src/server/dispatcher/decisions.rs b/crates/jcode-app-core/src/server/dispatcher/decisions.rs
+new file mode 100644
+index 000000000..7bd7f705b
+--- /dev/null
++++ b/crates/jcode-app-core/src/server/dispatcher/decisions.rs
+@@ -0,0 +1,855 @@
++//! Decision-model helpers for dispatcher runtime consumers:
++//! - Blocker-class verification
++//! - Report completion sanity gate
++//! - Automatic tier routing (`worker: "auto"`)
++//!
++//! All calls use `jcode_base::decisions::DecisionsClient` (provider-agnostic,
++//! built on upstream `jev` route resolution) and fail closed on transport errors,
++//! timeouts, non-2xx statuses, or `type: "refusal"` answers.
++
++use super::BlockerClass;
++use super::runtime_store::{DispatchOperation, TaskInput};
++use anyhow::{Context, Result, anyhow, bail, ensure};
++use jcode_base::decisions::{
++    DecisionQuestion, DecisionsClient, DecisionsResponse, LengthRangeSpec,
++    estimate_input_tokens, select_model_for_tokens,
++};
++use crate::config::{
++    DEFAULT_BLOCKER_OVERRIDE_THRESHOLD, DEFAULT_REPORT_GATE_MAX_CORRECTION_TURNS,
++    DEFAULT_REPORT_GATE_REJECT_THRESHOLD, DEFAULT_TIER_ROUTING_MIN_CONFIDENCE,
++    DecisionFunctionConfig, DecisionsConfig,
++};
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++use std::collections::BTreeMap;
++
++/// Audit record persisted in `DispatchOperation.decision_audits` for offline
++/// evaluation and cost accounting. Never fabricates cost when absent.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
++pub(super) struct DecisionAuditEntry {
++    pub kind: String,
++    pub model: String,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub provider: Option<String>,
++    pub estimated_input_tokens: usize,
++    pub input_tokens: u64,
++    pub output_tokens: u64,
++    /// Provider-reported USD cost, present only when returned by the provider.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub cost_usd: Option<f64>,
++    pub outcome: String,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub probabilities: Option<Value>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub error: Option<String>,
++}
++
++/// Resolved effective `[decisions]` configuration for a dispatch or extraction.
++/// Blueprint front matter overlays global `config.toml` `[decisions]`.
++pub(crate) fn effective_decisions_config(
++    blueprint_overlay: Option<&DecisionsConfig>,
++) -> Result<DecisionsConfig> {
++    let base = crate::config::config().decisions.clone();
++    let merged = match blueprint_overlay {
++        Some(overlay) => base.merged(overlay),
++        None => base,
++    };
++    merged.validate().map_err(anyhow::Error::msg)?;
++    Ok(merged)
++}
++
++/// True when any decision-model configuration is present (global `[decisions]`
++/// or blueprint overlay). When unconfigured, existing tests and setups without
++/// decision models continue to run deterministically without making network calls.
++pub(crate) fn decisions_configured(cfg: &DecisionsConfig) -> bool {
++    cfg.provider.is_some()
++        || cfg.default_model.is_some()
++        || cfg.length_ranges.as_ref().is_some_and(|r| !r.is_empty())
++        || cfg.blocker_classification.is_some()
++        || cfg.typed_extract.is_some()
++        || cfg.report_gate.is_some()
++        || cfg.tier_routing.is_some()
++}
++
++/// Resolve the model and execute one Decisions API request for a specific function.
++pub(crate) async fn run_decision_call(
++    cfg: &DecisionsConfig,
++    func: Option<&DecisionFunctionConfig>,
++    state: Value,
++    questions: &BTreeMap<String, DecisionQuestion>,
++) -> Result<(DecisionsResponse, String, usize)> {
++    let estimated_tokens = estimate_input_tokens(&state, questions);
++    let provider_selector = cfg.effective_provider(func);
++    let timeout_ms = cfg.effective_timeout_ms();
++    let client = DecisionsClient::from_selector(provider_selector, timeout_ms)?;
++
++    let pinned_model = func.and_then(|f| f.model.as_deref());
++    let func_ranges: Vec<LengthRangeSpec> = func
++        .and_then(|f| f.length_ranges.as_ref())
++        .map(|rs| {
++            rs.iter()
++                .map(|r| LengthRangeSpec {
++                    max_input_tokens: r.max_input_tokens,
++                    model: r.model.clone(),
++                })
++                .collect()
++        })
++        .unwrap_or_default();
++    let global_ranges: Vec<LengthRangeSpec> = cfg
++        .length_ranges
++        .as_ref()
++        .map(|rs| {
++            rs.iter()
++                .map(|r| LengthRangeSpec {
++                    max_input_tokens: r.max_input_tokens,
++                    model: r.model.clone(),
++                })
++                .collect()
++        })
++        .unwrap_or_default();
++    let active_ranges = if !func_ranges.is_empty() {
++        &func_ranges
++    } else {
++        &global_ranges
++    };
++    let default_model = cfg
++        .default_model
++        .as_deref()
++        .or_else(|| client.provider_default_model());
++    let model = select_model_for_tokens(pinned_model, active_ranges, default_model, estimated_tokens)?
++        .to_string();
++
++    let response = client.decide(&model, state, questions).await?;
++    Ok((response, model, estimated_tokens))
++}
++
++/// Outcome of verifying a worker-reported `Report::Blocked(blocker)`.
++pub(super) struct BlockerVerification {
++    pub verified_class: BlockerClass,
++    pub audit: DecisionAuditEntry,
++}
++
++/// Verify a worker-reported blocker class before `TaskRecord` applies routing rules.
++///
++/// Fails closed to `BlockerClass::Other` (`Decision::ReturnCoordinator`) when
++/// confidence is below `override_threshold`, when the model returns
++/// `prerequisite_or_scope` or `authorization`, or on any API error / refusal.
++pub(super) async fn verify_blocker_class(
++    cfg: &DecisionsConfig,
++    operation: &DispatchOperation,
++    worker_tier: &str,
++    blocker: &super::Blocker,
++) -> BlockerVerification {
++    let func = cfg.blocker_classification.as_ref();
++    let threshold = func
++        .and_then(|f| f.override_threshold)
++        .unwrap_or(DEFAULT_BLOCKER_OVERRIDE_THRESHOLD);
++
++    let state = json!({
++        "task_objective": operation.input.objective,
++        "worker_tier": worker_tier,
++        "allowed_paths": operation.input.allowed_paths,
++        "declared_check_ids": operation.input.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
++        "blocker": {
++            "id": blocker.id,
++            "reported_class": format!("{:?}", blocker.class).to_ascii_lowercase(),
++            "question": blocker.question,
++            "evidence": blocker.evidence,
++            "checks": blocker.checks,
++            "no_check_reason": blocker.no_check_reason,
++            "minimum_resolution": blocker.minimum_resolution,
++            "write_paths": blocker.write_paths,
++        }
++    });
++
++    let mut criteria = BTreeMap::new();
++    criteria.insert(
++        "capability".to_string(),
++        "Technical or reasoning difficulty beyond the current worker tier within its authorized scope and checks.".to_string(),
++    );
++    criteria.insert(
++        "environment".to_string(),
++        "Transient tool, network, filesystem, or external runtime failure where retrying the same worker can succeed.".to_string(),
++    );
++    criteria.insert(
++        "prerequisite_or_scope".to_string(),
++        "Missing prerequisite, missing input, ambiguous requirement, or work outside allowed_paths that requires a coordinator decision.".to_string(),
++    );
++    criteria.insert(
++        "authorization".to_string(),
++        "Missing authorized check command, destructive action, or permission only the coordinator can grant.".to_string(),
++    );
++
++    let mut questions = BTreeMap::new();
++    questions.insert(
++        "blocker_class".to_string(),
++        DecisionQuestion::Choice {
++            instructions: "Classify the true root cause of this worker blocker based on the task scope, declared checks, and blocker evidence.".to_string(),
++            criteria,
++        },
++    );
++
++    let estimated = estimate_input_tokens(&state, &questions);
++    match run_decision_call(cfg, func, state, &questions).await {
++        Ok((resp, model, est)) => {
++            let answer = resp.answers.get("blocker_class");
++            match answer.map(|a| a.as_choice("blocker_class")) {
++                Some(Ok((choice, confidence, probs))) => {
++                    let verified_class = if confidence >= threshold {
++                        match choice {
++                            "capability" => BlockerClass::Capability,
++                            "environment" => BlockerClass::Environment,
++                            _ => BlockerClass::Other,
++                        }
++                    } else {
++                        BlockerClass::Other
++                    };
++                    let outcome = format!(
++                        "choice={choice} confidence={confidence:.3} threshold={threshold:.2} -> {:?}",
++                        verified_class
++                    );
++                    BlockerVerification {
++                        verified_class,
++                        audit: DecisionAuditEntry {
++                            kind: "blocker_classification".into(),
++                            model: if resp.model.is_empty() { model } else { resp.model.clone() },
++                            provider: resp.provider.clone(),
++                            estimated_input_tokens: est,
++                            input_tokens: resp.usage.input_tokens,
++                            output_tokens: resp.usage.output_tokens,
++                            cost_usd: resp.reported_cost_usd(),
++                            outcome,
++                            probabilities: Some(json!(probs)),
++                            error: None,
++                        },
++                    }
++                }
++                Some(Err(err)) => fail_closed_blocker(model, est, err.to_string()),
++                None => fail_closed_blocker(model, est, "missing blocker_class answer".into()),
++            }
++        }
++        Err(err) => fail_closed_blocker(
++            cfg.default_model.clone().unwrap_or_default(),
++            estimated,
++            err.to_string(),
++        ),
++    }
++}
++
++fn fail_closed_blocker(model: String, estimated_input_tokens: usize, error: String) -> BlockerVerification {
++    BlockerVerification {
++        verified_class: BlockerClass::Other,
++        audit: DecisionAuditEntry {
++            kind: "blocker_classification".into(),
++            model,
++            provider: None,
++            estimated_input_tokens,
++            input_tokens: 0,
++            output_tokens: 0,
++            cost_usd: None,
++            outcome: "fail_closed -> Other".into(),
++            probabilities: None,
++            error: Some(error),
++        },
++    }
++}
++
++/// Outcome of the report completion sanity gate on `status: "done"`.
++pub(super) enum ReportGateOutcome {
++    Pass {
++        audit: DecisionAuditEntry,
++    },
++    Reject {
++        reason: String,
++        max_correction_turns: u32,
++        audit: DecisionAuditEntry,
++    },
++    Error {
++        error: String,
++        audit: DecisionAuditEntry,
++    },
++}
++
++/// Verify that a worker's `completed`/`resolved` report does not contradict itself
++/// and, when declared checks were authorized, provides concrete evidence for `acceptance`.
++pub(super) async fn evaluate_report_gate(
++    cfg: &DecisionsConfig,
++    operation: &DispatchOperation,
++    report_value: &Value,
++    is_helper: bool,
++) -> ReportGateOutcome {
++    let func = cfg.report_gate.as_ref();
++    let reject_threshold = func
++        .and_then(|f| f.reject_threshold)
++        .unwrap_or(DEFAULT_REPORT_GATE_REJECT_THRESHOLD);
++    let max_correction_turns = func
++        .and_then(|f| f.max_correction_turns)
++        .unwrap_or(DEFAULT_REPORT_GATE_MAX_CORRECTION_TURNS);
++    let has_declared_checks = !operation.input.checks.is_empty();
++
++    let state = json!({
++        "objective": operation.input.objective,
++        "mode": operation.input.mode,
++        "is_assistance_helper": is_helper,
++        "acceptance": operation.input.acceptance,
++        "declared_checks": operation.input.checks,
++        "runtime_completed_checks": operation.completed_check_summary(),
++        "report": report_value,
++    });
++
++    let mut questions = BTreeMap::new();
++    questions.insert(
++        "contradicts_done".to_string(),
++        DecisionQuestion::Noul {
++            instructions: if is_helper {
++                "Does the helper's report contradict claiming status 'resolved' (for example, leaving its bounded blocker unresolved or failing an authorized check)? Note: assistance helpers only resolve their scoped blocker and must NOT run undeclared tests.".to_string()
++            } else if has_declared_checks {
++                "Does the report's unresolved field, failed or missing runtime_completed_checks, or findings contradict claiming status 'done'?".to_string()
++            } else {
++                "This task has NO declared checks (code-only or read-only inspection; running tests is forbidden). Does the report's unresolved field or findings contradict claiming status 'done'?".to_string()
++            },
++            criteria: None,
++        },
++    );
++    questions.insert(
++        "acceptance_evidenced".to_string(),
++        DecisionQuestion::Noul {
++            instructions: if is_helper {
++                "Does the helper's report describe concrete resolution of its scoped blocker without requiring tests that were not authorized?".to_string()
++            } else if has_declared_checks {
++                "Does the report provide concrete evidence (including passing runtime_completed_checks when required by acceptance) that the acceptance predicate is satisfied?".to_string()
++            } else {
++                "This task has NO declared checks (code-only or read-only inspection; running tests is NOT required or allowed). Does the report describe concrete file changes or findings addressing the objective?".to_string()
++            },
++            criteria: None,
++        },
++    );
++
++    let estimated = estimate_input_tokens(&state, &questions);
++    match run_decision_call(cfg, func, state, &questions).await {
++        Ok((resp, model, est)) => {
++            let contradicts = resp
++                .answers
++                .get("contradicts_done")
++                .ok_or_else(|| anyhow!("missing contradicts_done answer"))
++                .and_then(|a| a.as_noul("contradicts_done"));
++            let evidenced = resp
++                .answers
++                .get("acceptance_evidenced")
++                .ok_or_else(|| anyhow!("missing acceptance_evidenced answer"))
++                .and_then(|a| a.as_noul("acceptance_evidenced"));
++            match (contradicts, evidenced) {
++                (Ok(contradicts_p), Ok(evidenced_p)) => {
++                    let lacking_evidence = 1.0 - evidenced_p;
++                    // Only enforce strict acceptance_evidenced rejection on owner tasks with
++                    // declared checks; code-only/read-only and helper handback turns have no
++                    // runtime check output to cite, so only explicit contradiction rejects them.
++                    let rejected = contradicts_p >= reject_threshold
++                        || (!is_helper && has_declared_checks && lacking_evidence >= reject_threshold);
++                    let probs = json!({
++                        "contradicts_done": contradicts_p,
++                        "acceptance_evidenced": evidenced_p,
++                    });
++                    let audit = DecisionAuditEntry {
++                        kind: "report_gate".into(),
++                        model: if resp.model.is_empty() { model } else { resp.model.clone() },
++                        provider: resp.provider.clone(),
++                        estimated_input_tokens: est,
++                        input_tokens: resp.usage.input_tokens,
++                        output_tokens: resp.usage.output_tokens,
++                        cost_usd: resp.reported_cost_usd(),
++                        outcome: if rejected {
++                            format!(
++                                "reject (contradicts_done={contradicts_p:.3}, acceptance_evidenced={evidenced_p:.3}, threshold={reject_threshold:.2})"
++                            )
++                        } else {
++                            format!(
++                                "pass (contradicts_done={contradicts_p:.3}, acceptance_evidenced={evidenced_p:.3})"
++                            )
++                        },
++                        probabilities: Some(probs),
++                        error: None,
++                    };
++                    if rejected {
++                        let mut reasons = Vec::new();
++                        if contradicts_p >= reject_threshold {
++                            reasons.push(format!(
++                                "contradicts_done={contradicts_p:.2} >= {reject_threshold:.2}"
++                            ));
++                        }
++                        if lacking_evidence >= reject_threshold {
++                            reasons.push(format!(
++                                "acceptance_evidenced={evidenced_p:.2} (1 - p = {lacking_evidence:.2} >= {reject_threshold:.2})"
++                            ));
++                        }
++                        ReportGateOutcome::Reject {
++                            reason: format!(
++                                "Completion sanity gate rejected status='done': {}",
++                                reasons.join("; ")
++                            ),
++                            max_correction_turns,
++                            audit,
++                        }
++                    } else {
++                        ReportGateOutcome::Pass { audit }
++                    }
++                }
++                (Err(err), _) | (_, Err(err)) => ReportGateOutcome::Error {
++                    error: err.to_string(),
++                    audit: DecisionAuditEntry {
++                        kind: "report_gate".into(),
++                        model,
++                        provider: resp.provider.clone(),
++                        estimated_input_tokens: est,
++                        input_tokens: resp.usage.input_tokens,
++                        output_tokens: resp.usage.output_tokens,
++                        cost_usd: resp.reported_cost_usd(),
++                        outcome: "error".into(),
++                        probabilities: None,
++
++                        error: Some(err.to_string()),
++                    },
++                },
++            }
++        }
++        Err(err) => ReportGateOutcome::Error {
++            error: err.to_string(),
++            audit: DecisionAuditEntry {
++                kind: "report_gate".into(),
++                model: cfg.default_model.clone().unwrap_or_default(),
++                provider: None,
++                estimated_input_tokens: estimated,
++                input_tokens: 0,
++                output_tokens: 0,
++                cost_usd: None,
++                outcome: "error".into(),
++                probabilities: None,
++                error: Some(err.to_string()),
++            },
++        },
++    }
++}
++
++/// Select a configured worker tier for `worker: "auto"` using `[decisions.tier_routing]`.
++///
++/// `worker_descriptions` maps each configured worker ID in `routing.workers` to its
++/// blueprint description. Fails closed with the probability distribution if confidence
++/// is below `min_confidence` or on any Decisions API error / refusal.
++pub(super) async fn select_worker_tier(
++    cfg: &DecisionsConfig,
++    input: &TaskInput,
++    worker_descriptions: &BTreeMap<String, String>,
++) -> Result<(String, DecisionAuditEntry)> {
++    ensure!(
++        !worker_descriptions.is_empty(),
++        "auto tier routing requires at least one configured worker"
++    );
++    let func = cfg.tier_routing.as_ref();
++    let min_confidence = func
++        .and_then(|f| f.min_confidence)
++        .unwrap_or(DEFAULT_TIER_ROUTING_MIN_CONFIDENCE);
++
++    let state = json!({
++        "objective": input.objective,
++        "mode": input.mode,
++        "inputs": input.inputs,
++        "allowed_paths": input.allowed_paths,
++        "non_goals": input.non_goals,
++        "acceptance": input.acceptance,
++        "checks": input.checks,
++        "time_budget_minutes": input.time_budget_minutes,
++        "attempt_cap": input.attempt_cap,
++        "context": input.context,
++    });
++
++    let mut questions = BTreeMap::new();
++    questions.insert(
++        "worker_tier".to_string(),
++        DecisionQuestion::Choice {
++            instructions: "Select the lowest-cost worker tier whose capabilities match the task complexity, ambiguity, and scope.".to_string(),
++            criteria: worker_descriptions.clone(),
++        },
++    );
++
++    let (resp, model, est) = run_decision_call(cfg, func, state, &questions)
++        .await
++        .context("auto tier routing decision call failed; specify an explicit worker ID")?;
++    let answer = resp
++        .answers
++        .get("worker_tier")
++        .ok_or_else(|| anyhow!("tier routing response missing worker_tier answer"))?;
++    let (choice, confidence, probs) = answer.as_choice("worker_tier")?;
++
++    if !worker_descriptions.contains_key(choice) {
++        bail!(
++            "auto tier routing selected unknown worker '{choice}' (probabilities: {}); specify an explicit worker ID",
++            serde_json::to_string(probs).unwrap_or_default()
++        );
++    }
++    if confidence < min_confidence {
++        bail!(
++            "auto tier routing confidence too low for '{choice}' ({confidence:.3} < {min_confidence:.2}; probabilities: {}); specify an explicit worker ID",
++            serde_json::to_string(probs).unwrap_or_default()
++        );
++    }
++
++    let audit = DecisionAuditEntry {
++        kind: "tier_routing".into(),
++        model: if resp.model.is_empty() { model } else { resp.model.clone() },
++        provider: resp.provider.clone(),
++        estimated_input_tokens: est,
++        input_tokens: resp.usage.input_tokens,
++        output_tokens: resp.usage.output_tokens,
++        cost_usd: resp.reported_cost_usd(),
++        outcome: format!("selected={choice} confidence={confidence:.3}"),
++        probabilities: Some(json!(probs)),
++        error: None,
++    };
++    Ok((choice.to_string(), audit))
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::server::dispatcher::runtime_store::{
++        DeclaredCheck, DispatchOperation, RuntimeStore, WorkerSnapshot,
++    };
++    use crate::server::dispatcher::{Blocker, Policy, ReportedCheck};
++    use crate::config::DecisionLengthRange;
++    use std::sync::{Arc, Mutex};
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++    async fn spawn_mock_decisions(
++        responses: Vec<(u16, Value)>,
++    ) -> (String, Arc<Mutex<Vec<Value>>>) {
++        let seen = Arc::new(Mutex::new(Vec::new()));
++        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
++        let seen_clone = Arc::clone(&seen);
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        tokio::spawn(async move {
++            while let Ok((mut stream, _)) = listener.accept().await {
++                let seen = Arc::clone(&seen_clone);
++                let queue = Arc::clone(&queue);
++                tokio::spawn(async move {
++                    let mut buf = Vec::new();
++                    let mut chunk = [0u8; 4096];
++                    let mut header_end = None;
++                    let mut content_len = 0usize;
++                    while let Ok(n) = stream.read(&mut chunk).await {
++                        if n == 0 { break; }
++                        buf.extend_from_slice(&chunk[..n]);
++                        if header_end.is_none() {
++                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
++                                header_end = Some(pos + 4);
++                                let headers = String::from_utf8_lossy(&buf[..pos]);
++                                for line in headers.lines() {
++                                    if let Some((k, v)) = line.split_once(':') {
++                                        if k.trim().eq_ignore_ascii_case("content-length") {
++                                            content_len = v.trim().parse().unwrap_or(0);
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                        if let Some(end) = header_end {
++                            if buf.len() >= end + content_len {
++                                break;
++                            }
++                        }
++                    }
++                    if let Some(end) = header_end {
++                        if let Ok(body) = serde_json::from_slice::<Value>(&buf[end..end + content_len]) {
++                            seen.lock().unwrap().push(body);
++                        }
++                    }
++                    let (status, payload) = queue
++                        .lock()
++                        .unwrap()
++                        .pop_front()
++                        .unwrap_or((500, json!({"error":"exhausted"})));
++                    let body = serde_json::to_vec(&payload).unwrap();
++                    let reason = if status == 200 { "OK" } else { "Error" };
++                    let resp = format!(
++                        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
++                        body.len()
++                    );
++                    let _ = stream.write_all(resp.as_bytes()).await;
++                    let _ = stream.write_all(&body).await;
++                });
++            }
++        });
++        (format!("http://{addr}/api/v1"), seen)
++    }
++
++    fn dummy_operation(dir: &std::path::Path) -> DispatchOperation {
++        let store = RuntimeStore::new(dir.join("ops"));
++        let input = TaskInput {
++            task_id: "t1".into(),
++            worker: "routine".into(),
++            objective: "Fix parser bug".into(),
++            mode: "edit".into(),
++            inputs: vec!["src/lib.rs".into()],
++            allowed_paths: vec!["src/lib.rs".into()],
++            non_goals: vec![],
++            acceptance: "Unit test passes".into(),
++            checks: vec![DeclaredCheck {
++                id: "unit".into(),
++                command: "cargo test".into(),
++                timeout_seconds: None,
++            }],
++            assistance_checks: vec![],
++            time_budget_minutes: 5,
++            attempt_cap: 2,
++            context: None,
++            blocker_id: None,
++            source_session_id: None,
++        };
++        let policy = Policy {
++            workers: vec!["routine".into(), "advanced".into(), "expert".into()],
++            retries: 1,
++            assistance_sessions: 1,
++            capability_assist: true,
++            environment_retries: Some(1),
++            decisions: None,
++        };
++        let snapshot = WorkerSnapshot {
++            policy: crate::session::WorkerBlueprintPolicy {
++                output_schema: Some(json!({"type":"object"})),
++                name: "routine".into(),
++                enabled_tools: None,
++                disabled_tools: None,
++                communication_policy: None,
++                allowed_child_blueprints: vec![],
++                delegation: Default::default(),
++                dispatch_extractor: None,
++                extraction_purpose: None,
++            },
++            blueprint_output_schema: json!({"type":"object"}),
++            blueprint_input_schema: json!({"type":"object"}),
++            model: "test-model".into(),
++            effort: None,
++            instructions: "Work".into(),
++            available_workers: Default::default(),
++        };
++        store
++            .prepare_with_root("parent", "op1", input, policy, snapshot, Some(dir))
++            .unwrap()
++    }
++
++    fn test_decisions_cfg() -> DecisionsConfig {
++        DecisionsConfig {
++            provider: Some("openrouter".into()),
++            timeout_ms: Some(5000),
++            default_model: Some("microsoft/microsoft-decision-1.1".into()),
++            length_ranges: Some(vec![
++                DecisionLengthRange {
++                    max_input_tokens: 28_000,
++                    model: "microsoft/microsoft-decision-1.1".into(),
++                },
++                DecisionLengthRange {
++                    max_input_tokens: 1_000_000,
++                    model: "openai/gpt-6-luna-decisions".into(),
++                },
++            ]),
++            blocker_classification: None,
++            typed_extract: None,
++            report_gate: None,
++            tier_routing: None,
++        }
++    }
++
++    #[tokio::test]
++    async fn verify_blocker_class_overrides_prerequisite_and_fails_closed_on_low_confidence() {
++        let _lock = crate::storage::lock_test_env();
++        let dir = tempfile::tempdir().unwrap();
++        let (api_base, _seen) = spawn_mock_decisions(vec![
++            (
++                200,
++                json!({
++                    "id": "d1",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "provider": "openrouter",
++                    "answers": {
++                        "blocker_class": {
++                            "type": "choice",
++                            "choice": "prerequisite_or_scope",
++                            "probabilities": {"capability": 0.05, "environment": 0.02, "prerequisite_or_scope": 0.91, "authorization": 0.02},
++                            "confidence": 0.91
++                        }
++                    },
++                    "usage": {"input_tokens": 120, "output_tokens": 0, "cost": 0.00001}
++                }),
++            ),
++            (
++                200,
++                json!({
++                    "id": "d2",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "provider": "openrouter",
++                    "answers": {
++                        "blocker_class": {
++                            "type": "choice",
++                            "choice": "capability",
++                            "probabilities": {"capability": 0.60, "environment": 0.10, "prerequisite_or_scope": 0.20, "authorization": 0.10},
++                            "confidence": 0.60
++                        }
++                    },
++                    "usage": {"input_tokens": 120, "output_tokens": 0}
++                }),
++            ),
++        ])
++        .await;
++        let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++        let prev_key = std::env::var_os("OPENROUTER_API_KEY");
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", &api_base);
++        crate::env::set_var("OPENROUTER_API_KEY", "sk-test");
++
++        let op = dummy_operation(dir.path());
++        let blocker = Blocker {
++            id: "b1".into(),
++            class: BlockerClass::Capability,
++            question: "Need file outside allowed_paths".into(),
++            inputs: vec!["src/lib.rs".into()],
++            evidence: "Missing schema file".into(),
++            checks: vec![ReportedCheck { command: "cargo test".into(), outcome: "fail".into() }],
++            no_check_reason: None,
++            minimum_resolution: "Provide missing schema".into(),
++            write_paths: vec![],
++        };
++        let cfg = test_decisions_cfg();
++        let res1 = verify_blocker_class(&cfg, &op, "routine", &blocker).await;
++        assert_eq!(res1.verified_class, BlockerClass::Other);
++        assert_eq!(res1.audit.cost_usd, Some(0.00001));
++
++        let res2 = verify_blocker_class(&cfg, &op, "routine", &blocker).await;
++        assert_eq!(res2.verified_class, BlockerClass::Other, "low confidence must fail closed to Other");
++        assert_eq!(res2.audit.cost_usd, None);
++
++        match prev_base { Some(v) => crate::env::set_var("JCODE_OPENROUTER_API_BASE", v), None => crate::env::remove_var("JCODE_OPENROUTER_API_BASE") }
++        match prev_key { Some(v) => crate::env::set_var("OPENROUTER_API_KEY", v), None => crate::env::remove_var("OPENROUTER_API_KEY") }
++    }
++
++    #[tokio::test]
++    async fn evaluate_report_gate_rejects_contradictory_done_and_passes_evidenced_done() {
++        let _lock = crate::storage::lock_test_env();
++        let dir = tempfile::tempdir().unwrap();
++        let (api_base, _seen) = spawn_mock_decisions(vec![
++            (
++                200,
++                json!({
++                    "id": "g1",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "answers": {
++                        "contradicts_done": {"type": "noul", "noul": 0.92},
++                        "acceptance_evidenced": {"type": "noul", "noul": 0.12}
++                    },
++                    "usage": {"input_tokens": 200, "output_tokens": 0}
++                }),
++            ),
++            (
++                200,
++                json!({
++                    "id": "g2",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "answers": {
++                        "contradicts_done": {"type": "noul", "noul": 0.05},
++                        "acceptance_evidenced": {"type": "noul", "noul": 0.95}
++                    },
++                    "usage": {"input_tokens": 200, "output_tokens": 0}
++                }),
++            ),
++        ])
++        .await;
++        let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++        let prev_key = std::env::var_os("OPENROUTER_API_KEY");
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", &api_base);
++        crate::env::set_var("OPENROUTER_API_KEY", "sk-test");
++
++        let op = dummy_operation(dir.path());
++        let cfg = test_decisions_cfg();
++        let report = json!({"status": "completed", "result": {"status": "done", "unresolved": ["tests still failing"]}});
++        assert!(matches!(evaluate_report_gate(&cfg, &op, &report, false).await, ReportGateOutcome::Reject { .. }));
++        assert!(matches!(evaluate_report_gate(&cfg, &op, &report, false).await, ReportGateOutcome::Pass { .. }));
++
++        // Helper / code-only turns with no declared checks should NOT be rejected solely for low acceptance_evidenced.
++        let (api_base2, _seen2) = spawn_mock_decisions(vec![(
++            200,
++            json!({
++                "id": "g3",
++                "model": "microsoft/microsoft-decision-1.1",
++                "answers": {
++                    "contradicts_done": {"type": "noul", "noul": 0.15},
++                    "acceptance_evidenced": {"type": "noul", "noul": 0.05}
++                },
++                "usage": {"input_tokens": 180, "output_tokens": 0}
++            }),
++        )])
++        .await;
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", &api_base2);
++        assert!(matches!(evaluate_report_gate(&cfg, &op, &report, true).await, ReportGateOutcome::Pass { .. }));
++        match prev_base { Some(v) => crate::env::set_var("JCODE_OPENROUTER_API_BASE", v), None => crate::env::remove_var("JCODE_OPENROUTER_API_BASE") }
++        match prev_key { Some(v) => crate::env::set_var("OPENROUTER_API_KEY", v), None => crate::env::remove_var("OPENROUTER_API_KEY") }
++    }
++
++    #[tokio::test]
++    async fn select_worker_tier_picks_confident_choice_and_rejects_low_confidence() {
++        let _lock = crate::storage::lock_test_env();
++        let dir = tempfile::tempdir().unwrap();
++        let (api_base, _seen) = spawn_mock_decisions(vec![
++            (
++                200,
++                json!({
++                    "id": "r1",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "answers": {
++                        "worker_tier": {
++                            "type": "choice",
++                            "choice": "advanced",
++                            "probabilities": {"routine": 0.12, "advanced": 0.81, "expert": 0.07},
++                            "confidence": 0.81
++                        }
++                    },
++                    "usage": {"input_tokens": 150, "output_tokens": 0}
++                }),
++            ),
++            (
++                200,
++                json!({
++                    "id": "r2",
++                    "model": "microsoft/microsoft-decision-1.1",
++                    "answers": {
++                        "worker_tier": {
++                            "type": "choice",
++                            "choice": "routine",
++                            "probabilities": {"routine": 0.45, "advanced": 0.40, "expert": 0.15},
++                            "confidence": 0.45
++                        }
++                    },
++                    "usage": {"input_tokens": 150, "output_tokens": 0}
++                }),
++            ),
++        ])
++        .await;
++        let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++        let prev_key = std::env::var_os("OPENROUTER_API_KEY");
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", &api_base);
++        crate::env::set_var("OPENROUTER_API_KEY", "sk-test");
++
++        let op = dummy_operation(dir.path());
++        let cfg = test_decisions_cfg();
++        let mut descs = BTreeMap::new();
++        descs.insert("routine".into(), "Bounded low-ambiguity edits".into());
++        descs.insert("advanced".into(), "Moderate implementation and debugging".into());
++        descs.insert("expert".into(), "Hard cross-cutting diagnosis".into());
++
++        let (tier, audit) = select_worker_tier(&cfg, &op.input, &descs).await.unwrap();
++        assert_eq!(tier, "advanced");
++        assert_eq!(audit.kind, "tier_routing");
++
++        let err = select_worker_tier(&cfg, &op.input, &descs).await.unwrap_err().to_string();
++        assert!(err.contains("confidence too low"), "unexpected error: {err}");
++
++        match prev_base { Some(v) => crate::env::set_var("JCODE_OPENROUTER_API_BASE", v), None => crate::env::remove_var("JCODE_OPENROUTER_API_BASE") }
++        match prev_key { Some(v) => crate::env::set_var("OPENROUTER_API_KEY", v), None => crate::env::remove_var("OPENROUTER_API_KEY") }
++    }
++}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/mod.rs b/crates/jcode-app-core/src/server/dispatcher/mod.rs
 new file mode 100644
-index 000000000..42b025b09
+index 000000000..1c68f2ee7
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/mod.rs
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,483 @@
 +//! Deterministic routing state. No session or tool execution is performed here.
 +#![allow(dead_code)]
 +
@@ -10783,16 +11648,19 @@ index 000000000..42b025b09
 +
 +pub(crate) mod runtime_store;
 +pub(crate) mod runtime;
++pub(crate) mod decisions;
 +
 +/// A frozen, resolved projection of the configured routing policy. Missing rules
 +/// intentionally return to the coordinator rather than inventing a default.
-+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 +pub struct Policy {
 +    pub workers: Vec<String>,
 +    pub retries: u32,
 +    pub assistance_sessions: u32,
 +    pub capability_assist: bool,
 +    pub environment_retries: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub decisions: Option<crate::config::DecisionsConfig>,
 +}
 +
 +impl Policy {
@@ -10838,12 +11706,22 @@ index 000000000..42b025b09
 +        } else {
 +            None
 +        };
++        let decisions = value
++            .get("decisions")
++            .filter(|v| !v.is_null())
++            .map(|v| serde_json::from_value::<crate::config::DecisionsConfig>(v.clone()))
++            .transpose()
++            .map_err(|e| format!("invalid routing.decisions: {e}"))?;
++        if let Some(cfg) = &decisions {
++            cfg.validate()?;
++        }
 +        Ok(Self {
 +            workers,
 +            retries: u32_field(&budget["retries"])?.min(2),
 +            assistance_sessions: u32_field(&budget["assistance-sessions"])?.min(3),
 +            capability_assist,
 +            environment_retries,
++            decisions,
 +        })
 +    }
 +}
@@ -10947,7 +11825,7 @@ index 000000000..42b025b09
 +    event: Event,
 +    decision: Decision,
 +}
-+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 +pub struct TaskRecord {
 +    assignment: Assignment,
 +    policy: Policy,
@@ -10962,6 +11840,12 @@ index 000000000..42b025b09
 +    pending_resume: Option<(String, String)>,
 +    terminal: bool,
 +    cancelled: bool,
++}
++
++impl TaskRecord {
++    pub fn policy(&self) -> &Policy {
++        &self.policy
++    }
 +}
 +
 +fn valid_path(path: &str) -> bool {
@@ -11237,10 +12121,10 @@ index 000000000..42b025b09
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..db4f297ed
+index 000000000..5cb244fcc
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,564 @@
 +//! Server adapter for dispatcher owners and bounded blocker consultations.
 +
 +use super::runtime_store::{DispatchOperation, Phase, RuntimeStore, TaskInput, WorkerSnapshot};
@@ -11284,11 +12168,32 @@ index 000000000..db4f297ed
 +                Decision::Complete => "completed",
 +                _ => "coordinator decision required",
 +            };
-+            Ok(serde_json::json!({"task_id":operation.input.task_id,"owner_session_id":operation.owner_session_id,"state":state,"report":report}).to_string())
++            let mut obj = serde_json::json!({
++                "task_id": operation.input.task_id,
++                "owner_session_id": operation.owner_session_id,
++                "state": state,
++                "report": report,
++            });
++            if !operation.decision_audits.is_empty() {
++                obj["decision_audits"] = serde_json::to_value(&operation.decision_audits)?;
++            }
++            Ok(obj.to_string())
 +        }
-+        Phase::Started => anyhow::bail!("dispatch {} already started owner {}; this server process requires an explicit coordinator decision", operation.input.task_id, operation.owner_session_id),
++        Phase::Started | Phase::Submitted { .. } => anyhow::bail!("dispatch {} already started owner {}; this server process requires an explicit coordinator decision", operation.input.task_id, operation.owner_session_id),
 +        Phase::Prepared => anyhow::bail!("dispatch operation is prepared"),
-+        Phase::Halted { reason } => Ok(serde_json::json!({"task_id":operation.input.task_id,"owner_session_id":operation.owner_session_id,"state":"coordinator decision required","reason":reason,"checks":operation.completed_check_summary()}).to_string()),
++        Phase::Halted { reason } => {
++            let mut obj = serde_json::json!({
++                "task_id": operation.input.task_id,
++                "owner_session_id": operation.owner_session_id,
++                "state": "coordinator decision required",
++                "reason": reason,
++                "checks": operation.completed_check_summary(),
++            });
++            if !operation.decision_audits.is_empty() {
++                obj["decision_audits"] = serde_json::to_value(&operation.decision_audits)?;
++            }
++            Ok(obj.to_string())
++        }
 +    }
 +}
 +
@@ -11371,8 +12276,20 @@ index 000000000..db4f297ed
 +        let operation = if let Some(existing) = self.store.replay_task_with_root(principal, operation_id, &input, root.as_deref())? {
 +            existing
 +        } else {
-+            let (policy, snapshot) = (self.resolve)(&input)?;
-+            self.store.prepare_with_root(principal, operation_id, input.clone(), policy, snapshot, root.as_deref())?
++            let mut effective_input = input.clone();
++            let mut auto_audit = None;
++            if effective_input.worker == "auto" {
++                let (chosen_worker, audit) = resolve_auto_worker(&effective_input).await?;
++                effective_input.worker = chosen_worker;
++                auto_audit = Some(audit);
++            }
++            let (policy, snapshot) = (self.resolve)(&effective_input)?;
++            let op = self.store.prepare_with_root(principal, operation_id, effective_input, policy, snapshot, root.as_deref())?;
++            if let Some(audit) = auto_audit {
++                self.store.record_auto_routing(&op, "auto".to_string(), audit)?
++            } else {
++                op
++            }
 +        };
 +        if operation.phase != Phase::Prepared {
 +            if matches!(&operation.phase, Phase::Resolved { decision: Decision::Assist { .. } | Decision::Retry { .. } | Decision::Handback { .. }, .. }) {
@@ -11432,7 +12349,9 @@ index 000000000..db4f297ed
 +        }
 +        #[cfg(not(unix))]
 +        let _ = (&client_terminal_env, &observer_stops, &observer_cancelled);
-+        receivers.insert(operation.owner_session_id.clone(), self.store.bind_report(&operation)?);
++        let decisions_cfg = super::decisions::effective_decisions_config(operation.task.policy().decisions.as_ref())?;
++        let defer_decision_gate = super::decisions::decisions_configured(&decisions_cfg);
++        receivers.insert(operation.owner_session_id.clone(), self.store.bind_report_mode(&operation, defer_decision_gate)?);
 +        let mut prompt = worker_prompt(&operation.snapshot, &worker_input(&operation.input), &operation.input.checks, &operation.owner_session_id, operation.turn_serial, false)?;
 +        loop {
 +            self.store.check_root(&operation, root.as_deref())?;
@@ -11468,12 +12387,64 @@ index 000000000..db4f297ed
 +                tokio::time::timeout(std::time::Duration::from_secs(1), reports.changed()).await.ok();
 +            }
 +            let report = { reports.borrow().clone() };
-+            let resolved = match report.filter(|op| op.turn_serial == operation.turn_serial) {
-+                Some(resolved) => resolved,
++            let submitted = match report.filter(|op| op.turn_serial == operation.turn_serial) {
++                Some(submitted) => submitted,
 +                None => {
 +                    self.worker_status(&session, "blocked", false, Some("finished without a validated report".into())).await;
 +                    anyhow::bail!("dispatch actor finished without a validated report; explicit coordinator decision required");
 +                }
++            };
++            let resolved = if let Phase::Submitted { report: pending_report } = &submitted.phase {
++                let outer_status = pending_report.get("status").and_then(serde_json::Value::as_str).unwrap_or("");
++                if outer_status == "blocked" {
++                    let blocker: super::Blocker = serde_json::from_value(
++                        pending_report.get("blocker").cloned().unwrap_or(serde_json::Value::Null)
++                    ).context("invalid submitted blocker payload")?;
++                    let worker_tier = submitted.actors.iter()
++                        .find(|a| a.session_id == session)
++                        .map(|a| a.snapshot.policy.name.as_str())
++                        .unwrap_or(&submitted.input.worker);
++                    let verification = super::decisions::verify_blocker_class(&decisions_cfg, &submitted, worker_tier, &blocker).await;
++                    let updated = self.store.append_decision_audit(&submitted, verification.audit)?;
++                    self.store.finalize_submitted(&updated, &session, Some(verification.verified_class), false)?
++                } else if matches!(outer_status, "completed" | "resolved") {
++                    let is_helper = submitted.actors.iter().find(|a| a.session_id == session).is_some_and(|a| a.purpose.is_some());
++                    match super::decisions::evaluate_report_gate(&decisions_cfg, &submitted, pending_report, is_helper).await {
++                        super::decisions::ReportGateOutcome::Pass { audit } => {
++                            let updated = self.store.append_decision_audit(&submitted, audit)?;
++                            self.store.finalize_submitted(&updated, &session, None, false)?
++                        }
++                        super::decisions::ReportGateOutcome::Reject { reason, max_correction_turns, audit } => {
++                            let updated = self.store.append_decision_audit(&submitted, audit)?;
++                            let used = updated.report_gate_corrections.get(&session).copied().unwrap_or(0);
++                            if used < max_correction_turns {
++                                operation = self.store.reserve_correction_turn(&updated, &session)?;
++                                receivers.insert(session.clone(), self.store.bind_report_mode(&operation, defer_decision_gate)?);
++                                let expected_outer = if is_helper { "resolved" } else { "completed" };
++                                let check_guidance = if operation.input.checks.is_empty() {
++                                    "Do NOT run undeclared tests or checks; only address unresolved report/code discrepancies."
++                                } else {
++                                    "Run any missing authorized check via the check tool or fix unresolved items."
++                                };
++                                prompt = format!(
++                                    "{reason}\n\nAddress the discrepancy in this same session ({check_guidance}), then submit a fresh report via submit_report (use outer status '{expected_outer}' if done, or 'blocked' if blocked)."
++                                );
++                                continue;
++                            }
++                            self.store.finalize_submitted(&updated, &session, None, true)?
++                        }
++                        super::decisions::ReportGateOutcome::Error { error, audit } => {
++                            let updated = self.store.append_decision_audit(&submitted, audit)?;
++                            let halted = self.store.halt(&updated, format!("report completion gate error: {error}"))?;
++                            self.worker_status(&session, "blocked", false, Some("report gate failed closed".into())).await;
++                            return response(&halted);
++                        }
++                    }
++                } else {
++                    self.store.finalize_submitted(&submitted, &session, None, false)?
++                }
++            } else {
++                submitted
 +            };
 +            if let Phase::Resolved { report, decision } = &resolved.phase {
 +                #[cfg(unix)]
@@ -11556,7 +12527,7 @@ index 000000000..db4f297ed
 +                        }
 +                    }
 +                    self.store.bind_checks(&operation, input.checks.clone())?;
-+                    receivers.insert(operation.active_session_id.clone(), self.store.bind_report(&operation)?);
++                    receivers.insert(operation.active_session_id.clone(), self.store.bind_report_mode(&operation, defer_decision_gate)?);
 +                    prompt = worker_prompt(&actor.snapshot, &worker_input(&input), &input.checks, &actor.session_id, operation.turn_serial, true)?;
 +                }
 +                Phase::Resolved { report, decision: Decision::Retry { session } | Decision::Handback { session }, .. } => {
@@ -11581,7 +12552,7 @@ index 000000000..db4f297ed
 +                    } else {
 +                        prompt.push_str("\n\nSubmit a fresh report for this turn. As the task owner, use outer status completed on success (not resolved).");
 +                    }
-+                    receivers.insert(session.clone(), self.store.bind_report(&operation)?);
++                    receivers.insert(session.clone(), self.store.bind_report_mode(&operation, defer_decision_gate)?);
 +                }
 +                _ => {
 +                    return response(&resolved);
@@ -11692,12 +12663,38 @@ index 000000000..db4f297ed
 +    snapshot.available_workers = snapshots;
 +    Ok((policy, snapshot))
 +}
++
++/// Resolve `worker: "auto"` to one of the configured coordinator routing workers
++/// using `[decisions.tier_routing]` and each worker blueprint's description.
++async fn resolve_auto_worker(input: &TaskInput) -> Result<(String, super::decisions::DecisionAuditEntry)> {
++    let config = crate::config::config();
++    let override_ = config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID);
++    let coordinator = match crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref()) {
++        crate::worker_blueprint::CoordinatorLoadResult::Ok(coordinator) => coordinator,
++        _ => anyhow::bail!("coordinator routing unavailable"),
++    };
++    let (_, routing) = coordinator.merged_policy(override_).map_err(anyhow::Error::msg)?;
++    let policy = Policy::from_routing(&routing.context("coordinator routing unavailable")?).map_err(anyhow::Error::msg)?;
++    let decisions_cfg = super::decisions::effective_decisions_config(policy.decisions.as_ref())?;
++    let registry = crate::worker_blueprint::load_worker_blueprints(config.agents.worker_blueprints_dir.as_deref(), &config.agents.worker_blueprints);
++    let mut descriptions = std::collections::BTreeMap::new();
++    for worker in &policy.workers {
++        let bp = registry.registry.get(worker).with_context(|| format!("routing references unavailable or invalid worker {worker}"))?;
++        let desc = if bp.description.trim().is_empty() {
++            format!("Worker tier '{worker}'")
++        } else {
++            bp.description.trim().to_string()
++        };
++        descriptions.insert(worker.clone(), desc);
++    }
++    super::decisions::select_worker_tier(&decisions_cfg, input, &descriptions).await
++}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
 new file mode 100644
-index 000000000..8849de86c
+index 000000000..d3c3f6284
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,871 @@
 +//! Process-local dispatch operations with write-only snapshots for offline evaluation.
 +//! Runtime authority is never reconstructed from the snapshot directory after restart.
 +
@@ -11787,6 +12784,10 @@ index 000000000..8849de86c
 +pub(super) enum Phase {
 +    Prepared,
 +    Started,
++    /// Report structurally validated on the callback; awaiting optional
++    /// decision-model verification (blocker class / completion sanity gate)
++    /// before `TaskRecord` transition is applied.
++    Submitted { report: serde_json::Value },
 +    Resolved { report: serde_json::Value, decision: Decision },
 +    Halted { reason: String },
 +}
@@ -11892,12 +12893,15 @@ index 000000000..8849de86c
 +    }
 +}
 +
-+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 +#[serde(deny_unknown_fields)]
 +pub(super) struct DispatchOperation {
 +    pub principal: String,
 +    pub operation_id: String,
 +    pub input: TaskInput,
++    /// Original caller-requested worker string when `worker: "auto"` was resolved.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub requested_worker: Option<String>,
 +    pub owner_session_id: String,
 +    pub snapshot: WorkerSnapshot,
 +    pub task: TaskRecord,
@@ -11916,8 +12920,13 @@ index 000000000..8849de86c
 +    pub inflight_checks: HashMap<String, CheckInvocation>,
 +    #[serde(default)]
 +    pub completed_checks: Vec<CheckOutcome>,
++    /// Number of report-gate correction turns already consumed by each actor session.
++    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
++    pub report_gate_corrections: HashMap<String, u32>,
++    /// Decision-model audit records (blocker classification, report gate, tier routing).
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub decision_audits: Vec<super::decisions::DecisionAuditEntry>,
 +}
-+
 +impl DispatchOperation {
 +    pub(super) fn completed_check_summary(&self) -> Vec<serde_json::Value> {
 +        self.completed_checks.iter().map(|outcome| {
@@ -12083,7 +13092,13 @@ index 000000000..8849de86c
 +        }
 +        let key = (principal.to_owned(), input.task_id.clone());
 +        let Some(existing) = state.operations.get(&key).cloned() else { return Ok(None) };
-+        ensure!(existing.principal == principal && existing.input == *input, "conflicting dispatch operation parameters");
++        let input_matches = existing.input == *input
++            || (existing.requested_worker.as_deref() == Some(input.worker.as_str()) && {
++                let mut normalized = input.clone();
++                normalized.worker = existing.input.worker.clone();
++                existing.input == normalized
++            });
++        ensure!(existing.principal == principal && input_matches, "conflicting dispatch operation parameters");
 +        self.check_root(&existing, root)?;
 +        Self::insert_alias(&mut state, principal, operation_id, &input.task_id)?;
 +        Ok(Some(existing))
@@ -12136,7 +13151,7 @@ index 000000000..8849de86c
 +            objective: input.objective.clone(), write_paths: input.allowed_paths.clone(), attempt_cap: input.attempt_cap,
 +        }, policy).map_err(anyhow::Error::msg)?;
 +        let actors = vec![RuntimeActor { session_id: owner_session_id.clone(), snapshot: snapshot.clone(), purpose: None }];
-+        let operation = DispatchOperation { principal: principal.into(), operation_id: operation_id.into(), input, active_session_id: owner_session_id.clone(), owner_session_id, snapshot, task, phase: Phase::Prepared, actors, turn_serial: 0, working_dir, canonical_write_paths, inflight_checks: HashMap::new(), completed_checks: Vec::new() };
++        let operation = DispatchOperation { principal: principal.into(), operation_id: operation_id.into(), input, requested_worker: None, active_session_id: owner_session_id.clone(), owner_session_id, snapshot, task, phase: Phase::Prepared, actors, turn_serial: 0, working_dir, canonical_write_paths, inflight_checks: HashMap::new(), completed_checks: Vec::new(), report_gate_corrections: HashMap::new(), decision_audits: Vec::new() };
 +        self.write_snapshot(&operation)?;
 +        Self::insert_alias(&mut state, principal, operation_id, &operation.input.task_id)?;
 +        state.operations.insert(key, operation.clone());
@@ -12290,6 +13305,167 @@ index 000000000..8849de86c
 +        })
 +    }
 +
++
++    /// Record an audit entry and optional `requested_worker` (e.g. `"auto"`) on a newly prepared operation.
++    pub(super) fn record_auto_routing(&self, operation: &DispatchOperation, requested_worker: String, audit: super::decisions::DecisionAuditEntry) -> Result<DispatchOperation> {
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            current.requested_worker = Some(requested_worker);
++            current.decision_audits.push(audit);
++            Ok(current.clone())
++        })
++    }
++
++    /// Append a decision audit entry to an existing dispatch operation.
++    pub(super) fn append_decision_audit(&self, operation: &DispatchOperation, audit: super::decisions::DecisionAuditEntry) -> Result<DispatchOperation> {
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            current.decision_audits.push(audit);
++            Ok(current.clone())
++        })
++    }
++
++    /// Halt the operation with an explicit reason (e.g. fail-closed report gate error).
++    pub(super) fn halt(&self, operation: &DispatchOperation, reason: String) -> Result<DispatchOperation> {
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            current.phase = Phase::Halted { reason };
++            Ok(current.clone())
++        })
++    }
++
++    /// Advance turn_serial for a same-session report-gate correction turn without
++    /// touching `TaskRecord` (since the rejected report was never committed to `TaskRecord`).
++    pub(super) fn reserve_correction_turn(&self, operation: &DispatchOperation, session: &str) -> Result<DispatchOperation> {
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            ensure!(current.active_session_id == session, "correction actor mismatch");
++            ensure!(matches!(current.phase, Phase::Submitted { .. }), "no submitted report awaiting correction");
++            let next_serial = current.turn_serial.checked_add(1).context("dispatch turn counter overflow")?;
++            *current.report_gate_corrections.entry(session.to_string()).or_default() += 1;
++            current.turn_serial = next_serial;
++            current.phase = Phase::Started;
++            Ok(current.clone())
++        })
++    }
++
++    /// Validate a worker's `submit_report` payload structurally and record it as
++    /// `Phase::Submitted` so async decision-model verification can run before
++    /// `finalize_submitted` commits the transition to `TaskRecord`.
++    pub(super) fn submit_pending(&self, operation: &DispatchOperation, session: &str, value: &serde_json::Value) -> Result<DispatchOperation> {
++        let (persisted_value, _report) = self.validate_report_payload(operation, session, value)?;
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            ensure!(current.owner_session_id == operation.owner_session_id && current.input == operation.input, "dispatch operation changed");
++            ensure!(current.turn_serial == operation.turn_serial && current.active_session_id == session, "dispatcher report belongs to a stale turn or actor");
++            if let Phase::Submitted { report } = &current.phase {
++                ensure!(report == &persisted_value, "conflicting dispatch report");
++                return Ok(current.clone());
++            }
++            ensure!(current.phase == Phase::Started && current.active_session_id == session, "dispatch actor is not active");
++            current.phase = Phase::Submitted { report: persisted_value };
++            Ok(current.clone())
++        })
++    }
++
++    /// Commit a previously submitted report to `TaskRecord`, optionally applying a
++    /// verified `BlockerClass` override or forcing `Decision::ReturnCoordinator`.
++    pub(super) fn finalize_submitted(
++        &self,
++        operation: &DispatchOperation,
++        session: &str,
++        verified_blocker_class: Option<super::BlockerClass>,
++        force_return_coordinator: bool,
++    ) -> Result<DispatchOperation> {
++        self.locked(&operation.principal, &operation.operation_id, |current| {
++            ensure!(current.turn_serial == operation.turn_serial && current.active_session_id == session, "dispatcher report belongs to a stale turn or actor");
++            let persisted_value = match &current.phase {
++                Phase::Submitted { report } => report.clone(),
++                Phase::Resolved { .. } => return Ok(current.clone()),
++                _ => anyhow::bail!("no submitted report to finalize"),
++            };
++            if force_return_coordinator {
++                current.phase = Phase::Resolved { report: persisted_value, decision: Decision::ReturnCoordinator };
++                return Ok(current.clone());
++            }
++            let owner_report: OwnerReport = serde_json::from_value(persisted_value.clone()).context("invalid dispatch owner report")?;
++            let mut report = match owner_report {
++                OwnerReport::Completed { .. } => Report::Completed,
++                OwnerReport::Blocked { blocker, .. } => Report::Blocked(blocker),
++                OwnerReport::Resolved { .. } => Report::Resolved,
++            };
++            if let (Report::Blocked(blocker), Some(verified_class)) = (&mut report, verified_blocker_class) {
++                blocker.class = verified_class;
++            }
++            let decision = current.task.apply(&format!("report-{}", current.turn_serial), Event::Report { session: session.into(), report }).map_err(anyhow::Error::msg)?;
++            current.phase = Phase::Resolved { report: persisted_value, decision };
++            Ok(current.clone())
++        })
++    }
++
++    fn validate_report_payload(&self, operation: &DispatchOperation, session: &str, value: &serde_json::Value) -> Result<(serde_json::Value, Report)> {
++        let owner_report: OwnerReport = serde_json::from_value(value.clone()).context("invalid dispatch owner report")?;
++        let (worker_report, supplied_identity, report) = match owner_report {
++            OwnerReport::Completed { result, identity } => (result, identity, Report::Completed),
++            OwnerReport::Blocked { result, identity, blocker } => (result, identity, Report::Blocked(blocker)),
++            OwnerReport::Resolved { result, identity } => (result, identity, Report::Resolved),
++        };
++        let state = self.state();
++        let alias = (operation.principal.clone(), operation.operation_id.clone());
++        let task_id = state.aliases.get(&alias).context("dispatch operation missing")?;
++        let current = state.operations.get(&(operation.principal.clone(), task_id.clone())).context("dispatch operation missing")?;
++        ensure!(current.owner_session_id == operation.owner_session_id && current.input == operation.input, "dispatch operation changed");
++        ensure!(current.turn_serial == operation.turn_serial && current.active_session_id == session, "dispatcher report belongs to a stale turn or actor");
++        let actor = current.actors.iter().find(|actor| actor.session_id == session).context("dispatch actor missing")?;
++        ensure!(operation.actors.iter().any(|captured| captured == actor), "dispatch actor purpose changed");
++        let expected_blocker = actor.purpose.as_ref().map(|purpose| purpose.blocker.id.as_str());
++        let expected_source = actor.purpose.as_ref().map(|purpose| purpose.parent_session_id.as_str());
++        let canonical_identity = ReportIdentity {
++            task_id: current.input.task_id.clone(),
++            session_id: session.to_string(),
++            turn_serial: current.turn_serial,
++            blocker_id: expected_blocker.map(str::to_string),
++            source_session_id: expected_source.map(str::to_string),
++        };
++        if let Some(identity) = &supplied_identity {
++            ensure!(identity.task_id == canonical_identity.task_id, "dispatcher report task_id mismatch: expected {}", canonical_identity.task_id);
++            ensure!(identity.session_id == canonical_identity.session_id, "dispatcher report session_id mismatch: expected {session}");
++            ensure!(identity.turn_serial == canonical_identity.turn_serial, "dispatcher report turn_serial mismatch: expected {}", canonical_identity.turn_serial);
++            ensure!(identity.blocker_id == canonical_identity.blocker_id && identity.source_session_id == canonical_identity.source_session_id, "dispatcher report lineage mismatch");
++        }
++        ensure!(match (actor.purpose.is_some(), &report) {
++            (false, Report::Completed | Report::Blocked(_)) => true,
++            (true, Report::Resolved | Report::Blocked(_)) => true,
++            _ => false,
++        }, "dispatcher report kind does not match actor purpose: {}", if actor.purpose.is_some() { "blocker assistance helper must use resolved or blocked" } else { "task owner must use completed or blocked" });
++        let mut persisted_value = value.clone();
++        if let Some(obj) = persisted_value.as_object_mut() {
++            obj.insert("identity".into(), serde_json::to_value(&canonical_identity)?);
++        }
++        let full_schema = actor.snapshot.policy.output_schema.clone().context("dispatch report schema missing")?;
++        crate::worker_blueprint::BlueprintSchema::new(full_schema).map_err(anyhow::Error::msg)?
++            .validate(value).map_err(anyhow::Error::msg)?;
++        let schema = actor.snapshot.blueprint_output_schema.clone();
++        crate::worker_blueprint::BlueprintSchema::new(schema).map_err(anyhow::Error::msg)?
++            .validate(&worker_report).map_err(anyhow::Error::msg)?;
++        if let Some(status) = worker_report.get("status").and_then(|s| s.as_str()) {
++            ensure!(match &report {
++                Report::Completed => status == "done",
++                Report::Blocked(_) => matches!(status, "blocked" | "needs_decision"),
++                Report::Resolved => status == "done",
++                Report::Malformed => false,
++            }, "worker status conflicts with dispatcher report");
++        }
++        if worker_report.get("coordination").is_some() {
++            ensure!(worker_report.pointer("/coordination/task_id").and_then(|v| v.as_str()) == Some(current.input.task_id.as_str()), "worker report task identity mismatch");
++            ensure!(worker_report.pointer("/coordination/blocker_id") == Some(&serde_json::json!(expected_blocker)), "worker report blocker identity mismatch");
++            ensure!(worker_report.pointer("/coordination/source_session_id") == Some(&serde_json::json!(expected_source)), "worker report source session mismatch");
++        }
++        if let Some(purpose) = &actor.purpose {
++            if let Some(blocker_id) = worker_report.pointer("/coordination/blocker_id") {
++                ensure!(blocker_id.as_str() == Some(purpose.blocker.id.as_str()), "worker report blocker identity mismatch");
++            }
++            if let Some(source) = worker_report.pointer("/coordination/source_session_id") {
++                ensure!(source.as_str() == Some(purpose.parent_session_id.as_str()), "worker report source session mismatch");
++            }
++        }
++        Ok((persisted_value, report))
++    }
 +    /// Save the report and state-machine transition in one atomic record write.
 +    /// The callback is the only intended caller, after native schema validation.
 +    pub(super) fn resolve(&self, operation: &DispatchOperation, session: &str, value: &serde_json::Value) -> Result<DispatchOperation> {
@@ -12368,6 +13544,10 @@ index 000000000..8849de86c
 +    }
 +
 +    pub(super) fn bind_report(&self, operation: &DispatchOperation) -> Result<tokio::sync::watch::Receiver<Option<DispatchOperation>>> {
++        self.bind_report_mode(operation, false)
++    }
++
++    pub(super) fn bind_report_mode(&self, operation: &DispatchOperation, defer_decision_gate: bool) -> Result<tokio::sync::watch::Receiver<Option<DispatchOperation>>> {
 +        ensure!(operation.phase == Phase::Started, "dispatch owner is not started");
 +        let session = operation.active_session_id.clone();
 +        let tool = crate::tool::blueprint_report_tool(&session).context("dispatch report tool unavailable")?;
@@ -12375,8 +13555,12 @@ index 000000000..8849de86c
 +        let operation = operation.clone();
 +        let (notify, receiver) = tokio::sync::watch::channel(None);
 +        tool.replace_callback(session.clone(), move |value| {
-+            let resolved = store.resolve(&operation, &session, value)?;
-+            notify.send_replace(Some(resolved));
++            let updated = if defer_decision_gate {
++                store.submit_pending(&operation, &session, value)?
++            } else {
++                store.resolve(&operation, &session, value)?
++            };
++            notify.send_replace(Some(updated));
 +            Ok(())
 +        })?;
 +        Ok(receiver)
@@ -12384,7 +13568,7 @@ index 000000000..8849de86c
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 new file mode 100644
-index 000000000..0c4923a43
+index 000000000..254047b2d
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 @@ -0,0 +1,2240 @@
@@ -13313,7 +14497,7 @@ index 000000000..0c4923a43
 +        role:"coordinator".into(), joined_at:now, last_status_change:now, is_headless:false, output_tail:None,
 +        todo_progress:None, todo_items:vec![], runtime:Default::default(), communication_policy:None };
 +    DispatchHandler { store, resolve: Arc::new(|input| {
-+        let policy = Policy { workers: vec!["routine".into(), "advanced".into(), "expert".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None };
++        let policy = Policy { workers: vec!["routine".into(), "advanced".into(), "expert".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None, decisions:None };
 +        ensure!(policy.workers.contains(&input.worker), "unknown worker");
 +        let mut snapshot = fixture_snapshot(); snapshot.policy.name = input.worker.clone();
 +        for worker in &policy.workers { if worker != &input.worker { let mut other = fixture_snapshot(); other.policy.name = worker.clone(); snapshot.available_workers.insert(worker.clone(), other); } }
@@ -13564,7 +14748,7 @@ index 000000000..0c4923a43
 +    let resolver_calls = resolutions.clone();
 +    handler.resolve = Arc::new(move |input| {
 +        assert_eq!(resolver_calls.fetch_add(1, Ordering::SeqCst), 0, "worker definitions must not be reloaded after dispatch");
-+        let policy = Policy { workers: vec!["routine".into(), "advanced".into(), "expert".into()], retries:2, assistance_sessions:3, capability_assist:true, environment_retries:Some(1) };
++        let policy = Policy { workers: vec!["routine".into(), "advanced".into(), "expert".into()], retries:2, assistance_sessions:3, capability_assist:true, environment_retries:Some(1), decisions:None };
 +        let mut snapshot = fixture_snapshot(); snapshot.policy.name = input.worker.clone();
 +        for worker in &policy.workers { if worker != &input.worker { let mut other = fixture_snapshot(); other.policy.name = worker.clone(); snapshot.available_workers.insert(worker.clone(), other); } }
 +        Ok((policy, snapshot))
@@ -13711,7 +14895,7 @@ index 000000000..0c4923a43
 +    let store = RuntimeStore::new(home.path().join("ops"));
 +    let mut handler = fixture_handler(Arc::new(EnvironmentScript { calls:calls.clone(), prompts:prompts.clone() }), store.clone());
 +    handler.resolve = Arc::new(|input| {
-+        let policy = Policy { workers:vec!["routine".into(),"advanced".into()], retries:2, assistance_sessions:3, capability_assist:true, environment_retries:Some(1) };
++        let policy = Policy { workers:vec!["routine".into(),"advanced".into()], retries:2, assistance_sessions:3, capability_assist:true, environment_retries:Some(1), decisions:None };
 +        let mut snapshot = fixture_snapshot(); snapshot.policy.name = input.worker.clone(); Ok((policy,snapshot))
 +    });
 +    let mut input: TaskInput = serde_json::from_value({let mut v = args("advanced"); v.as_object_mut().unwrap().remove("intent"); v}).unwrap();
@@ -13753,7 +14937,7 @@ index 000000000..0c4923a43
 +        }));
 +    }
 +    handler.resolve = Arc::new(|input| {
-+        let policy = Policy { workers:vec!["routine".into(),"advanced".into()], retries:0, assistance_sessions:1, capability_assist:true, environment_retries:None };
++        let policy = Policy { workers:vec!["routine".into(),"advanced".into()], retries:0, assistance_sessions:1, capability_assist:true, environment_retries:None, decisions:None };
 +        let mut snapshot = fixture_snapshot(); snapshot.policy.name = input.worker.clone();
 +        for worker in &policy.workers { if worker != &input.worker { let mut other = fixture_snapshot(); other.policy.name = worker.clone(); snapshot.available_workers.insert(worker.clone(), other); } }
 +        Ok((policy,snapshot))
@@ -13923,7 +15107,7 @@ index 000000000..0c4923a43
 +    crate::env::set_var("JCODE_HOME", home.path());
 +    let store = RuntimeStore::new(home.path().join("ops"));
 +    let input: TaskInput = serde_json::from_value({ let mut v = args("routine"); v.as_object_mut().unwrap().remove("intent"); v }).unwrap();
-+    let policy = Policy { workers:vec!["routine".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None };
++    let policy = Policy { workers:vec!["routine".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None, decisions:None };
 +    let mut snapshot = fixture_snapshot(); snapshot.policy.name = "routine".into();
 +    let op = store.prepare("parent", "identity", input, policy, snapshot).unwrap();
 +    store.prepare_child(&op).unwrap();
@@ -13953,7 +15137,7 @@ index 000000000..0c4923a43
 +    let op2_prep = store.prepare("parent", "identity-server-bound", {
 +        let mut v = args("routine"); v.as_object_mut().unwrap().remove("intent"); v["task_id"] = "task-server-bound".into();
 +        serde_json::from_value(v).unwrap()
-+    }, Policy { workers:vec!["routine".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None }, {
++    }, Policy { workers:vec!["routine".into()], retries:0, assistance_sessions:0, capability_assist:false, environment_retries:None, decisions:None }, {
 +        let mut s = fixture_snapshot(); s.policy.name = "routine".into(); s
 +    }).unwrap();
 +    store.prepare_child(&op2_prep).unwrap();
@@ -13978,7 +15162,7 @@ index 000000000..0c4923a43
 +    crate::env::set_var("JCODE_HOME", home.path());
 +    let store = RuntimeStore::new(home.path().join("ops"));
 +    let input: TaskInput = serde_json::from_value({ let mut value = args("routine"); value.as_object_mut().unwrap().remove("intent"); value }).unwrap();
-+    let policy = Policy { workers:vec!["routine".into()], retries:1, assistance_sessions:0, capability_assist:false, environment_retries:Some(1) };
++    let policy = Policy { workers:vec!["routine".into()], retries:1, assistance_sessions:0, capability_assist:false, environment_retries:Some(1), decisions:None };
 +    let mut snapshot = fixture_snapshot(); snapshot.policy.name = "routine".into();
 +    let prepared = store.prepare("parent", "turn-bound", input, policy, snapshot.clone()).unwrap();
 +    store.prepare_child(&prepared).unwrap();
@@ -15062,10 +16246,10 @@ index 000000000..cde1234da
 +}
 diff --git a/crates/jcode-app-core/src/server/extraction_handler.rs b/crates/jcode-app-core/src/server/extraction_handler.rs
 new file mode 100644
-index 000000000..8abc789d4
+index 000000000..fd8e0392c
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/extraction_handler.rs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,344 @@
 +//! Server-side handler that connects an authenticated internal `Extract`
 +//! command to the durable operation ledger and a prepared headless child.
 +
@@ -15327,6 +16511,83 @@ index 000000000..8abc789d4
 +        )
 +        .await;
 +        outcome
++    }
++
++    /// Evaluate typed `questions` directly against admitted `input_paths` using
++    /// the configured Decisions API model (no headless worker, no observer pane,
++    /// no generative fallback).
++    pub(super) async fn extract_typed_with_context(
++        &self,
++        principal: &str,
++        operation_id: &str,
++        questions: &std::collections::BTreeMap<String, jcode_base::decisions::DecisionQuestion>,
++        input_paths: &[String],
++        _working_dir: Option<PathBuf>,
++    ) -> Result<String> {
++        anyhow::ensure!(!questions.is_empty(), "typed extract requires at least one question");
++        anyhow::ensure!(!input_paths.is_empty() && input_paths.len() <= 64, "invalid extraction inputs");
++        let paths: Vec<PathBuf> = input_paths.iter().map(PathBuf::from).collect();
++        let requester = super::comm_session::resolve_requester_worker_blueprint_policy(
++            principal,
++            &self.sessions,
++            &self.swarm_members,
++        )
++        .await?;
++        let blueprint_decisions = match &requester {
++            super::comm_session::RequesterIdentity::Worker(policy) => {
++                anyhow::ensure!(policy.extraction_purpose.is_none(), "extractors cannot spawn children");
++                policy.delegation.decisions.as_ref()
++            }
++            super::comm_session::RequesterIdentity::Root => None,
++        };
++        // Canonical deterministic key so replay of the same operation_id returns the persisted result.
++        let question_key = format!("typed:{}", serde_json::to_string(questions)?);
++        if let Some(existing) = self.store.lookup(principal, operation_id, &question_key, &paths)? {
++            match existing.state {
++                ExtractionState::Resolved { report } => return Ok(report),
++                ExtractionState::Cancelled => anyhow::bail!("extraction operation was cancelled"),
++                _ => anyhow::bail!("extraction operation {} is not resolved", existing.operation_id),
++            }
++        }
++        // Admit all files via ExtractionScope::new (exact canonical regular files, inode verification).
++        let scope = crate::tool::extraction_scope::ExtractionScope::new(&paths)?;
++        let mut files_state = serde_json::Map::new();
++        for path in &paths {
++            use std::io::Read;
++            let mut file = scope.open(path)?;
++            let mut bytes = Vec::new();
++            file.read_to_end(&mut bytes)
++                .with_context(|| format!("read admitted extraction file {}", path.display()))?;
++            let text = String::from_utf8_lossy(&bytes).into_owned();
++            files_state.insert(path.to_string_lossy().into_owned(), serde_json::Value::String(text));
++        }
++        let state = serde_json::json!({ "files": files_state });
++        let decisions_cfg = super::dispatcher::decisions::effective_decisions_config(blueprint_decisions)?;
++        let (response, selected_model, estimated_input_tokens) = super::dispatcher::decisions::run_decision_call(
++            &decisions_cfg,
++            decisions_cfg.typed_extract.as_ref(),
++            state,
++            questions,
++        )
++        .await?;
++        let model = if response.model.is_empty() { selected_model } else { response.model.clone() };
++        let mut result_obj = serde_json::json!({
++            "mode": "typed_decision",
++            "model": model,
++            "provider": response.provider,
++            "estimated_input_tokens": estimated_input_tokens,
++            "answers": response.answers,
++            "usage": {
++                "input_tokens": response.usage.input_tokens,
++                "output_tokens": response.usage.output_tokens,
++            }
++        });
++        if let Some(cost) = response.reported_cost_usd() {
++            result_obj["usage"]["cost"] = serde_json::json!(cost);
++        }
++        let report = serde_json::to_string(&result_obj)?;
++        let _ = self.store.resolve_typed(principal, operation_id, &question_key, &paths, &model, &report)?;
++        Ok(report)
 +    }
 +}
 +
@@ -15959,10 +17220,10 @@ index 000000000..38c930f8a
 +}
 diff --git a/crates/jcode-app-core/src/server/extraction_operation.rs b/crates/jcode-app-core/src/server/extraction_operation.rs
 new file mode 100644
-index 000000000..0cd4d347f
+index 000000000..ae14c2d23
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/extraction_operation.rs
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,516 @@
 +//! Durable identity and state for server-owned extraction operations.
 +//!
 +//! The operation is recorded before the child is prepared or started. A
@@ -16182,6 +17443,60 @@ index 000000000..0cd4d347f
 +            }
 +            Ok(())
 +        })
++    }
++
++    /// Persist a direct typed-decision extraction result without spawning a child session.
++    /// Admits and verifies the exact canonical input files via `ExtractionScope::new`.
++    pub(super) fn resolve_typed(
++        &self,
++        parent: &str,
++        operation_id: &str,
++        question_key: &str,
++        input_paths: &[PathBuf],
++        model: &str,
++        report: &str,
++    ) -> Result<ExtractionOperation> {
++        ensure!(!parent.is_empty() && !operation_id.is_empty(), "missing extraction identity");
++        ensure!(!question_key.trim().is_empty(), "invalid typed extraction question key");
++        ensure!(!input_paths.is_empty() && input_paths.len() <= 64, "invalid extraction inputs");
++        let path = self.path(parent, operation_id);
++        let _lock = self.lock(&path)?;
++        if let Some(existing) = Self::read(&path)? {
++            ensure!(existing.parent_session_id == parent && existing.operation_id == operation_id, "extraction operation identity mismatch");
++            ensure!(existing.question == question_key && existing.input_paths == input_paths, "conflicting extraction operation parameters");
++            if let ExtractionState::Resolved { report: existing_report } = &existing.state {
++                ensure!(existing_report == report, "conflicting typed extraction report");
++                return Ok(existing);
++            }
++            anyhow::bail!("unexpected existing state for typed extraction");
++        }
++        let scope = crate::tool::extraction_scope::ExtractionScope::new(input_paths)?;
++        let operation = ExtractionOperation {
++            parent_session_id: parent.to_string(),
++            operation_id: operation_id.to_string(),
++            question: question_key.to_string(),
++            input_paths: input_paths.to_vec(),
++            child_session_id: format!("extract-typed-{}", uuid::Uuid::new_v4()),
++            snapshot: ExtractionSnapshot {
++                policy: crate::session::WorkerBlueprintPolicy {
++                    output_schema: None,
++                    name: "typed_extract".to_string(),
++                    enabled_tools: Some(Vec::new()),
++                    disabled_tools: None,
++                    communication_policy: None,
++                    allowed_child_blueprints: Vec::new(),
++                    delegation: Default::default(),
++                    dispatch_extractor: None,
++                    extraction_purpose: Some(scope.purpose()),
++                },
++                model: model.to_string(),
++                effort: None,
++                role_instructions: String::new(),
++            },
++            state: ExtractionState::Resolved { report: report.to_string() },
++        };
++        Self::write(&path, &operation)?;
++        Ok(operation)
 +    }
 +
 +    /// Bind the report channel belonging to the predetermined child before it
@@ -16617,10 +17932,10 @@ index e3e49d9dc..83aa59694 100644
                  );
 diff --git a/crates/jcode-app-core/src/server/internal_command.rs b/crates/jcode-app-core/src/server/internal_command.rs
 new file mode 100644
-index 000000000..8993edb73
+index 000000000..55a87ac66
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/internal_command.rs
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1126 @@
 +//! Server-minted capability that lets an Agent's own tools send typed internal
 +//! commands to the server. Authority comes from the handle the server attached
 +//! to the Agent, never from a session ID supplied by the model or a socket
@@ -16651,6 +17966,14 @@ index 000000000..8993edb73
 +        input_paths: Vec<String>,
 +        working_dir: Option<std::path::PathBuf>,
 +        client_terminal_env: Vec<(String, String)>,
++        reply: oneshot::Sender<anyhow::Result<String>>,
++    },
++    /// Run a typed decision-model extraction directly over admitted files without spawning a worker.
++    ExtractTyped {
++        operation_id: String,
++        questions: std::collections::BTreeMap<String, jcode_base::decisions::DecisionQuestion>,
++        input_paths: Vec<String>,
++        working_dir: Option<std::path::PathBuf>,
 +        reply: oneshot::Sender<anyhow::Result<String>>,
 +    },
 +}
@@ -16929,6 +18252,42 @@ index 000000000..8993edb73
 +        rx.await
 +            .map_err(|_| anyhow!("internal command was dropped by the server"))?
 +    }
++
++    pub(crate) async fn extract_typed(
++        &self,
++        caller_session_id: &str,
++        operation_id: String,
++        questions: std::collections::BTreeMap<String, jcode_base::decisions::DecisionQuestion>,
++        input_paths: Vec<String>,
++        working_dir: Option<std::path::PathBuf>,
++    ) -> anyhow::Result<String> {
++        anyhow::ensure!(
++            caller_session_id == self.inner.principal,
++            "internal command principal mismatch"
++        );
++        let hub = self
++            .inner
++            .hub
++            .upgrade()
++            .ok_or_else(|| anyhow!("internal command server is unavailable"))?;
++        let (reply, rx) = oneshot::channel();
++        hub.tx
++            .send(InternalCommandEnvelope {
++                principal: self.inner.principal.clone(),
++                token: self.inner.token,
++                hub: Arc::downgrade(&hub),
++                command: InternalCommand::ExtractTyped {
++                    operation_id,
++                    questions,
++                    input_paths,
++                    working_dir,
++                    reply,
++                },
++            })
++            .map_err(|_| anyhow!("internal command server is unavailable"))?;
++        rx.await
++            .map_err(|_| anyhow!("internal command was dropped by the server"))?
++    }
 +}
 +
 +tokio::task_local! {
@@ -17061,6 +18420,40 @@ index 000000000..8993edb73
 +                        let _ = cancel_tx.send(());
 +                        let _ = future.await;
 +                    }
++                }
++            });
++        }
++        InternalCommand::ExtractTyped {
++            mut reply,
++            operation_id,
++            questions,
++            input_paths,
++            working_dir,
++        } => {
++            if !authenticated {
++                let _ = reply.send(Err(anyhow!("internal command principal is not authenticated")));
++                return;
++            }
++            let Some(handler) = handler.cloned() else {
++                let _ = reply.send(Err(anyhow!(
++                    "Extraction is unavailable until request authority is verified"
++                )));
++                return;
++            };
++            tokio::spawn(async move {
++                let future = handler.extract_typed_with_context(
++                    &principal,
++                    &operation_id,
++                    &questions,
++                    &input_paths,
++                    working_dir,
++                );
++                tokio::pin!(future);
++                tokio::select! {
++                    result = &mut future => {
++                        let _ = reply.send(result);
++                    }
++                    () = reply.closed() => {}
 +                }
 +            });
 +        }
@@ -19325,10 +20718,10 @@ index 1964fb78c..d405fdcb9 100644
                      (i, tool_name, result)
 diff --git a/crates/jcode-app-core/src/tool/blueprint.rs b/crates/jcode-app-core/src/tool/blueprint.rs
 new file mode 100644
-index 000000000..5a1f19458
+index 000000000..cac5300ea
 --- /dev/null
 +++ b/crates/jcode-app-core/src/tool/blueprint.rs
-@@ -0,0 +1,1258 @@
+@@ -0,0 +1,1277 @@
 +//! Generated coordinator-visible tools for worker blueprints.
 +//!
 +//! Every valid effective blueprint generates a tool named `swarm_<id>`. The
@@ -19485,7 +20878,7 @@ index 000000000..5a1f19458
 +    fn description(&self) -> &str { "Dispatch a bounded task under coordinator policy." }
 +    fn parameters_schema(&self) -> Value {
 +        json!({"type":"object","additionalProperties":false,"required":["intent","task_id","worker","objective","mode","inputs","allowed_paths","non_goals","acceptance","time_budget_minutes","attempt_cap"],"properties":{
-+            "intent":super::intent_schema_property(),"task_id":{"type":"string"},"worker":{"type":"string","description":"Exact case-sensitive worker ID from coordinator routing."},"objective":{"type":"string"},"mode":{"enum":["edit","read-only"]},
++            "intent":super::intent_schema_property(),"task_id":{"type":"string"},"worker":{"type":"string","description":"Exact case-sensitive worker ID from coordinator routing, or \"auto\" to select a configured tier via the Decisions API."},"objective":{"type":"string"},"mode":{"enum":["edit","read-only"]},
 +            "inputs":{"type":"array","items":{"type":"string"}},"allowed_paths":{"type":"array","items":{"type":"string"},"description":"Writable task paths (specific files or subdirectories, not \".\"), relative to the working directory or absolute, not read inputs. Use [] for read-only tasks."},"non_goals":{"type":"array","items":{"type":"string"}},
 +            "acceptance":{"type":"string"},"checks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","command"],"properties":{"id":{"type":"string","minLength":1},"command":{"type":"string","minLength":1,"description":"Executable shell text, not a description. Use the prescribed test runner when declaring a test; put inspection-only criteria in acceptance."},"timeout_seconds":{"type":"integer","minimum":1,"description":"Optional check timeout in seconds, at most the task time budget. Defaults to 120 seconds."}}}},"assistance_checks":{"type":"array","items":{"type":"string"},"description":"IDs of declared checks explicitly authorized for bounded assistance."},"time_budget_minutes":{"type":"integer","minimum":1},"attempt_cap":{"type":"integer","minimum":1,"maximum":2,"description":"Maximum failed authorized checks per worker. The dispatcher stops at the cap, including expected failures; allow room for a retry within the limit."},"context":{"type":"string"}
 +        }})
@@ -19505,27 +20898,46 @@ index 000000000..5a1f19458
 +#[async_trait]
 +impl Tool for ExtractTool {
 +    fn name(&self) -> &str { "extract" }
-+    fn description(&self) -> &str { "Spawn a read-only extractor for exact canonical input files and a factual question." }
++    fn description(&self) -> &str { "Read-only extraction from exact canonical input files: pass prose `question` for an open-ended extractor, or typed `questions` (noul/choice/score) for direct decision-model evaluation." }
 +    fn parameters_schema(&self) -> Value {
-+        json!({"type":"object", "required":["intent", "input_paths", "question"], "properties":{
++        json!({"type":"object", "additionalProperties":false, "required":["intent", "input_paths"], "properties":{
 +            "intent":super::intent_schema_property(),
 +            "input_paths":{"type":"array","items":{"type":"string"},"description":"Exact canonical absolute file paths to inspect (not relative paths; resolve against the workspace root first)."},
-+            "question":{"type":"string"}
++            "question":{"type":"string","description":"Open-ended factual question for a read-only extractor worker (mutually exclusive with `questions`)."},
++            "questions":{"type":"object","description":"Typed decision questions map (`{ id: { type: \"noul\"|\"choice\"|\"score\", instructions, criteria? } }`) evaluated directly via the Decisions API without spawning a worker (mutually exclusive with `question`).","additionalProperties":{"type":"object","required":["type","instructions"],"properties":{"type":{"enum":["noul","choice","score"]},"instructions":{"type":"string","minLength":1},"criteria":{}}}}
 +        }})
 +    }
 +    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
 +        #[derive(Deserialize)]
 +        #[serde(deny_unknown_fields)]
-+        struct Input { input_paths: Vec<String>, question: String, #[serde(default)] intent: Option<String> }
++        struct Input {
++            input_paths: Vec<String>,
++            #[serde(default)]
++            question: Option<String>,
++            #[serde(default)]
++            questions: Option<std::collections::BTreeMap<String, jcode_base::decisions::DecisionQuestion>>,
++            #[serde(default)]
++            intent: Option<String>,
++        }
 +        let params: Input = serde_json::from_value(input)?;
 +        let _ = params.intent;
++        let has_question = params.question.as_deref().is_some_and(|q| !q.trim().is_empty());
++        let has_questions = params.questions.as_ref().is_some_and(|q| !q.is_empty());
++        anyhow::ensure!(
++            has_question ^ has_questions,
++            "extract requires exactly one of `question` (prose) or `questions` (typed decision map)"
++        );
 +        // Authority comes only from the server-minted handle attached to this
 +        // Agent. The external CommExtract socket request stays rejected.
 +        let handle = crate::server::internal_command::current()
 +            .ok_or_else(|| anyhow::anyhow!("Extraction is unavailable without a server-attached session"))?;
 +        anyhow::ensure!(!ctx.message_id.is_empty() && !ctx.tool_call_id.is_empty(), "extract requires stable tool call identity");
 +        let operation_id = format!("{}:{}:{}", ctx.message_id.len(), ctx.message_id, ctx.tool_call_id);
-+        let report = handle.extract(&ctx.session_id, operation_id, params.question, params.input_paths, ctx.working_dir.clone()).await?;
++        let report = if let Some(questions) = params.questions {
++            handle.extract_typed(&ctx.session_id, operation_id, questions, params.input_paths, ctx.working_dir.clone()).await?
++        } else {
++            handle.extract(&ctx.session_id, operation_id, params.question.unwrap_or_default(), params.input_paths, ctx.working_dir.clone()).await?
++        };
 +        Ok(ToolOutput::new(summarize_report(&report, SUMMARY_MAX_CHARS)))
 +    }
 +}
@@ -23012,7 +24424,7 @@ index 000000000..8fa4b4433
 +    }
 +}
 diff --git a/crates/jcode-app-core/src/tool/mod.rs b/crates/jcode-app-core/src/tool/mod.rs
-index bb4067054..f0373d7fd 100644
+index bb4067054..01c384bb4 100644
 --- a/crates/jcode-app-core/src/tool/mod.rs
 +++ b/crates/jcode-app-core/src/tool/mod.rs
 @@ -1,6 +1,9 @@
@@ -23173,7 +24585,7 @@ index bb4067054..f0373d7fd 100644
 +            let notice = format!(
 +                "Tool output was withheld because it exceeds the worker output limit. \
 +                 Use `extract` for bounded, read-only extraction from this exact file:\n{path}\n\
-+                 Keep the extraction within your assignment; request only the facts needed."
++                 Pass prose `question` for open-ended facts or typed `questions` (noul/choice/score) for fast checks within your assignment."
 +            );
 +            if notice.len() <= WORKER_CONTROL_NOTICE_LIMIT {
 +                notice
@@ -24946,7 +26358,7 @@ index e9da422f5..1e58df72d 100644
  tokio = { version = "1", features = ["test-util"] }
 -
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index 9beb5ecd2..6059b6bb3 100644
+index 9beb5ecd2..9b014e287 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
 @@ -3,6 +3,7 @@
@@ -24957,6 +26369,31 @@ index 9beb5ecd2..6059b6bb3 100644
  pub use jcode_config_types::{
      AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
      CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
+@@ -711,6 +712,13 @@ mod cloud_config_tests {
+     }
+ }
+
++pub use jcode_config_types::{
++    DEFAULT_BLOCKER_OVERRIDE_THRESHOLD, DEFAULT_DECISIONS_TIMEOUT_MS,
++    DEFAULT_REPORT_GATE_MAX_CORRECTION_TURNS, DEFAULT_REPORT_GATE_REJECT_THRESHOLD,
++    DEFAULT_TIER_ROUTING_MIN_CONFIDENCE, DecisionFunctionConfig, DecisionLengthRange,
++    DecisionsConfig,
++};
++
+ /// Main configuration struct
+ #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+ #[serde(default)]
+@@ -762,6 +770,10 @@ pub struct Config {
+     /// api_key_env = "MY_GATEWAY_API_KEY"
+     pub providers: BTreeMap<String, NamedProviderConfig>,
+
++    /// Decision-model routing, input-length ranges, and per-function thresholds.
++    pub decisions: jcode_config_types::DecisionsConfig,
++
++
+     /// Agent-specific model defaults
+     pub agents: AgentsConfig,
+
 diff --git a/crates/jcode-base/src/config/config_file.rs b/crates/jcode-base/src/config/config_file.rs
 index baaa76bd9..97b50def1 100644
 --- a/crates/jcode-base/src/config/config_file.rs
@@ -25478,10 +26915,10 @@ index 208bdb280..c86139f2e 100644
  pub fn hook_commands(event: &str) -> Vec<String> {
      if hooks_suppressed() {
 diff --git a/crates/jcode-base/src/lib.rs b/crates/jcode-base/src/lib.rs
-index 76eba5840..fe86b35f1 100644
+index ab0cd989a..57415acd4 100644
 --- a/crates/jcode-base/src/lib.rs
 +++ b/crates/jcode-base/src/lib.rs
-@@ -115,6 +115,7 @@ pub mod transport;
+@@ -116,6 +116,7 @@ pub mod transport;
  pub mod usage;
  pub mod util;
  pub mod voice_intent;
@@ -25703,10 +27140,10 @@ index 9384ac91d..a4e0884bf 100644
          || prev.improve_mode != current.improve_mode
          || prev.autoreview_enabled != current.autoreview_enabled
 diff --git a/crates/jcode-base/src/session_tests/cases.rs b/crates/jcode-base/src/session_tests/cases.rs
-index 121fc4a72..cc8636c95 100644
+index 121fc4a72..3458966b8 100644
 --- a/crates/jcode-base/src/session_tests/cases.rs
 +++ b/crates/jcode-base/src/session_tests/cases.rs
-@@ -428,6 +428,295 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
+@@ -428,6 +428,296 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
      Ok(())
  }
 
@@ -25806,6 +27243,7 @@ index 121fc4a72..cc8636c95 100644
 +        delegation: jcode_config_types::DelegationPolicy {
 +            output_guard: Some(jcode_config_types::OutputGuard { enabled: Some(true), max_bytes: Some(2048) }),
 +            extraction: Some(jcode_config_types::Extraction::Worker("extractor".into())),
++            decisions: None,
 +        },
 +        dispatch_extractor: Some(DispatchExtractorSnapshot {
 +            blueprint: Some(serde_json::json!({"name": "extractor", "body": "extract exact input"})),
@@ -28259,12 +29697,358 @@ index 000000000..f339cb41c
 +        }));
 +    }
 +}
+diff --git a/crates/jcode-config-types/src/decisions.rs b/crates/jcode-config-types/src/decisions.rs
+new file mode 100644
+index 000000000..97ccf40cf
+--- /dev/null
++++ b/crates/jcode-config-types/src/decisions.rs
+@@ -0,0 +1,340 @@
++//! Configuration types for decision-model routing, input-length ranges, and
++//! per-function thresholds shared by `config.toml` / `config.private.toml` and
++//! worker blueprint front matter.
++
++use serde::{Deserialize, Serialize};
++
++pub const DEFAULT_DECISIONS_TIMEOUT_MS: u64 = 10_000;
++pub const DEFAULT_BLOCKER_OVERRIDE_THRESHOLD: f64 = 0.80;
++pub const DEFAULT_REPORT_GATE_REJECT_THRESHOLD: f64 = 0.80;
++pub const DEFAULT_REPORT_GATE_MAX_CORRECTION_TURNS: u32 = 1;
++pub const DEFAULT_TIER_ROUTING_MIN_CONFIDENCE: f64 = 0.65;
++
++/// Ordered input-length routing entry: first entry with
++/// `estimated_tokens <= max_input_tokens` wins.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct DecisionLengthRange {
++    #[serde(rename = "max-input-tokens", alias = "max_input_tokens")]
++    pub max_input_tokens: usize,
++    pub model: String,
++}
++
++/// Model-selection configuration for a single decision function.
++/// Setting both `model` and `length_ranges` is rejected during validation.
++#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct DecisionFunctionConfig {
++    /// Optional provider selector override (`auto`, `openrouter`, `typesafe`, `laya`, `aimlapi`).
++    pub provider: Option<String>,
++    /// Optional fixed model override. Mutually exclusive with `length_ranges`.
++    pub model: Option<String>,
++    /// Optional ordered length ranges replacing the global list for this function.
++    #[serde(rename = "length-ranges", alias = "length_ranges")]
++    pub length_ranges: Option<Vec<DecisionLengthRange>>,
++    /// Blocker-classification override probability threshold (default 0.80).
++    #[serde(rename = "override-threshold", alias = "override_threshold")]
++    pub override_threshold: Option<f64>,
++    /// Done-report sanity gate rejection threshold (default 0.80).
++    #[serde(rename = "reject-threshold", alias = "reject_threshold")]
++    pub reject_threshold: Option<f64>,
++    /// Maximum same-session correction turns on report-gate rejection (default 1).
++    #[serde(rename = "max-correction-turns", alias = "max_correction_turns")]
++    pub max_correction_turns: Option<u32>,
++    /// Minimum confidence required for `worker: "auto"` selection (default 0.65).
++    #[serde(rename = "min-confidence", alias = "min_confidence")]
++    pub min_confidence: Option<f64>,
++}
++
++// Validated finite probability thresholds (0.0..=1.0) make Eq sound for config equality.
++impl Eq for DecisionFunctionConfig {}
++
++impl DecisionFunctionConfig {
++    pub fn merged(&self, overlay: &Self) -> Self {
++        let (model, length_ranges) = if overlay.model.is_some() {
++            (overlay.model.clone(), None)
++        } else if overlay.length_ranges.is_some() {
++            (None, overlay.length_ranges.clone())
++        } else {
++            (self.model.clone(), self.length_ranges.clone())
++        };
++        Self {
++            provider: overlay.provider.clone().or_else(|| self.provider.clone()),
++            model,
++            length_ranges,
++            override_threshold: overlay.override_threshold.or(self.override_threshold),
++            reject_threshold: overlay.reject_threshold.or(self.reject_threshold),
++            max_correction_turns: overlay.max_correction_turns.or(self.max_correction_turns),
++            min_confidence: overlay.min_confidence.or(self.min_confidence),
++        }
++    }
++
++    pub fn validate(&self, name: &str) -> Result<(), String> {
++        if self.model.as_deref().is_some_and(|m| !m.trim().is_empty())
++            && self.length_ranges.as_ref().is_some_and(|r| !r.is_empty())
++        {
++            return Err(format!(
++                "decisions.{name} cannot set both model and length_ranges"
++            ));
++        }
++        if let Some(model) = &self.model
++            && model.trim().is_empty()
++        {
++            return Err(format!("decisions.{name}.model must not be empty"));
++        }
++        if let Some(ranges) = &self.length_ranges {
++            validate_ranges(ranges, &format!("decisions.{name}.length_ranges"))?;
++        }
++        check_prob(self.override_threshold, &format!("decisions.{name}.override_threshold"))?;
++        check_prob(self.reject_threshold, &format!("decisions.{name}.reject_threshold"))?;
++        check_prob(self.min_confidence, &format!("decisions.{name}.min_confidence"))?;
++        Ok(())
++    }
++}
++
++/// Top-level `[decisions]` configuration table (and optional blueprint override).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct DecisionsConfig {
++    /// Decisions provider selector (`auto`, `openrouter`, `typesafe`, `laya`, `aimlapi`).
++    pub provider: Option<String>,
++    /// Per-request HTTP timeout in milliseconds (default 10000).
++    #[serde(rename = "timeout-ms", alias = "timeout_ms")]
++    pub timeout_ms: Option<u64>,
++    /// Default model used when neither a function model nor length_ranges applies.
++    #[serde(rename = "default-model", alias = "default_model")]
++    pub default_model: Option<String>,
++    /// Global ordered token-length ranges.
++    #[serde(rename = "length-ranges", alias = "length_ranges")]
++    pub length_ranges: Option<Vec<DecisionLengthRange>>,
++    #[serde(rename = "blocker-classification", alias = "blocker_classification")]
++    pub blocker_classification: Option<DecisionFunctionConfig>,
++    #[serde(rename = "typed-extract", alias = "typed_extract")]
++    pub typed_extract: Option<DecisionFunctionConfig>,
++    #[serde(rename = "report-gate", alias = "report_gate")]
++    pub report_gate: Option<DecisionFunctionConfig>,
++    #[serde(rename = "tier-routing", alias = "tier_routing")]
++    pub tier_routing: Option<DecisionFunctionConfig>,
++}
++
++impl Eq for DecisionsConfig {}
++
++impl Default for DecisionsConfig {
++    fn default() -> Self {
++        Self {
++            provider: None,
++            timeout_ms: None,
++            default_model: None,
++            length_ranges: None,
++            blocker_classification: None,
++            typed_extract: None,
++            report_gate: None,
++            tier_routing: None,
++        }
++    }
++}
++
++impl DecisionsConfig {
++    pub fn effective_provider<'a>(&'a self, func: Option<&'a DecisionFunctionConfig>) -> &'a str {
++        func.and_then(|f| f.provider.as_deref())
++            .or(self.provider.as_deref())
++            .map(str::trim)
++            .filter(|s| !s.is_empty())
++            .unwrap_or("auto")
++    }
++
++    pub fn effective_timeout_ms(&self) -> u64 {
++        self.timeout_ms.unwrap_or(DEFAULT_DECISIONS_TIMEOUT_MS).max(1)
++    }
++
++    pub fn merged(&self, overlay: &Self) -> Self {
++        let merge_fn = |a: &Option<DecisionFunctionConfig>, b: &Option<DecisionFunctionConfig>| {
++            match (a, b) {
++                (base, None) => base.clone(),
++                (None, Some(next)) => Some(next.clone()),
++                (Some(base), Some(next)) => Some(base.merged(next)),
++            }
++        };
++        Self {
++            provider: overlay.provider.clone().or_else(|| self.provider.clone()),
++            timeout_ms: overlay.timeout_ms.or(self.timeout_ms),
++            default_model: overlay
++                .default_model
++                .clone()
++                .or_else(|| self.default_model.clone()),
++            length_ranges: overlay
++                .length_ranges
++                .clone()
++                .or_else(|| self.length_ranges.clone()),
++            blocker_classification: merge_fn(
++                &self.blocker_classification,
++                &overlay.blocker_classification,
++            ),
++            typed_extract: merge_fn(&self.typed_extract, &overlay.typed_extract),
++            report_gate: merge_fn(&self.report_gate, &overlay.report_gate),
++            tier_routing: merge_fn(&self.tier_routing, &overlay.tier_routing),
++        }
++    }
++
++    pub fn validate(&self) -> Result<(), String> {
++        if let Some(timeout) = self.timeout_ms
++            && timeout == 0
++        {
++            return Err("decisions.timeout_ms must be positive".to_string());
++        }
++        if let Some(model) = &self.default_model
++            && model.trim().is_empty()
++        {
++            return Err("decisions.default_model must not be empty".to_string());
++        }
++        if let Some(ranges) = &self.length_ranges {
++            validate_ranges(ranges, "decisions.length_ranges")?;
++        }
++        if let Some(f) = &self.blocker_classification {
++            f.validate("blocker_classification")?;
++        }
++        if let Some(f) = &self.typed_extract {
++            f.validate("typed_extract")?;
++        }
++        if let Some(f) = &self.report_gate {
++            f.validate("report_gate")?;
++        }
++        if let Some(f) = &self.tier_routing {
++            f.validate("tier_routing")?;
++        }
++        Ok(())
++    }
++}
++
++fn validate_ranges(ranges: &[DecisionLengthRange], path: &str) -> Result<(), String> {
++    let mut prev = 0usize;
++    for (idx, range) in ranges.iter().enumerate() {
++        if range.max_input_tokens == 0 {
++            return Err(format!("{path}[{idx}].max_input_tokens must be positive"));
++        }
++        if range.max_input_tokens <= prev {
++            return Err(format!(
++                "{path} must be strictly increasing in max_input_tokens (index {idx}: {} <= {prev})",
++                range.max_input_tokens
++            ));
++        }
++        if range.model.trim().is_empty() {
++            return Err(format!("{path}[{idx}].model must not be empty"));
++        }
++        prev = range.max_input_tokens;
++    }
++    Ok(())
++}
++
++fn check_prob(value: Option<f64>, path: &str) -> Result<(), String> {
++    if let Some(v) = value
++        && (!v.is_finite() || !(0.0..=1.0).contains(&v))
++    {
++        return Err(format!("{path} must be a finite number in [0.0, 1.0]"));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn decisions_config_parses_snake_and_kebab_aliases_and_validates() {
++        let snake_json = serde_json::json!({
++            "provider": "openrouter",
++            "timeout_ms": 8000,
++            "default_model": "microsoft/microsoft-decision-1.1",
++            "length_ranges": [
++                { "max_input_tokens": 28000, "model": "microsoft/microsoft-decision-1.1" },
++                { "max_input_tokens": 1000000, "model": "openai/gpt-6-luna-decisions" }
++            ],
++            "blocker_classification": {
++                "model": "microsoft/microsoft-decision-1.1",
++                "override_threshold": 0.85
++            },
++            "report_gate": {
++                "reject_threshold": 0.75,
++                "max_correction_turns": 2
++            },
++            "tier_routing": {
++                "min_confidence": 0.70
++            }
++        });
++        let parsed: DecisionsConfig = serde_json::from_value(snake_json).unwrap();
++        parsed.validate().unwrap();
++        assert_eq!(parsed.effective_provider(None), "openrouter");
++        assert_eq!(parsed.effective_timeout_ms(), 8000);
++        assert_eq!(parsed.length_ranges.as_ref().unwrap().len(), 2);
++        assert_eq!(
++            parsed
++                .blocker_classification
++                .as_ref()
++                .and_then(|f| f.override_threshold),
++            Some(0.85)
++        );
++
++        let kebab_json = serde_json::json!({
++            "timeout-ms": 6000,
++            "default-model": "microsoft/microsoft-decision-1.1",
++            "length-ranges": [
++                { "max-input-tokens": 28000, "model": "microsoft/microsoft-decision-1.1" }
++            ],
++            "blocker-classification": { "override-threshold": 0.9 }
++        });
++        let parsed_kebab: DecisionsConfig = serde_json::from_value(kebab_json).unwrap();
++        parsed_kebab.validate().unwrap();
++        assert_eq!(parsed_kebab.effective_timeout_ms(), 6000);
++    }
++    #[test]
++    fn decisions_config_rejects_ambiguous_function_and_unsorted_ranges() {
++        let ambiguous = DecisionsConfig {
++            blocker_classification: Some(DecisionFunctionConfig {
++                model: Some("a".into()),
++                length_ranges: Some(vec![DecisionLengthRange {
++                    max_input_tokens: 1000,
++                    model: "b".into(),
++                }]),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        assert!(ambiguous.validate().unwrap_err().contains("both model and length_ranges"));
++
++        let unsorted = DecisionsConfig {
++            length_ranges: Some(vec![
++                DecisionLengthRange { max_input_tokens: 5000, model: "a".into() },
++                DecisionLengthRange { max_input_tokens: 5000, model: "b".into() },
++            ]),
++            ..Default::default()
++        };
++        assert!(unsorted.validate().unwrap_err().contains("strictly increasing"));
++    }
++
++    #[test]
++    fn decisions_config_merge_overrides_model_vs_length_ranges_cleanly() {
++        let base = DecisionsConfig {
++            default_model: Some("base/m".into()),
++            typed_extract: Some(DecisionFunctionConfig {
++                length_ranges: Some(vec![DecisionLengthRange {
++                    max_input_tokens: 28000,
++                    model: "short/m".into(),
++                }]),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        let overlay = DecisionsConfig {
++            typed_extract: Some(DecisionFunctionConfig {
++                model: Some("pinned/m".into()),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        let merged = base.merged(&overlay);
++        merged.validate().unwrap();
++        let te = merged.typed_extract.as_ref().unwrap();
++        assert_eq!(te.model.as_deref(), Some("pinned/m"));
++        assert!(te.length_ranges.is_none());
++    }
++}
 diff --git a/crates/jcode-config-types/src/delegation.rs b/crates/jcode-config-types/src/delegation.rs
 new file mode 100644
-index 000000000..ca8178a2f
+index 000000000..16cb93ac2
 --- /dev/null
 +++ b/crates/jcode-config-types/src/delegation.rs
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,276 @@
 +//! Policy declarations shared by blueprint front matter and configuration overrides.
 +//!
 +//! Hyphenated keys are used in YAML front matter. Their snake_case aliases are
@@ -28280,6 +30064,7 @@ index 000000000..ca8178a2f
 +    #[serde(rename = "output-guard", alias = "output_guard")]
 +    pub output_guard: Option<OutputGuard>,
 +    pub extraction: Option<Extraction>,
++    pub decisions: Option<crate::DecisionsConfig>,
 +}
 +
 +#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28312,6 +30097,7 @@ index 000000000..ca8178a2f
 +    pub budget: Option<RoutingBudget>,
 +    #[serde(rename = "on-blocked", alias = "on_blocked")]
 +    pub on_blocked: Option<BlockedRules>,
++    pub decisions: Option<crate::DecisionsConfig>,
 +}
 +
 +#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28407,7 +30193,12 @@ index 000000000..ca8178a2f
 +                }))
 +            }
 +        };
-+        Self { output_guard, extraction }
++        let decisions = match (&self.decisions, &other.decisions) {
++            (base, None) => base.clone(),
++            (None, Some(next)) => Some(next.clone()),
++            (Some(base), Some(next)) => Some(base.merged(next)),
++        };
++        Self { output_guard, extraction, decisions }
 +    }
 +
 +    /// Resolve an explicit guard, rejecting incomplete enabled declarations.
@@ -28450,11 +30241,17 @@ index 000000000..ca8178a2f
 +                default: next.default.clone().or_else(|| base.as_ref().and_then(|v| v.default.clone())),
 +            }),
 +        };
++        let decisions = match (&self.decisions, &other.decisions) {
++            (base, None) => base.clone(),
++            (None, Some(next)) => Some(next.clone()),
++            (Some(base), Some(next)) => Some(base.merged(next)),
++        };
 +        Self {
 +            enabled: other.enabled.or(self.enabled),
 +            workers: other.workers.clone().or_else(|| self.workers.clone()),
 +            budget,
 +            on_blocked,
++            decisions,
 +        }
 +    }
 +
@@ -28467,6 +30264,9 @@ index 000000000..ca8178a2f
 +            if !valid_id(worker) || worker == "coordinator" || !seen.insert(worker) {
 +                return Err(format!("invalid or duplicate routing worker ID '{worker}'"));
 +            }
++        }
++        if let Some(decisions) = &self.decisions {
++            decisions.validate()?;
 +        }
 +        Ok(())
 +    }
@@ -28526,10 +30326,10 @@ index 000000000..ca8178a2f
 +    }
 +}
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index ebbe44389..879a8deff 100644
+index ebbe44389..4cb59ac94 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
-@@ -1,6 +1,12 @@
+@@ -1,6 +1,19 @@
  use serde::{Deserialize, Serialize};
  use std::collections::BTreeMap;
 
@@ -28539,10 +30339,17 @@ index ebbe44389..879a8deff 100644
 +    OutputGuard, RetryAction, RetryRule, ReturnAction, ReturnRule, RoutingBudget, RoutingPolicy,
 +    SameWorker,
 +};
++mod decisions;
++pub use decisions::{
++    DEFAULT_BLOCKER_OVERRIDE_THRESHOLD, DEFAULT_DECISIONS_TIMEOUT_MS,
++    DEFAULT_REPORT_GATE_MAX_CORRECTION_TURNS, DEFAULT_REPORT_GATE_REJECT_THRESHOLD,
++    DEFAULT_TIER_ROUTING_MIN_CONFIDENCE, DecisionFunctionConfig, DecisionLengthRange,
++    DecisionsConfig,
++};
  mod display;
  mod update_policy;
  pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
-@@ -21,6 +27,52 @@ pub use keybindings::{
+@@ -21,6 +34,52 @@ pub use keybindings::{
      keybinding_default, keybinding_defaults_report, validate_keybinding_defaults,
  };
 
@@ -28595,7 +30402,7 @@ index ebbe44389..879a8deff 100644
  /// Compaction mode
  #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
  #[serde(rename_all = "lowercase")]
-@@ -617,6 +669,17 @@ pub struct AgentsConfig {
+@@ -617,6 +676,17 @@ pub struct AgentsConfig {
      pub swarm_model_selection: bool,
      /// Exact model/route strings the agent may request. Empty denies all overrides.
      pub swarm_model_allowlist: Vec<String>,
@@ -28613,7 +30420,7 @@ index ebbe44389..879a8deff 100644
      /// Reasoning effort for spawned swarm workers (`"low"`, `"medium"`,
      /// `"high"`, ...). The swarm tool does not let agents choose worker
      /// effort. Unset means `"low"`.
-@@ -775,6 +838,8 @@ impl SwarmSpawnMode {
+@@ -775,6 +845,8 @@ impl SwarmSpawnMode {
  #[derive(Debug, Clone, Serialize, Deserialize, Default)]
  #[serde(default)]
  pub struct TerminalConfig {

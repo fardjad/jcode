@@ -121,6 +121,29 @@ function renderScenarioSection(result: Obj, headingLevel: number): string[] {
     lines.push("");
   }
 
+  const rubric = asObj(result.rubric);
+  const rubricError = asStr(result.rubricError);
+  if (rubric || rubricError) {
+    lines.push(`${hSub} Decision rubric`, "");
+    if (rubricError) {
+      lines.push(`Rubric failed: ${rubricError}`);
+    } else if (rubric) {
+      const model = asStr(rubric.model) ?? "unknown";
+      const cost = formatUsd(rubric.costUsd);
+      const flagged = asList(rubric.flagged).filter((k): k is string => typeof k === "string");
+      lines.push(`- Model: \`${cell(model)}\` | Cost: ${cost} | Flagged (>= 0.5): ${flagged.length ? flagged.map(k => `\`${k}\``).join(", ") : "none"}`);
+      const probs = asObj(rubric.probabilities);
+      if (probs && Object.keys(probs).length) {
+        lines.push("", "| Predicate | Probability | Flagged |", "| --- | ---: | --- |");
+        for (const [key, val] of Object.entries(probs)) {
+          const p = typeof val === "number" && Number.isFinite(val) ? val : null;
+          lines.push(`| \`${cell(key)}\` | ${p === null ? "unknown" : p.toFixed(3)} | ${p !== null && p >= 0.5 ? "yes" : "no"} |`);
+        }
+      }
+    }
+    lines.push("");
+  }
+
   if (gaps.length || evidence?.gaps !== undefined || result.gaps !== undefined) {
     lines.push(`${hSub} Evidence gaps (${gaps.length})`, "");
     if (!gaps.length) lines.push("None.");

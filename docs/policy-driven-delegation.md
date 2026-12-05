@@ -19,10 +19,11 @@ routing:
 ```
 
 A task may start with any appropriate tier, including Advanced or Expert.
-`dispatch_task` requires an explicit, case-sensitive `worker` ID from
-`routing.workers`; it does not fall back to the first configured worker. The
-configured order governs later budgeted capability assistance, not initial
-dispatch. Policy and worker definitions are snapshotted for the task.
+`dispatch_task` accepts either an explicit, case-sensitive `worker` ID from
+`routing.workers` or `"auto"` (which selects a configured tier via `[decisions.tier_routing]`
+before freezing the worker snapshot); it does not silently fall back to the first
+configured worker. The configured order governs later budgeted capability assistance,
+not initial dispatch. Policy and worker definitions are snapshotted for the task.
 
 Every worker listed in `routing.workers` must have a concrete `model` (not
 `inherit` or empty) in front matter or `[agents.worker_blueprints.<id>]`.
@@ -39,6 +40,52 @@ can request the next eligible worker; `environment` can retry the same worker
 within its retry allowance. Other classes, missing class rules, and exhausted
 actions return control to the coordinator. A return does not implicitly request
 verification. The coordinator decides what to do next.
+
+
+## Decision-model routing and gates
+
+Put `[decisions]` in `~/.jcode/config.private.toml` so personal provider and
+model choices stay out of the shared `config.toml` (blueprint front matter can
+also overlay settings via `routing.decisions` or `delegation.decisions`).
+jcode sends typed classification and scoring requests through upstream
+`jcode_base::jev` Decisions providers (`auto`, `openrouter`, `typesafe`,
+`laya`, `aimlapi`, or a configured named OpenRouter profile) with no generative
+fallback:
+
+```toml
+[decisions]
+provider = "openrouter"
+timeout_ms = 10000
+default_model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 28000
+model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 1000000
+model = "openai/gpt-6-luna-decisions"
+
+[decisions.blocker_classification]
+model = "microsoft/microsoft-decision-1.1"
+override_threshold = 0.80
+
+[decisions.report_gate]
+model = "microsoft/microsoft-decision-1.1"
+reject_threshold = 0.80
+max_correction_turns = 1
+
+[decisions.tier_routing]
+model = "microsoft/microsoft-decision-1.1"
+min_confidence = 0.65
+```
+
+The four runtime hooks work as follows:
+
+- Blocker-class verification checks `Report::Blocked` against `capability`, `environment`, `prerequisite_or_scope`, and `authorization` before applying routing transitions. Low confidence, errors, and refusals fail closed and return control to the coordinator.
+- Typed `extract` mode accepts either prose `question` or a typed `questions` map (`noul`, `choice`, or `score`). Typed mode reads admitted `ExtractionScope` files directly, picks a model from `length_ranges`, and returns compact JSON without spawning a worker.
+- Report completion sanity gate checks `status: "done"` reports against `runtime_completed_checks` and `acceptance`. If the report contradicts observed checks or lacks acceptance evidence, the dispatcher runs up to `max_correction_turns` same-session correction turns before returning to the coordinator.
+- Automatic tier routing lets `dispatch_task` accept `worker: "auto"`, select from configured `routing.workers` descriptions, and snapshot the chosen worker for deterministic replay.
 
 ## Worker observer panes
 

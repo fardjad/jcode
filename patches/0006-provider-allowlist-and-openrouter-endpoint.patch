@@ -4,7 +4,7 @@ Date: Thu, 12 Nov 2026 18:27:42 +0100
 Subject: [PATCH] feat: enforce provider policy and configure OpenRouter
  endpoints
 
-X-Jcode-Patch-Intent: Enforce provider-family policy, support OpenRouter-compatible endpoints and reported cost, and preserve launch defaults during auth refresh
+X-Jcode-Patch-Intent: Enforce provider-family policy, support OpenRouter-compatible endpoints and reported cost, preserve launch defaults during auth refresh, and provide a provider-agnostic Decisions client
 X-Jcode-Patch-Depends-On: 0004-disable-hosted-and-promotional-features.patch, 0005-private-config.patch
 X-Jcode-Patch-File: 0006-provider-allowlist-and-openrouter-endpoint.patch
 
@@ -22,28 +22,36 @@ record only finite provider-reported USD cost, and honor an explicit
 model_catalog = false on named profiles. Preserve runtime-specific model,
 endpoint and pricing cache identities. Auth refresh updates credentials and
 transport without turning configured startup defaults into a launch override.
+Expose a provider-agnostic typed Decisions client (jcode_base::decisions)
+backed by upstream jcode_base::jev route resolution (auto, openrouter,
+typesafe, laya, aimlapi, and named OpenRouter profiles) with deterministic
+input-length model selection, provider policy enforcement, and fail-closed
+refusal/error handling.
 
 Why it exists:
 Users need provider restrictions to cover restored routes and auxiliary calls,
 not only the main model picker. A configurable endpoint supports compatible
 deployments without inventing a new family; reported cost avoids fabricated
 usage estimates. Auth changes must not alter new-session provider selection.
+Dispatcher and extraction consumers need a provider-agnostic Decisions API
+helper that reuses upstream jev routing without locking to OpenRouter.
 
 Upstream integration points:
 ProviderFamily and ProviderFamilyPolicy in jcode-provider-core; config types;
-jcode-base provider routing, catalog, failover, sidecar, auth and usage;
-OpenRouter runtime, catalog and stream parsing; message and session usage
-storage; app-core streaming and persistence; CLI and TUI provider selection.
-Provider setup uses 0005's explicit private-save outcomes. The test-only
-active-provider guard restores process-global registration.
+jcode-base provider routing, catalog, failover, sidecar, auth, jev, decisions,
+and usage; OpenRouter runtime, catalog and stream parsing; message and session
+usage storage; app-core streaming and persistence; CLI and TUI provider
+selection. Provider setup uses 0005's explicit private-save outcomes. The
+test-only active-provider guard restores process-global registration.
 
 Update guidance:
 Keep the family taxonomy exhaustive. Unknown identities remain available when
 the allowlist is absent or empty and fail closed when it is non-empty. Apply
-policy to direct clients, restored routes and sidecars. Never let an
-allowlist override 0004's hosted jcode denial. Preserve endpoint precedence,
-profile catalog disablement, per-instance cache separation, reported-cost
-semantics and launch-default selection across all auth activations. Preserve
+policy to direct clients, restored routes, sidecars, and Decisions routes.
+Never let an allowlist override 0004's hosted jcode denial. Preserve endpoint
+precedence, profile catalog disablement, per-instance cache separation,
+reported-cost semantics, launch-default selection across all auth activations,
+and fail-closed Decisions transport without generative fallbacks. Preserve
 truthful private-override notices in provider setup. Recalculate touched crates
 if the source commit changes.
 
@@ -80,6 +88,8 @@ cargo test -p jcode-base openrouter_pinned_endpoint_pricing_strips_pin_and_uses_
 cargo test -p jcode-base openrouter_alternative_routes_skip_models_absent_from_catalog --lib
 cargo test -p jcode-provider-core policy_always_denies_hosted_identities --lib
 cargo test -p jcode-base policy_filters_catalog_picker_hosted_even_when_allowlisted --lib
+cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_configured_openrouter_base --lib
+cargo test -p jcode-base decisions:: --lib
 cargo test -p jcode
 cargo test -p jcode-app-core
 cargo test -p jcode-base
@@ -100,13 +110,12 @@ cargo test -p jcode-provider-openrouter-runtime
 cargo test -p jcode-session-types
 cargo test -p jcode-telemetry-core
 cargo test -p jcode-tui
-cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_configured_openrouter_base --lib
 ---
  crates/jcode-app-core/src/agent/provider.rs   |   1 +
  crates/jcode-app-core/src/agent/turn_loops.rs |  13 +
  .../src/agent/turn_streaming_mpsc.rs          |  13 +
- .../src/agent/turn_token_usage_tests.rs       |  77 +++
- .../src/server/available_models_cache.rs      |  60 ++-
+ .../src/agent/turn_token_usage_tests.rs       |  77 ++
+ .../src/server/available_models_cache.rs      |  60 +-
  .../src/server/available_models_dedup.rs      |   3 +-
  .../client_lifecycle_catalog_dedup_tests.rs   |   9 +-
  .../src/server/provider_control.rs            |   1 +
@@ -119,43 +128,45 @@ cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_config
  crates/jcode-base/src/auth/tests.rs           |   1 +
  crates/jcode-base/src/config/default_file.rs  |  17 +-
  crates/jcode-base/src/config_tests.rs         |  45 ++
- crates/jcode-base/src/jev.rs                  |  59 +-
+ crates/jcode-base/src/decisions.rs            | 686 ++++++++++++++++++
+ crates/jcode-base/src/jev.rs                  | 216 +++++-
+ crates/jcode-base/src/lib.rs                  |   1 +
  crates/jcode-base/src/mcp/manager.rs          |   3 +-
  crates/jcode-base/src/provider/accessors.rs   |  18 +
  crates/jcode-base/src/provider/activation.rs  |  53 ++
  .../jcode-base/src/provider/catalog_memo.rs   |  17 +-
- .../src/provider/catalog_remote_routes.rs     | 168 +++++-
- .../jcode-base/src/provider/catalog_routes.rs | 199 ++++++-
- .../src/provider/catalog_routes_tests.rs      | 154 +++++-
+ .../src/provider/catalog_remote_routes.rs     | 168 ++++-
+ .../jcode-base/src/provider/catalog_routes.rs | 199 ++++-
+ .../src/provider/catalog_routes_tests.rs      | 154 +++-
  .../src/provider/catalog_scheduler.rs         |  43 +-
  .../src/provider/direct_profile_routes.rs     |  13 +-
- crates/jcode-base/src/provider/dispatch.rs    |  67 +++
+ crates/jcode-base/src/provider/dispatch.rs    |  67 ++
  crates/jcode-base/src/provider/external.rs    |   4 +-
  crates/jcode-base/src/provider/jcode.rs       |  51 ++
- crates/jcode-base/src/provider/mod.rs         | 403 +++++++++++++-
- .../jcode-base/src/provider/multi_provider.rs |  80 ++-
- crates/jcode-base/src/provider/openrouter.rs  | 120 ++++-
- .../jcode-base/src/provider/policy_tests.rs   | 510 ++++++++++++++++++
- crates/jcode-base/src/provider/pricing.rs     | 108 +++-
+ crates/jcode-base/src/provider/mod.rs         | 403 +++++++++-
+ .../jcode-base/src/provider/multi_provider.rs |  80 +-
+ crates/jcode-base/src/provider/openrouter.rs  | 120 ++-
+ .../jcode-base/src/provider/policy_tests.rs   | 510 +++++++++++++
+ crates/jcode-base/src/provider/pricing.rs     | 108 ++-
  crates/jcode-base/src/provider/selection.rs   |   7 +-
  .../src/provider/session_restore.rs           |  18 +-
- crates/jcode-base/src/provider/tests.rs       | 147 ++++-
+ crates/jcode-base/src/provider/tests.rs       | 147 +++-
  .../src/provider/tests/account_failover.rs    |  50 ++
  .../src/provider/tests/agent_failover.rs      |  10 +
  .../src/provider/tests/auth_refresh.rs        |   5 +
  .../tests/issue_534_profile_preservation.rs   |   2 +-
- .../provider/tests/openrouter_auth_refresh.rs | 169 ++++++
+ .../provider/tests/openrouter_auth_refresh.rs | 169 +++++
  .../src/provider/tests/session_binding.rs     |  10 +-
- crates/jcode-base/src/provider_catalog.rs     |  79 ++-
+ crates/jcode-base/src/provider_catalog.rs     |  79 +-
  .../jcode-base/src/provider_catalog_tests.rs  |  36 +-
  .../src/session/render/response_stats.rs      |   1 +
  .../session/stored_message_metadata_tests.rs  |   2 +
- crates/jcode-base/src/session_tests/cases.rs  |  30 ++
- crates/jcode-base/src/sidecar.rs              | 293 +++++++++-
+ crates/jcode-base/src/session_tests/cases.rs  |  30 +
+ crates/jcode-base/src/sidecar.rs              | 293 +++++++-
  crates/jcode-base/src/usage.rs                |  32 +-
  crates/jcode-base/src/usage/api_keys.rs       |  13 +-
  crates/jcode-base/src/usage/provider_fetch.rs |   5 +-
- crates/jcode-config-types/src/lib.rs          |  68 ++-
+ crates/jcode-config-types/src/lib.rs          |  68 +-
  crates/jcode-message-types/src/lib.rs         |   5 +
  crates/jcode-protocol/src/wire/events.rs      |   2 +
  .../src/anthropic_tests.rs                    |   2 +
@@ -168,9 +179,9 @@ cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_config
  .../src/attempt_tracker.rs                    |   1 +
  .../src/catalog_snapshot_tests.rs             |   2 +
  .../jcode-provider-core/src/fallback_pick.rs  |   1 +
- crates/jcode-provider-core/src/lib.rs         | 353 +++++++++++-
+ crates/jcode-provider-core/src/lib.rs         | 353 ++++++++-
  crates/jcode-provider-core/src/lib_tests.rs   |  41 +-
- .../jcode-provider-core/src/policy_tests.rs   | 123 +++++
+ .../jcode-provider-core/src/policy_tests.rs   | 123 ++++
  .../jcode-provider-cursor-runtime/src/lib.rs  |   4 +
  .../src/catalog_tests.rs                      |   7 +
  .../src/lib_provider_impl.rs                  |   4 +
@@ -178,28 +189,28 @@ cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_config
  .../src/openai_provider_impl.rs               |  18 +
  .../src/openai_tests/models_state.rs          |  17 +
  .../src/catalog_fetch.rs                      |  41 +-
- .../src/lib.rs                                | 228 +++++---
+ .../src/lib.rs                                | 228 +++---
  .../src/ollama_context_tests.rs               |   6 +-
  .../src/openai_compatible_runtime.rs          |   3 +
- .../src/openrouter_catalog_merge_tests.rs     |  81 +--
+ .../src/openrouter_catalog_merge_tests.rs     |  81 ++-
  .../src/openrouter_input_modalities_tests.rs  |   2 +-
  .../src/openrouter_pricing_deadlock_tests.rs  |   2 +-
- .../src/openrouter_provider_impl.rs           | 116 ++--
+ .../src/openrouter_provider_impl.rs           | 116 ++-
  .../src/openrouter_stream_options_tests.rs    |  59 ++
- .../src/openrouter_tests.rs                   | 157 +++++-
+ .../src/openrouter_tests.rs                   | 157 +++-
  .../src/openrouter_tests_additional_tests.rs  |   4 +-
- crates/jcode-provider-openrouter/src/lib.rs   | 129 ++---
+ crates/jcode-provider-openrouter/src/lib.rs   | 129 ++--
  .../jcode-provider-openrouter/src/stream.rs   |  31 +-
- .../src/stream_tests.rs                       | 112 ++++
+ .../src/stream_tests.rs                       | 112 +++
  crates/jcode-session-types/src/lib.rs         |   3 +
- crates/jcode-telemetry-core/src/lib.rs        |  71 +++
+ crates/jcode-telemetry-core/src/lib.rs        |  71 ++
  crates/jcode-tui/src/tui/app.rs               |   5 +
  .../app/auth_account_commands/diagnostics.rs  |   8 +-
- .../src/tui/app/inline_interactive.rs         | 178 +++++-
+ .../src/tui/app/inline_interactive.rs         | 178 ++++-
  .../app/inline_interactive/cache_signature.rs |  15 +
  .../src/tui/app/inline_interactive/helpers.rs |  13 +-
  .../inline_interactive_placeholder_routes.rs  |   3 +
- .../src/tui/app/inline_interactive_tests.rs   | 110 ++++
+ .../src/tui/app/inline_interactive_tests.rs   | 110 +++
  .../src/tui/app/remote/server_events.rs       |   4 +-
  crates/jcode-tui/src/tui/app/remote_tests.rs  |   1 +
  .../app/tests/commands_accounts_01/part_02.rs |   2 +-
@@ -214,12 +225,13 @@ cargo test -p jcode-base jev_policy_blocks_disallowed_provider_and_honors_config
  .../session_picker/preview_telemetry_tests.rs |   1 +
  src/cli/commands/model_listing.rs             |  26 +-
  src/cli/commands/model_routes.rs              |  24 +-
- src/cli/commands/provider_setup.rs            |  95 +++-
+ src/cli/commands/provider_setup.rs            |  95 ++-
  src/cli/commands_tests.rs                     |  27 +-
  src/cli/compatible_runtime.rs                 |   7 +
- src/cli/provider_init.rs                      |  61 +++
+ src/cli/provider_init.rs                      |  61 ++
  src/cli/startup.rs                            |   2 +-
- 117 files changed, 5038 insertions(+), 606 deletions(-)
+ 119 files changed, 5882 insertions(+), 606 deletions(-)
+ create mode 100644 crates/jcode-base/src/decisions.rs
  create mode 100644 crates/jcode-base/src/provider/policy_tests.rs
  create mode 100644 crates/jcode-base/src/provider/tests/openrouter_auth_refresh.rs
  create mode 100644 crates/jcode-provider-core/src/policy_tests.rs
@@ -932,11 +944,810 @@ index daa70f2b3..44797f676 100644
  #[test]
  fn swarm_stall_watchdog_defaults_and_parses() {
      let defaults = Config::default().agents;
+diff --git a/crates/jcode-base/src/decisions.rs b/crates/jcode-base/src/decisions.rs
+new file mode 100644
+index 000000000..51682aa4f
+--- /dev/null
++++ b/crates/jcode-base/src/decisions.rs
+@@ -0,0 +1,686 @@
++//! Provider-agnostic typed Decisions API client and deterministic input-length
++//! model selector built on top of upstream [`crate::jev`] route resolution.
++//!
++//! Supports every upstream Decisions provider (`auto`, `openrouter`, `typesafe`,
++//! `laya`, `aimlapi`, and configured named OpenRouter profiles). No generative
++//! fallback is performed: transport errors, non-2xx statuses, timeouts,
++//! malformed payloads, missing answer keys, and `type: "refusal"` answers fail
++//! closed with typed errors.
++
++use anyhow::{Context, Result, anyhow, bail, ensure};
++use reqwest::Client;
++use serde::{Deserialize, Serialize};
++use serde_json::{Map, Value, json};
++use std::collections::BTreeMap;
++use std::time::Duration;
++
++/// Conservative bytes-per-token divisor for code/JSON estimation (`ceil(bytes / 3.5)`).
++/// Computed in integer arithmetic as `(bytes * 2).div_ceil(7)` so there is no float drift.
++const BYTES_NUMERATOR: usize = 2;
++const BYTES_DENOMINATOR: usize = 7;
++
++/// Fixed token overhead added per image part present in `state`.
++const IMAGE_TOKEN_OVERHEAD: usize = 1024;
++
++/// Default HTTP timeout for a single Decisions API request.
++pub const DEFAULT_DECISIONS_TIMEOUT_MS: u64 = 10_000;
++
++/// Maximum response body accepted from a Decisions endpoint (512 KiB).
++const MAX_RESPONSE_BYTES: usize = 512 * 1024;
++
++/// Ordered token-length routing entry (`estimated_tokens <= max_input_tokens`).
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct LengthRangeSpec {
++    pub max_input_tokens: usize,
++    pub model: String,
++}
++
++/// Typed Decisions API question.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(tag = "type", rename_all = "lowercase")]
++pub enum DecisionQuestion {
++    Noul {
++        instructions: String,
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        criteria: Option<BTreeMap<String, String>>,
++    },
++    Choice {
++        instructions: String,
++        criteria: BTreeMap<String, String>,
++    },
++    Score {
++        instructions: String,
++        criteria: Vec<String>,
++    },
++}
++
++/// Typed Decisions API answer for one question.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(tag = "type", rename_all = "lowercase")]
++pub enum DecisionAnswer {
++    Noul {
++        noul: f64,
++        #[serde(default)]
++        confidence: Option<f64>,
++    },
++    Choice {
++        choice: String,
++        #[serde(default)]
++        probabilities: BTreeMap<String, f64>,
++        #[serde(default)]
++        confidence: Option<f64>,
++    },
++    Score {
++        score: f64,
++        #[serde(default)]
++        probabilities: BTreeMap<String, f64>,
++        #[serde(default)]
++        confidence: Option<f64>,
++    },
++    Refusal,
++}
++
++impl DecisionAnswer {
++    /// Extract calibrated probability for a `noul` answer, failing closed on any other type.
++    pub fn as_noul(&self, id: &str) -> Result<f64> {
++        match self {
++            Self::Noul { noul, .. } if noul.is_finite() => Ok(*noul),
++            Self::Refusal => bail!("decision question '{id}' was refused by the model"),
++            other => bail!("decision question '{id}' returned unexpected answer type: {other:?}"),
++        }
++    }
++
++    /// Extract `(choice, confidence, probabilities)` for a `choice` answer.
++    /// When `confidence` is omitted by a provider, uses the probability of the
++    /// chosen label if present.
++    pub fn as_choice(&self, id: &str) -> Result<(&str, f64, &BTreeMap<String, f64>)> {
++        match self {
++            Self::Choice {
++                choice,
++                probabilities,
++                confidence,
++            } => {
++                let conf = confidence
++                    .filter(|c| c.is_finite())
++                    .or_else(|| probabilities.get(choice).copied().filter(|c| c.is_finite()))
++                    .ok_or_else(|| anyhow!("decision question '{id}' missing finite confidence"))?;
++                Ok((choice.as_str(), conf, probabilities))
++            }
++            Self::Refusal => bail!("decision question '{id}' was refused by the model"),
++            other => bail!("decision question '{id}' returned unexpected answer type: {other:?}"),
++        }
++    }
++}
++
++/// Usage accounting returned by a Decisions API provider.
++#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
++pub struct DecisionUsage {
++    #[serde(default)]
++    pub input_tokens: u64,
++    #[serde(default)]
++    pub output_tokens: u64,
++    /// Provider-reported USD cost, kept only when present and finite.
++    #[serde(default)]
++    pub cost: Option<f64>,
++}
++
++/// Complete validated Decisions API response.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct DecisionsResponse {
++    #[serde(default)]
++    pub id: String,
++    #[serde(default)]
++    pub model: String,
++    #[serde(default)]
++    pub provider: Option<String>,
++    pub answers: BTreeMap<String, DecisionAnswer>,
++    #[serde(default)]
++    pub usage: DecisionUsage,
++}
++
++impl DecisionsResponse {
++    /// Finite provider-reported USD cost, if present. Never fabricated.
++    pub fn reported_cost_usd(&self) -> Option<f64> {
++        self.usage
++            .cost
++            .filter(|cost| cost.is_finite() && *cost >= 0.0)
++    }
++}
++
++/// Derive `{api_root}/alpha/decisions` from an OpenRouter-style API base URL.
++pub fn decisions_endpoint_from_api_base(api_base: &str) -> String {
++    let trimmed = api_base.trim().trim_end_matches('/');
++    if trimmed.is_empty() {
++        return "https://openrouter.ai/api/alpha/decisions".to_string();
++    }
++    if let Some(root) = trimmed.strip_suffix("/api/v1") {
++        return format!("{root}/api/alpha/decisions");
++    }
++    if let Some(root) = trimmed.strip_suffix("/v1") {
++        return format!("{root}/api/alpha/decisions");
++    }
++    if trimmed.ends_with("/api") {
++        return format!("{trimmed}/alpha/decisions");
++    }
++    format!("{trimmed}/api/alpha/decisions")
++}
++
++/// Count image parts inside a `state` JSON value so token estimation accounts for them.
++fn count_image_parts(value: &Value) -> usize {
++    match value {
++        Value::Object(map) => {
++            let is_image = map.get("type").and_then(Value::as_str) == Some("image_url")
++                || map.contains_key("image_url");
++            let nested: usize = map.values().map(count_image_parts).sum();
++            usize::from(is_image) + nested
++        }
++        Value::Array(items) => items.iter().map(count_image_parts).sum(),
++        _ => 0,
++    }
++}
++
++/// Deterministic conservative input-token estimate for `(state, questions)`.
++pub fn estimate_input_tokens(
++    state: &Value,
++    questions: &BTreeMap<String, DecisionQuestion>,
++) -> usize {
++    let state_bytes = serde_json::to_vec(state).map(|v| v.len()).unwrap_or(0);
++    let questions_bytes = serde_json::to_vec(questions).map(|v| v.len()).unwrap_or(0);
++    let total_bytes = state_bytes.saturating_add(questions_bytes);
++    let text_tokens = total_bytes
++        .saturating_mul(BYTES_NUMERATOR)
++        .div_ceil(BYTES_DENOMINATOR);
++    let image_tokens = count_image_parts(state).saturating_mul(IMAGE_TOKEN_OVERHEAD);
++    text_tokens.saturating_add(image_tokens)
++}
++
++/// Validate that `ranges` are strictly increasing in `max_input_tokens` and have non-empty models.
++pub fn validate_length_ranges(ranges: &[LengthRangeSpec]) -> Result<()> {
++    let mut prev = 0usize;
++    for (idx, range) in ranges.iter().enumerate() {
++        ensure!(
++            range.max_input_tokens > 0,
++            "decisions length_ranges[{idx}].max_input_tokens must be positive"
++        );
++        ensure!(
++            range.max_input_tokens > prev,
++            "decisions length_ranges must be strictly increasing in max_input_tokens (index {idx}: {} <= {prev})",
++            range.max_input_tokens
++        );
++        ensure!(
++            !range.model.trim().is_empty(),
++            "decisions length_ranges[{idx}].model must not be empty"
++        );
++        prev = range.max_input_tokens;
++    }
++    Ok(())
++}
++
++/// Select the model for a given estimated input token count.
++///
++/// Precedence:
++/// 1. `pinned_model` (if `Some`)
++/// 2. `ranges` (first range with `estimated_tokens <= max_input_tokens`)
++/// 3. `default_model` (only when `ranges` is empty)
++///
++/// When `ranges` is non-empty and `estimated_tokens` exceeds every configured range,
++/// fails with an explicit error naming the estimate and maximum configured range.
++pub fn select_model_for_tokens<'a>(
++    pinned_model: Option<&'a str>,
++    ranges: &'a [LengthRangeSpec],
++    default_model: Option<&'a str>,
++    estimated_tokens: usize,
++) -> Result<&'a str> {
++    if let Some(model) = pinned_model.map(str::trim).filter(|m| !m.is_empty()) {
++        return Ok(model);
++    }
++    if !ranges.is_empty() {
++        validate_length_ranges(ranges)?;
++        for range in ranges {
++            if estimated_tokens <= range.max_input_tokens {
++                return Ok(range.model.trim());
++            }
++        }
++        let max = ranges.last().map(|r| r.max_input_tokens).unwrap_or(0);
++        bail!(
++            "decision payload estimated at {estimated_tokens} input tokens exceeds maximum configured length_ranges limit ({max} tokens)"
++        );
++    }
++    default_model
++        .map(str::trim)
++        .filter(|m| !m.is_empty())
++        .ok_or_else(|| anyhow!("no decision model configured"))
++}
++
++/// Provider-agnostic Decisions API client. Do not derive Debug: holds provider API key.
++#[derive(Clone)]
++pub struct DecisionsClient {
++    http: Client,
++    provider: String,
++    endpoint: String,
++    api_key: String,
++    default_model: String,
++    stringify_state: bool,
++    timeout: Duration,
++}
++
++impl DecisionsClient {
++    /// Resolve a Decisions route using upstream [`crate::jev::JevClient::resolve_route_for_selector`]
++    /// (`auto`, `openrouter`, `typesafe`, `laya`, `aimlapi`, or a configured named OpenRouter profile),
++    /// enforcing `ProviderFamilyPolicy`.
++    pub fn from_selector(provider_selector: &str, timeout_ms: u64) -> Result<Self> {
++        let route = crate::jev::JevClient::resolve_route_for_selector(provider_selector)?;
++        let mut client =
++            Self::with_endpoint_and_key(route.provider, route.endpoint, route.api_key, timeout_ms)?;
++        client.default_model = route.default_model;
++        client.stringify_state = route.stringify_state;
++        Ok(client)
++    }
++
++    /// Construct a client directly against an explicit endpoint and optional API key
++    /// (used by tests and explicit endpoint configurations such as local Laya).
++    pub fn with_endpoint_and_key(
++        provider: String,
++        endpoint: String,
++        api_key: String,
++        timeout_ms: u64,
++    ) -> Result<Self> {
++        ensure!(
++            !endpoint.trim().is_empty(),
++            "decisions endpoint must not be empty"
++        );
++        let timeout = Duration::from_millis(timeout_ms.max(1));
++        let mut builder = Client::builder()
++            .connect_timeout(Duration::from_secs(5))
++            .redirect(reqwest::redirect::Policy::none());
++        if is_loopback_endpoint(&endpoint) {
++            builder = builder.no_proxy();
++        }
++        let http = builder
++            .build()
++            .context("failed to initialize Decisions HTTP client")?;
++        Ok(Self {
++            http,
++            provider,
++            endpoint,
++            api_key,
++            default_model: String::new(),
++            stringify_state: false,
++            timeout,
++        })
++    }
++
++    pub fn provider_name(&self) -> &str {
++        &self.provider
++    }
++
++    pub fn endpoint(&self) -> &str {
++        &self.endpoint
++    }
++
++    pub fn provider_default_model(&self) -> Option<&str> {
++        let m = self.default_model.trim();
++        (!m.is_empty()).then_some(m)
++    }
++
++    /// Execute one Decisions API call and validate every requested question ID.
++    /// Fails closed on HTTP errors, timeouts, malformed JSON, missing answers,
++    /// or `type: "refusal"` answers.
++    pub async fn decide(
++        &self,
++        model: &str,
++        state: Value,
++        questions: &BTreeMap<String, DecisionQuestion>,
++    ) -> Result<DecisionsResponse> {
++        let model = model.trim();
++        ensure!(!model.is_empty(), "decision model must not be empty");
++        ensure!(
++            !questions.is_empty(),
++            "at least one decision question is required"
++        );
++
++        let mut q_map = Map::new();
++        for (id, q) in questions {
++            ensure!(!id.trim().is_empty(), "decision question ID must not be empty");
++            q_map.insert(id.clone(), serde_json::to_value(q)?);
++        }
++
++        // Preserve OpenRouter wire compatibility (string state when non-array/non-string
++        // without image parts) while keeping structured state for direct providers.
++        let wire_state = if self.stringify_state && !state.is_string() && count_image_parts(&state) == 0 {
++            Value::String(serde_json::to_string(&state)?)
++        } else {
++            state
++        };
++
++        let payload = json!({
++            "model": model,
++            "state": wire_state,
++            "questions": Value::Object(q_map),
++        });
++
++        let mut req = self.http.post(&self.endpoint).timeout(self.timeout).json(&payload);
++        if !self.api_key.trim().is_empty() {
++            req = req.bearer_auth(&self.api_key);
++        }
++        let response = req
++            .send()
++            .await
++            .with_context(|| format!("Decisions API request to '{}' failed", self.endpoint))?;
++
++        let status = response.status();
++        let bytes = response
++            .bytes()
++            .await
++            .context("failed to read Decisions API response body")?;
++        ensure!(
++            bytes.len() <= MAX_RESPONSE_BYTES,
++            "Decisions API response exceeded {} bytes",
++            MAX_RESPONSE_BYTES
++        );
++        if !status.is_success() {
++            let preview = String::from_utf8_lossy(&bytes);
++            let snippet: String = preview.chars().take(400).collect();
++            bail!(
++                "Decisions API ({}) returned HTTP {}: {}",
++                self.provider,
++                status.as_u16(),
++                snippet
++            );
++        }
++
++        let parsed: DecisionsResponse = serde_json::from_slice(&bytes)
++            .context("failed to parse Decisions API JSON response")?;
++
++        for (id, question) in questions {
++            let answer = parsed.answers.get(id).ok_or_else(|| {
++                anyhow!(
++                    "Decisions API response from '{}' omitted answer for question '{id}'",
++                    model
++                )
++            })?;
++            validate_answer_matches_question(id, question, answer)?;
++        }
++
++        Ok(parsed)
++    }
++}
++
++fn validate_answer_matches_question(
++    id: &str,
++    question: &DecisionQuestion,
++    answer: &DecisionAnswer,
++) -> Result<()> {
++    match (question, answer) {
++        (_, DecisionAnswer::Refusal) => {
++            bail!("Decisions API refused question '{id}'");
++        }
++        (DecisionQuestion::Noul { .. }, DecisionAnswer::Noul { noul, .. }) => {
++            ensure!(
++                noul.is_finite() && (0.0..=1.0).contains(noul),
++                "question '{id}' returned out-of-range noul probability {noul}"
++            );
++            Ok(())
++        }
++        (
++            DecisionQuestion::Choice { criteria, .. },
++            DecisionAnswer::Choice { choice, .. },
++        ) => {
++            ensure!(
++                criteria.contains_key(choice),
++                "question '{id}' returned unknown choice '{choice}'"
++            );
++            Ok(())
++        }
++        (DecisionQuestion::Score { .. }, DecisionAnswer::Score { score, .. }) => {
++            ensure!(
++                score.is_finite(),
++                "question '{id}' returned non-finite score {score}"
++            );
++            Ok(())
++        }
++        _ => bail!(
++            "question '{id}' returned mismatched answer type for requested question"
++        ),
++    }
++}
++
++fn is_loopback_endpoint(endpoint: &str) -> bool {
++    reqwest::Url::parse(endpoint)
++        .ok()
++        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
++        .is_some_and(|host| {
++            host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
++        })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    use tokio::net::TcpListener;
++
++    async fn spawn_mock_decisions_server(
++        status: &str,
++        body: String,
++    ) -> (String, tokio::task::JoinHandle<String>) {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let status = status.to_string();
++        let handle = tokio::spawn(async move {
++            let (mut socket, _) = listener.accept().await.unwrap();
++            let mut buf = vec![0u8; 32 * 1024];
++            let n = socket.read(&mut buf).await.unwrap();
++            let req = String::from_utf8_lossy(&buf[..n]).to_string();
++            let resp = format!(
++                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                body.len()
++            );
++            socket.write_all(resp.as_bytes()).await.unwrap();
++            let _ = socket.shutdown().await;
++            req
++        });
++        (format!("http://{addr}/api/alpha/decisions"), handle)
++    }
++
++    #[test]
++    fn decisions_endpoint_derives_from_openrouter_api_base() {
++        assert_eq!(
++            decisions_endpoint_from_api_base("https://openrouter.ai/api/v1"),
++            "https://openrouter.ai/api/alpha/decisions"
++        );
++        assert_eq!(
++            decisions_endpoint_from_api_base("https://eu.openrouter.ai/api/v1/"),
++            "https://eu.openrouter.ai/api/alpha/decisions"
++        );
++        assert_eq!(
++            decisions_endpoint_from_api_base("http://127.0.0.1:9999/v1"),
++            "http://127.0.0.1:9999/api/alpha/decisions"
++        );
++        assert_eq!(
++            decisions_endpoint_from_api_base("https://proxy.example/custom"),
++            "https://proxy.example/custom/api/alpha/decisions"
++        );
++    }
++
++    #[test]
++    fn length_range_selection_respects_boundaries_and_precedence() {
++        let ranges = vec![
++            LengthRangeSpec {
++                max_input_tokens: 28_000,
++                model: "microsoft/microsoft-decision-1.1".into(),
++            },
++            LengthRangeSpec {
++                max_input_tokens: 1_000_000,
++                model: "openai/gpt-6-luna-decisions".into(),
++            },
++        ];
++
++        assert_eq!(
++            select_model_for_tokens(Some("pinned/model"), &ranges, Some("default/m"), 500_000).unwrap(),
++            "pinned/model"
++        );
++        assert_eq!(
++            select_model_for_tokens(None, &ranges, Some("default/m"), 28_000).unwrap(),
++            "microsoft/microsoft-decision-1.1"
++        );
++        assert_eq!(
++            select_model_for_tokens(None, &ranges, Some("default/m"), 28_001).unwrap(),
++            "openai/gpt-6-luna-decisions"
++        );
++        assert_eq!(
++            select_model_for_tokens(None, &ranges, Some("default/m"), 1_000_000).unwrap(),
++            "openai/gpt-6-luna-decisions"
++        );
++        let err = select_model_for_tokens(None, &ranges, Some("default/m"), 1_000_001).unwrap_err();
++        assert!(err.to_string().contains("exceeds maximum configured length_ranges limit"));
++
++        let bad = vec![
++            LengthRangeSpec { max_input_tokens: 100, model: "a".into() },
++            LengthRangeSpec { max_input_tokens: 100, model: "b".into() },
++        ];
++        assert!(validate_length_ranges(&bad).is_err());
++    }
++
++    #[tokio::test]
++    async fn decisions_client_parses_typed_answers_and_reported_cost() {
++        let body = json!({
++            "id": "gen-dec-1",
++            "model": "microsoft/microsoft-decision-1.1",
++            "provider": "Azure",
++            "answers": {
++                "ok": { "type": "noul", "noul": 0.91, "confidence": 0.91 },
++                "tier": {
++                    "type": "choice",
++                    "choice": "routine",
++                    "probabilities": { "routine": 0.88, "advanced": 0.12 },
++                    "confidence": 0.88
++                }
++            },
++            "usage": { "input_tokens": 200, "output_tokens": 0, "cost": 0.00000924 }
++        })
++        .to_string();
++        let (endpoint, server) = spawn_mock_decisions_server("200 OK", body).await;
++        let client = DecisionsClient::with_endpoint_and_key(
++            "openrouter".into(),
++            endpoint,
++            "sk-test".into(),
++            5_000,
++        )
++        .unwrap();
++
++        let mut questions = BTreeMap::new();
++        questions.insert(
++            "ok".into(),
++            DecisionQuestion::Noul {
++                instructions: "Is it ok?".into(),
++                criteria: None,
++            },
++        );
++        let mut criteria = BTreeMap::new();
++        criteria.insert("routine".into(), "Simple task".into());
++        criteria.insert("advanced".into(), "Hard task".into());
++        questions.insert(
++            "tier".into(),
++            DecisionQuestion::Choice {
++                instructions: "Pick tier".into(),
++                criteria,
++            },
++        );
++
++        let resp = client
++            .decide("microsoft/microsoft-decision-1.1", json!("state"), &questions)
++            .await
++            .unwrap();
++        let raw_req = server.await.unwrap();
++        assert!(
++            raw_req.to_ascii_lowercase().contains("authorization: bearer sk-test"),
++            "{raw_req}"
++        );
++        assert!((resp.answers["ok"].as_noul("ok").unwrap() - 0.91).abs() < 1e-9);
++        let (choice, conf, _) = resp.answers["tier"].as_choice("tier").unwrap();
++        assert_eq!(choice, "routine");
++        assert!((conf - 0.88).abs() < 1e-9);
++        assert_eq!(resp.reported_cost_usd(), Some(0.00000924));
++    }
++
++    #[tokio::test]
++    async fn decisions_client_fails_closed_on_refusal_and_http_error() {
++        let refusal_body = json!({
++            "id": "gen-dec-2",
++            "model": "microsoft/microsoft-decision-1.1",
++            "answers": { "ok": { "type": "refusal" } },
++            "usage": { "input_tokens": 50, "output_tokens": 0 }
++        })
++        .to_string();
++        let (endpoint, _server) = spawn_mock_decisions_server("200 OK", refusal_body).await;
++        let client = DecisionsClient::with_endpoint_and_key(
++            "typesafe".into(),
++            endpoint,
++            "sk-test".into(),
++            5_000,
++        )
++        .unwrap();
++        let mut questions = BTreeMap::new();
++        questions.insert(
++            "ok".into(),
++            DecisionQuestion::Noul {
++                instructions: "Check?".into(),
++                criteria: None,
++            },
++        );
++        let err = client
++            .decide("jev-latest", json!("x"), &questions)
++            .await
++            .unwrap_err();
++        assert!(err.to_string().contains("refused"), "{err}");
++
++        let (endpoint_502, _server_502) =
++            spawn_mock_decisions_server("502 Bad Gateway", r#"{"error":"upstream"}"#.into()).await;
++        let client_502 = DecisionsClient::with_endpoint_and_key(
++            "typesafe".into(),
++            endpoint_502,
++            "sk-test".into(),
++            5_000,
++        )
++        .unwrap();
++        let err = client_502
++            .decide("jev-latest", json!("x"), &questions)
++            .await
++            .unwrap_err();
++        assert!(err.to_string().contains("HTTP 502"), "{err}");
++    }
++
++    #[test]
++    fn decisions_client_supports_non_openrouter_providers_and_enforces_policy() {
++        let _guard = crate::storage::lock_test_env();
++        let tmp = tempfile::tempdir().unwrap();
++        let prev_home = std::env::var_os("JCODE_HOME");
++        let prev_ts = std::env::var_os("TYPESAFE_API_KEY");
++        let prev_or = std::env::var_os("OPENROUTER_API_KEY");
++        crate::env::set_var("JCODE_HOME", tmp.path());
++        crate::env::set_var("TYPESAFE_API_KEY", "ts-test-key");
++        crate::env::set_var("OPENROUTER_API_KEY", "or-test-key");
++
++        // No allowlist: explicit typesafe resolves to TypeSafe directly (not OpenRouter).
++        std::fs::write(tmp.path().join("config.toml"), "").unwrap();
++        let ts = DecisionsClient::from_selector("typesafe", 5_000).unwrap();
++        assert_eq!(ts.provider_name(), "typesafe");
++        assert_eq!(ts.endpoint(), "https://api.typesafe.ai/v1/systemone");
++
++        // Allowlist excluding OpenRouter blocks openrouter selector.
++        std::fs::write(
++            tmp.path().join("config.toml"),
++            "[provider]\nallowed_providers = [\"openai\"]\n",
++        )
++        .unwrap();
++        let err = DecisionsClient::from_selector("openrouter", 5_000)
++            .err()
++            .expect("OpenRouter must be blocked when allowlist excludes it");
++        assert!(err.to_string().contains("blocked by provider policy"), "{err}");
++
++        if let Some(v) = prev_home { crate::env::set_var("JCODE_HOME", v); } else { crate::env::remove_var("JCODE_HOME"); }
++        if let Some(v) = prev_ts { crate::env::set_var("TYPESAFE_API_KEY", v); } else { crate::env::remove_var("TYPESAFE_API_KEY"); }
++        if let Some(v) = prev_or { crate::env::set_var("OPENROUTER_API_KEY", v); } else { crate::env::remove_var("OPENROUTER_API_KEY"); }
++    }
++}
 diff --git a/crates/jcode-base/src/jev.rs b/crates/jcode-base/src/jev.rs
-index 2abb4daeb..7a961a9fd 100644
+index 2abb4daeb..ad80a26c5 100644
 --- a/crates/jcode-base/src/jev.rs
 +++ b/crates/jcode-base/src/jev.rs
-@@ -157,7 +157,16 @@ impl JevProvider {
+@@ -12,6 +12,106 @@ mod laya;
+ use laya::{configured_laya_base, laya_endpoint, resolve_laya_with, should_bypass_proxy};
+
+ /// Privacy-safe classification for continuous listeners, independent of diagnostic text.
++
++/// Resolved provider-agnostic Decisions API route produced by [`JevClient::resolve_route_for_selector`].
++#[derive(Clone)]
++pub struct ResolvedDecisionsRoute {
++    pub provider: String,
++    pub endpoint: String,
++    pub api_key: String,
++    pub default_model: String,
++    pub stringify_state: bool,
++}
++
++fn resolve_named_openrouter_decisions_route(
++    policy: &jcode_provider_core::ProviderFamilyPolicy,
++) -> Result<Option<ResolvedDecisionsRoute>> {
++    let derive = |base: &str| {
++        let trimmed = base.trim().trim_end_matches('/');
++        let root = trimmed
++            .strip_suffix("/api/v1")
++            .map(|r| format!("{r}/api"))
++            .or_else(|| trimmed.strip_suffix("/v1").map(|r| format!("{r}/api")))
++            .unwrap_or_else(|| trimmed.to_string());
++        if root.is_empty() {
++            "https://openrouter.ai/api/alpha/decisions".to_string()
++        } else {
++            format!("{root}/alpha/decisions")
++        }
++    };
++    if let Ok(profile_id) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
++        if !profile_id.trim().is_empty() {
++            ensure!(
++                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter),
++                "Decisions provider 'openrouter' is blocked by provider policy"
++            );
++            let api_base = crate::provider::openrouter::configured_api_base();
++            let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
++                .ok()
++                .map(|v| v.trim().to_string())
++                .filter(|v| !v.is_empty())
++                .unwrap_or_else(|| "OPENROUTER_API_KEY".to_string());
++            let env_file = std::env::var("JCODE_OPENROUTER_ENV_FILE")
++                .ok()
++                .map(|v| v.trim().to_string())
++                .filter(|v| !v.is_empty())
++                .unwrap_or_else(|| "openrouter.env".to_string());
++            if let Some(key) =
++                crate::provider_catalog::load_env_value_from_env_or_config(&key_env, &env_file)
++            {
++                return Ok(Some(ResolvedDecisionsRoute {
++                    provider: "openrouter".to_string(),
++                    endpoint: derive(&api_base),
++                    api_key: key,
++                    default_model: DEFAULT_MEMORY_JEV_MODEL.to_string(),
++                    stringify_state: true,
++                }));
++            }
++        }
++    }
++    let cfg = crate::config::config();
++    for provider_cfg in cfg.providers.values() {
++        if provider_cfg.provider_type != jcode_config_types::NamedProviderType::OpenRouter {
++            continue;
++        }
++        let base_url = provider_cfg.base_url.trim();
++        if base_url.is_empty() {
++            continue;
++        }
++        let key = provider_cfg
++            .api_key
++            .as_deref()
++            .map(str::trim)
++            .filter(|s| !s.is_empty())
++            .map(str::to_string)
++            .or_else(|| {
++                let key_env = provider_cfg
++                    .api_key_env
++                    .as_deref()
++                    .map(str::trim)
++                    .filter(|s| !s.is_empty())
++                    .unwrap_or("OPENROUTER_API_KEY");
++                std::env::var(key_env)
++                    .ok()
++                    .map(|v| v.trim().to_string())
++                    .filter(|v| !v.is_empty())
++            });
++        if let Some(api_key) = key {
++            ensure!(
++                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter),
++                "Decisions provider 'openrouter' is blocked by provider policy"
++            );
++            return Ok(Some(ResolvedDecisionsRoute {
++                provider: "openrouter".to_string(),
++                endpoint: derive(base_url),
++                api_key,
++                default_model: DEFAULT_MEMORY_JEV_MODEL.to_string(),
++                stringify_state: true,
++            }));
++        }
++    }
++    Ok(None)
++}
+ #[derive(Clone, Copy, Debug)]
+ pub enum DecisionTransportFailure {
+     Network,
+@@ -157,7 +257,16 @@ impl JevProvider {
 
      fn endpoint(self, gateway_base: &str) -> Result<String> {
          Ok(match self {
@@ -954,7 +1765,7 @@ index 2abb4daeb..7a961a9fd 100644
              Self::TypeSafe => "https://api.typesafe.ai/v1/systemone".into(),
              Self::Laya => laya_endpoint(gateway_base)?,
              Self::Aimlapi => "https://api.aimlapi.com/v1/decisions".into(),
-@@ -284,6 +293,24 @@ impl JevClient {
+@@ -284,6 +393,24 @@ impl JevClient {
          } else {
              resolve_with(&selector, load)?
          };
@@ -979,7 +1790,71 @@ index 2abb4daeb..7a961a9fd 100644
          let base = match provider {
              JevProvider::Jcode => crate::subscription_api::configured_api_base(),
              JevProvider::Laya => configured_laya_base(),
-@@ -1447,6 +1474,36 @@ mod tests {
+@@ -311,6 +438,63 @@ impl JevClient {
+         self.provider.max_questions()
+     }
+
++    /// Resolve a Decisions route for general callers (`auto`, `openrouter`,
++    /// `typesafe`, `laya`, `aimlapi`, or a configured named OpenRouter profile)
++    /// enforcing `ProviderFamilyPolicy` and returning `(provider_name, endpoint, api_key, default_model)`.
++    pub fn resolve_route_for_selector(selector: &str) -> Result<ResolvedDecisionsRoute> {
++        let load = |env: &str, file: &str| {
++            crate::provider_catalog::load_env_value_from_env_or_config(env, file)
++        };
++        let trimmed = selector.trim();
++        let effective = if trimmed.is_empty() { "auto" } else { trimmed };
++        let policy = crate::provider::MultiProvider::configured_provider_policy();
++
++        let resolved = resolve_with(effective, load);
++        match resolved {
++            Ok((provider, api_key)) => {
++                let allowed = match provider {
++                    JevProvider::OpenRouter => {
++                        policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++                    }
++                    JevProvider::Jcode => {
++                        policy.allows_family(jcode_provider_core::ProviderFamily::Jcode)
++                    }
++                    JevProvider::TypeSafe | JevProvider::Laya | JevProvider::Aimlapi => {
++                        !policy.has_allowlist()
++                    }
++                };
++                ensure!(
++                    allowed,
++                    "Decisions provider '{}' is blocked by provider policy",
++                    provider.name()
++                );
++                let base = match provider {
++                    JevProvider::Jcode => crate::subscription_api::configured_api_base(),
++                    JevProvider::Laya => configured_laya_base(),
++                    _ => String::new(),
++                };
++                let endpoint = provider.endpoint(&base)?;
++                Ok(ResolvedDecisionsRoute {
++                    provider: provider.name().to_string(),
++                    endpoint,
++                    api_key,
++                    default_model: provider.model().to_string(),
++                    stringify_state: matches!(provider, JevProvider::OpenRouter | JevProvider::Jcode),
++                })
++            }
++            Err(primary_err) => {
++                // For `auto` or `openrouter`, also accept a configured named OpenRouter profile
++                // (such as evaluator sandboxes that configure `[providers.<id>]` with `type = "open-router"`).
++                if matches!(effective.to_ascii_lowercase().as_str(), "auto" | "openrouter") {
++                    if let Some(route) = resolve_named_openrouter_decisions_route(&policy)? {
++                        return Ok(route);
++                    }
++                }
++                Err(primary_err)
++            }
++        }
++    }
++
+     /// Return the full typed Decisions response, including provider usage.
+     /// Never retries using another provider or account after an auth/billing
+     /// failure. Callers own the relevance threshold and uncertainty policy.
+@@ -1447,6 +1631,36 @@ mod tests {
          assert_eq!(JevProvider::Aimlapi.model(), "typesafe/jev");
      }
 
@@ -1016,6 +1891,18 @@ index 2abb4daeb..7a961a9fd 100644
      #[test]
      fn request_body_uses_explicit_model_override() {
          let body = request_body_with_model(
+diff --git a/crates/jcode-base/src/lib.rs b/crates/jcode-base/src/lib.rs
+index 76eba5840..ab0cd989a 100644
+--- a/crates/jcode-base/src/lib.rs
++++ b/crates/jcode-base/src/lib.rs
+@@ -36,6 +36,7 @@ pub mod companion_client;
+ pub mod config;
+ pub mod console;
+ pub mod copilot_usage;
++pub mod decisions;
+ pub mod detected_emails;
+ #[cfg(feature = "embeddings")]
+ pub mod embedding;
 diff --git a/crates/jcode-base/src/mcp/manager.rs b/crates/jcode-base/src/mcp/manager.rs
 index 079e09071..d01faed4f 100644
 --- a/crates/jcode-base/src/mcp/manager.rs

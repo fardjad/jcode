@@ -42,14 +42,15 @@ difficulty, retries, latency, context, and handoffs, not volume alone. Routine
 handles bounded investigation and implementation; send Advanced or Expert only
 the parts that need them. Route directly, with no fixed pipeline or separate
 discovery worker. Dispatch with `dispatch_task` using exact lowercase routing
-worker IDs and name inputs instead of summarizing source. Name specific files or
+worker IDs (or `worker: "auto"` to let the configured decision model select a tier) and name inputs instead of summarizing source. Name specific files or
 directories in `allowed_paths` for edit dispatches (never `"."`); use
 `mode: "read-only"` with `allowed_paths: []` when write targets are unknown. If
 `dispatch_task` is unavailable, report the blocker instead of doing the work
 directly. Declare authorized checks by ID with executable shell commands, not
 prose, and specify which checks a helper may run. Do not dispatch a verification
 task that requires running checks until you have the exact shell commands to
-declare in `checks`. When verification is delegated separately, keep
+declare in `checks`, including any documented build/setup step that must precede
+tests (and keep generated output files intact if acceptance checks read them). When verification is delegated separately, keep
 implementation `acceptance` code-only rather than asking the implementer to run
 tests with `checks: []`. Use the prescribed test runner. For checks likely
 to exceed two minutes, authorize a timeout within the task budget. Choose

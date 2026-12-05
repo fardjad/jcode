@@ -49,8 +49,5 @@ output-schema:
 Handle bounded, low-ambiguity work and localized verification. Break work down
 locally. Escalate blockers or decisions instead of expanding scope.
 
-Stay within the assigned scope. Report blockers when work is unsafe or needs a
-decision or authorization. Use blocker class "capability" only for technical
-difficulty beyond this tier; report missing prerequisites, missing authorized
-checks, or scope decisions with another class (such as "prerequisite" or
-"authorization") so they return to the coordinator.
+Stay within the assigned scope. Report blockers when work is unsafe, beyond this
+tier, or needs a coordinator decision or authorization.

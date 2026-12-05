@@ -9,7 +9,8 @@ import { startPluginBroker } from "./plugin";
 import { prepareFixture, verifyFixture, type Scenario } from "./scenarios";
 import { mergeSettings, type EvaluationSettings } from "./settings";
 import { writeReport } from "./report";
-import type { EvidenceBundle, Review } from "./types";
+import { runTraceRubric } from "./decisions";
+import type { EvidenceBundle, Review, RubricReport } from "./types";
 
 export interface RunArguments { binary: string; bridge: string; blueprints: string; plugins: string; output: string; buildProvenance?: string; }
 interface ScenarioOutcome extends Record<string, unknown> { execution: { status: string; error: string | null }; acceptance: Record<string, unknown>; reviewError: string | null; reviewRaw: unknown | null; }
@@ -64,6 +65,23 @@ function configuration(settings: EvaluationSettings, names: string[], blueprints
   }
   text += `\n[hooks]\npre_tool_transform = [${q(hook)}]\npre_tool_transform_timeout_ms = 2000\n\n[providers.worker_acceptance]\ntype = ${q(settings.provider === "openrouter" ? "open-router" : settings.provider)}\nbase_url = ${q(settings.url)}\ndefault_model = ${q(settings.modelFor("coordinator"))}\napi_key_env = "JCODE_ACCEPTANCE_API_KEY"\nauth = ${q(settings.auth)}\nrequires_api_key = true\nmodel_catalog = false\n`;
   if (settings.authHeader) text += `auth_header = ${q(settings.authHeader)}\n`;
+  if (settings.decisions) {
+    const d = settings.decisions;
+    text += `\n[decisions]\n`;
+    const decisionProvider = d.provider ?? (settings.provider === "openrouter" || settings.provider === "open-router" ? "worker_acceptance" : "auto");
+    text += `provider = ${q(decisionProvider)}\n`;
+    if (d.timeoutMs !== undefined) text += `timeout_ms = ${d.timeoutMs}\n`;
+    if (d.defaultModel) text += `default_model = ${q(d.defaultModel)}\n`;
+    if (d.lengthRanges && d.lengthRanges.length > 0) {
+      for (const r of d.lengthRanges) {
+        text += `\n[[decisions.length_ranges]]\nmax_input_tokens = ${r.maxInputTokens}\nmodel = ${q(r.model)}\n`;
+      }
+    }
+    if (d.blockerClassificationModel) text += `\n[decisions.blocker_classification]\nmodel = ${q(d.blockerClassificationModel)}\n`;
+    if (d.typedExtractModel) text += `\n[decisions.typed_extract]\nmodel = ${q(d.typedExtractModel)}\n`;
+    if (d.reportGateModel) text += `\n[decisions.report_gate]\nmodel = ${q(d.reportGateModel)}\n`;
+    if (d.tierRoutingModel) text += `\n[decisions.tier_routing]\nmodel = ${q(d.tierRoutingModel)}\n`;
+  }
   return text;
 }
 
@@ -207,7 +225,7 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
   let baseline: ReturnType<typeof prepareFixture> | undefined;
   let evidence: EvidenceBundle | undefined; let executionError: string | undefined; let reviewError: string | undefined; let reviewRaw: unknown = null;
   let reviewSkipped: string | null = "execution did not reach judge";
-  let acceptance: Record<string, unknown> = { status: "not-run" }; let review: Review | undefined; let reviewCitations: Record<string, unknown> | null = null; let diff: unknown;
+  let acceptance: Record<string, unknown> = { status: "not-run" }; let review: Review | undefined; let reviewCitations: Record<string, unknown> | null = null; let rubric: RubricReport | null = null; let rubricError: string | null = null; let diff: unknown;
   let conversation: Record<string, unknown>[] = [], events: unknown[] = [], acceptanceChecks: Record<string, unknown>[] = [], initialTools: unknown = null, termination = "startup-error";
   try {
     const jcodeHome = join(staging, "jcode-home");
@@ -255,6 +273,17 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
     const live = evidence;
     await client.close(); client = undefined;
     evidence = await collectFinalEvidence(live, jcodeHome, blueprintDir, excludedSessions);
+    if (settings.decisions && evidence) {
+      try {
+        rubric = await runTraceRubric(settings, {
+          scenario: { id: scenario.id, prompt: scenario.prompt, criteria: scenario.judge.criteria },
+          evidence,
+          acceptance,
+        });
+      } catch (error) {
+        rubricError = error instanceof Error ? error.message : String(error);
+      }
+    }
   } catch (error) { executionError ??= error instanceof Error ? error.message : String(error); }
   finally {
     if (client) { try { await client.close(); } catch (error) { executionError ??= `SDK shutdown: ${String(error)}`; } }
@@ -262,7 +291,7 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
     for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, originalEnv);
     if (baseline) { try { verifyFixture(scenario, baseline); } catch (error) { executionError ??= String(error); } }
   }
-  const result = { id: scenario.id, scenarioSource: { path: scenario.source, sha256: scenario.sourceSha256 }, execution: { status: executionError ? "error" : "completed", error: executionError ?? null, termination }, conversation, events, initialTools, acceptance, acceptanceChecks, diff, findings: evidence ? analyzeCoordination(evidence) : [], review: review ?? null, reviewCitations, reviewError: reviewError ?? null, reviewRaw, reviewSkipped, evidence: evidence ?? null, hookTrace: broker?.traces ?? [], buildProvenance };
+  const result = { id: scenario.id, scenarioSource: { path: scenario.source, sha256: scenario.sourceSha256 }, execution: { status: executionError ? "error" : "completed", error: executionError ?? null, termination }, conversation, events, initialTools, acceptance, acceptanceChecks, diff, findings: evidence ? analyzeCoordination(evidence) : [], rubric, rubricError, review: review ?? null, reviewCitations, reviewError: reviewError ?? null, reviewRaw, reviewSkipped, evidence: evidence ?? null, hookTrace: broker?.traces ?? [], buildProvenance };
   try { await writeReport(output, result, [settings.apiKey]); }
   finally { rmSync(staging, { recursive: true, force: true }); rmSync(sdkHome, { recursive: true, force: true }); }
   return result;
