@@ -6,7 +6,9 @@ description: Run and review paid real-code jcode coordinator and worker evaluati
 # Evaluate worker blueprints
 
 Use this procedure from the catalog workspace. Follow `AGENTS.md`.
-`tools/evaluator/README.md` documents formats.
+See `docs/maintainers/how-to/run-worker-evaluations.md` for run commands and
+`docs/maintainers/reference/evaluator-and-fixtures.md` for schemas, isolation,
+and fixture formats.
 
 ## Author scenarios and controls
 
@@ -73,7 +75,7 @@ network namespace and a strict configured-provider allowlist; acceptance has no
 network allowlist.
 
 Treat missing pages, unreadable sessions, ambiguous correlations, budget
-exhaustion, and invalid citations as incomplete—not clean. Verify every emitted
+exhaustion, and invalid citations as incomplete, not clean. Verify every emitted
 finding against its cited native turns before calling the report trustworthy.
 Check cited coordinator and worker evidence against the blueprint snapshots and
 scenario criteria. Unselected workers are `not exercised`; their own behavior is
@@ -87,8 +89,8 @@ improvement opportunities, and unexercised workers.
 ## 6. Review before any improvement
 
 Do not auto-apply judge suggestions. Before editing, reproduce the finding
-from its cited evidence (a paid rerun needs approval), then present the
-finding, citations, reproduction, and proposed owner to the user.
+from its cited evidence, noting that any paid rerun requires approval, then
+present the finding, citations, reproduction, and proposed owner to the user.
 
 ## 7. Re-evaluate an approved change narrowly
 

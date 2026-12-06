@@ -147,4 +147,7 @@ Full workflow: /patch-workflow.
 - /evaluate-worker-blueprints: run and review worker evaluations.
 - /author-plan: author plans for substantial work.
 - /test-hygiene: write, review, and prune tests.
-- `docs/`: feature and user documentation; `README.md`: catalog overview.
+- /diataxis-documentation: write and maintain Diátaxis documentation.
+- `docs/user/`: user tutorials, how-to guides, reference, and explanation;
+  `docs/maintainers/`: maintainer guides and evaluator reference;
+  `README.md`: catalog entry point and documentation map.
