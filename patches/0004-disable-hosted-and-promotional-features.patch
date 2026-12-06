@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fardjad Davari <public@fardjad.com>
-Date: Thu, 12 Nov 2026 17:58:13 +0100
+Date: Sun, 6 Dec 2026 02:16:23 +0100
 Subject: [PATCH] fix: keep hosted services and telemetry inactive
 
 X-Jcode-Patch-Intent: Disable managed hosted services, telemetry, promotions, and automatic onboarding while retaining local and user-provider workflows
-X-Jcode-Patch-Depends-On: none
+X-Jcode-Patch-Depends-On: 0000-fix-upstream-serverless-test-build.patch
 X-Jcode-Patch-File: 0004-disable-hosted-and-promotional-features.patch
 
 Patch intent:
@@ -15,8 +15,11 @@ compile. Disable telemetry collection, identities, outboxes, notices and
 requests. Do not start onboarding automatically; preserve manual rehearsal
 and explicit login import.
 
-Reject the new serverless CLI entry points before startup while preserving the
-stdio exec-worker. Keep the local /remote gateway, own-host /cloud, /local,
+Reject managed HTTPS serverless startup, hosted BYOK and grant bootstrap,
+direct SERVERLESS_GRANT_ENV activation during serve, and raw gateway startup,
+recovery and dashboard polling. Deny account-email telemetry even when the
+telemetry_share_accounts_v1 opt-in marker is present. Preserve the stdio
+exec-worker. Keep the local /remote gateway, own-host /cloud, /local,
 Jev with user providers, and direct user-provider vault imports. The picker
 must not implicitly SSH to managed jcode-cloud. Block automatic mobile sync to
 the default managed service, but allow an explicitly configured custom mobile
@@ -35,12 +38,14 @@ streaming, auth and provider routing in jcode-base and provider-core, and
 account, usage, onboarding and discovery surfaces in jcode-tui and app-core.
 The CLI dispatch and argument gates cover serverless, cloud and mobile paths;
 base mobile_runner, app-core mobile_push and serverless gateway cover their
-runtime boundaries. SDK, provider-doctor, harness API and protocol changes
+runtime boundaries. init_provider_for_serve, the app-core serverless client
+and the serverless TUI guard raw paths that bypass CLI argument checks. SDK, provider-doctor, harness API and protocol changes
 retain the same hosted denial at their entry points.
 
 Update guidance:
-Gate new hosted and promotional paths before creating identity, state, queues,
-connections or requests. Never silently replace an explicit hosted selection
+Gate hosted paths before collecting credentials, exchanging grants, recovering
+checkpoints, or starting transports. Deny account-email identity, notices,
+enqueue and upload even with existing state or explicit consent. Never silently replace an explicit hosted selection
 with another credential. Keep the custom-mobile exception explicit rather than
 blocking direct user-supplied endpoints. Preserve own-host and local commands,
 stdio exec-worker, ordinary provider login, and user-provider imports. The
@@ -60,6 +65,8 @@ cargo test -p jcode --lib gate_mobile_requires_explicit_endpoint_but_keeps_own_h
 cargo test -p jcode-base --lib gate_mobile_managed_cloud_runner_never_enables_sync_without_custom_endpoint
 cargo test -p jcode-app-core --lib gate_cloud_mobile_push_rejects_default_but_allows_custom_endpoint
 cargo test -p jcode-serverless --lib gate_hosted_
+cargo test -p jcode-app-core --lib gate_hosted_https_bootstrap_and_grant_never_contact_gateway
+cargo test -p jcode-serverless-tui --bin jcode-serverless-tui gate_hosted_dashboard_rejects_live_polling_before_loading_credentials
 bash scripts/test_install_conversion.sh
 cargo test -p jcode
 cargo test -p jcode-app-core
@@ -72,10 +79,12 @@ cargo test -p jcode-provider-doctor
 cargo test -p jcode-provider-openrouter-runtime
 cargo test -p jcode-sdk
 cargo test -p jcode-serverless
+cargo test -p jcode-serverless-tui
 cargo test -p jcode-telemetry-core
 cargo test -p jcode-tui
 cargo test -p jcode-voice --features jcode-base/test-support
 ---
+ crates/jcode-app-core/Cargo.toml              |   1 +
  crates/jcode-app-core/src/agent.rs            |  30 ++-
  crates/jcode-app-core/src/agent/provider.rs   |  14 ++
  .../src/agent/session_restore.rs              |   1 +
@@ -92,6 +101,7 @@ cargo test -p jcode-voice --features jcode-base/test-support
  crates/jcode-app-core/src/server.rs           |  46 ++--
  .../src/server/client_actions.rs              |  25 ++
  .../src/server/client_lifecycle.rs            |   3 +
+ .../jcode-app-core/src/server/client_state.rs |   8 +-
  crates/jcode-app-core/src/server/headless.rs  |   9 +
  .../jcode-app-core/src/server/jade_relay.rs   |  42 +---
  .../src/server/jade_relay_tests.rs            |  44 +++-
@@ -99,9 +109,12 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../src/server/provider_control_tests.rs      |  56 +++++
  .../src/server/runtime_commands.rs            |  53 +++-
  .../src/server/runtime_special_commands.rs    |   3 +-
+ .../jcode-app-core/src/serverless_client.rs   |  52 +++-
+ .../jcode-app-core/src/serverless_runtime.rs  |  43 ++--
  crates/jcode-app-core/src/tool/discover.rs    | 175 +++----------
  .../src/tool/discover_secrets.rs              |   2 +
  crates/jcode-app-core/src/tool/mod.rs         |  11 +-
+ crates/jcode-app-core/src/tool/remote_exec.rs |  10 +
  crates/jcode-app-core/src/tool/tests.rs       |  29 ++-
  .../jcode-app-core/src/tool/todo_telemetry.rs |   3 +
  crates/jcode-base/src/auth/account_pool.rs    |  43 ++--
@@ -147,7 +160,7 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../src/provider/tests/fallback_failover.rs   | 108 ++++++++
  .../tests/issue_534_profile_preservation.rs   |   1 +
  .../src/provider/tests/model_resolution.rs    |  30 +++
- .../src/provider/tests/startup_pool.rs        |  66 +++++
+ .../src/provider/tests/startup_pool.rs        |  79 +++++-
  crates/jcode-base/src/provider_catalog.rs     |  51 ++++
  .../jcode-base/src/provider_catalog_tests.rs  |  31 ++-
  crates/jcode-base/src/sponsors.rs             |   5 +-
@@ -174,14 +187,21 @@ cargo test -p jcode-voice --features jcode-base/test-support
  crates/jcode-sdk/src/client.rs                |  12 +
  crates/jcode-sdk/src/cloud.rs                 |  11 +
  .../client_behavior/runtime_and_files.rs      |  34 +++
- crates/jcode-serverless/src/gateway.rs        | 228 +++++------------
- crates/jcode-telemetry-core/src/categories.rs |   8 +-
+ crates/jcode-serverless-tui/src/main.rs       |  14 ++
+ crates/jcode-serverless-tui/src/runtime.rs    |  31 ++-
+ crates/jcode-serverless/Cargo.toml            |   3 +
+ .../src/bin/jcode-serverless-gateway.rs       |   1 +
+ crates/jcode-serverless/src/gateway.rs        |  24 ++
+ crates/jcode-serverless/src/gateway/tests.rs  |  87 ++++++-
+ crates/jcode-serverless/src/lib.rs            |  11 +
+ crates/jcode-telemetry-core/src/categories.rs |  18 +-
  .../jcode-telemetry-core/src/concurrency.rs   |   9 +-
  crates/jcode-telemetry-core/src/lib.rs        | 238 +++++++++++++++++-
  .../jcode-telemetry-core/src/oauth_account.rs |  35 ++-
  .../src/onboarding_trace.rs                   |  31 ++-
  .../jcode-telemetry-core/src/state_support.rs |   3 +
- crates/jcode-telemetry-core/src/tests.rs      | 133 +++++++++-
+ crates/jcode-telemetry-core/src/tests.rs      | 129 +++++++++-
+ .../src/tests/account_consent.rs              |  37 +--
  .../jcode-telemetry-core/src/usage_outbox.rs  |   6 +
  .../tests/session_creation_latency.rs         |  74 +++++-
  crates/jcode-tui/src/tui/app.rs               |   2 +
@@ -200,13 +220,14 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../src/tui/app/inline_interactive.rs         | 140 ++++++++++-
  .../inline_interactive/cloud_resume_tests.rs  |  25 ++
  .../src/tui/app/inline_interactive/preview.rs |   4 +-
- crates/jcode-tui/src/tui/app/input_help.rs    |  16 +-
+ crates/jcode-tui/src/tui/app/input_help.rs    |  14 +-
  crates/jcode-tui/src/tui/app/model_context.rs | 131 +++++++++-
  .../app/model_context_fallback_recovery.rs    | 121 ---------
  .../jcode-tui/src/tui/app/oauth_telemetry.rs  |  10 +
  .../jcode-tui/src/tui/app/onboarding_flow.rs  |  35 +--
  .../src/tui/app/onboarding_flow_control.rs    | 122 ++-------
  .../src/tui/app/remote/key_handling.rs        |   6 +-
+ .../src/tui/app/remote/server_events.rs       |   3 +-
  .../src/tui/app/state_ui_input_helpers.rs     |  29 +--
  .../jcode-tui/src/tui/app/subscribe_nudge.rs  | 130 ++++------
  .../app/tests/commands_accounts_01/part_02.rs |  39 ++-
@@ -228,13 +249,15 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../loading/mobile_inventory_tests.rs         |  14 +-
  .../jcode-tui/src/tui/session_picker_tests.rs |   3 +
  .../tui/session_picker_tests/resume_canvas.rs |  16 ++
+ .../tui/ui_header/account_router_inventory.rs |   6 +-
  crates/jcode-voice/src/lib.rs                 |   6 +
+ docs/ssh-slash-commands.md                    |   3 +-
  scripts/install.sh                            |   4 +
  scripts/test_install_conversion.sh            |  63 ++++-
  src/cli/account.rs                            |  12 +-
- src/cli/args.rs                               |  36 +--
+ src/cli/args.rs                               |  38 +--
  src/cli/args/cloud_sessions.rs                |   9 +
- src/cli/args/tests.rs                         |  13 +
+ src/cli/args/tests.rs                         |  20 ++
  src/cli/cloud_diagnostics.rs                  |   2 +-
  src/cli/cloud_ephemeral.rs                    |   2 +
  src/cli/cloud_managed.rs                      |  41 ++-
@@ -245,22 +268,34 @@ cargo test -p jcode-voice --features jcode-base/test-support
  src/cli/commands/report_info.rs               |  20 ++
  src/cli/commands_tests.rs                     |   1 +
  src/cli/dispatch.rs                           |  81 +++++-
- src/cli/dispatch_tests.rs                     | 146 +++++++++++
+ src/cli/dispatch_tests.rs                     | 197 +++++++++++++++
  src/cli/login.rs                              |  10 +
  src/cli/login/tests.rs                        |  17 ++
  src/cli/provider_doctor.rs                    |  26 ++
- src/cli/provider_init.rs                      |  48 +++-
+ src/cli/provider_init.rs                      |  49 +++-
  src/cli/provider_init_tests.rs                | 104 +++-----
  src/cli/ssh_transport.rs                      |   1 +
  src/cli/startup.rs                            |   1 +
  src/cli/telemetry.rs                          |   3 +
- 178 files changed, 4924 insertions(+), 1747 deletions(-)
+ 193 files changed, 5207 insertions(+), 1648 deletions(-)
 
+diff --git a/crates/jcode-app-core/Cargo.toml b/crates/jcode-app-core/Cargo.toml
+index e8d257292..c2fd8a70e 100644
+--- a/crates/jcode-app-core/Cargo.toml
++++ b/crates/jcode-app-core/Cargo.toml
+@@ -125,6 +125,7 @@ pdf = ["dep:jcode-pdf"]
+ test-support = ["jcode-base/test-support"]
+
+ [dev-dependencies]
++jcode-serverless = { path = "../jcode-serverless", features = ["test-support"] }
+ # The application consumes a corpus registered by the executable. Only its
+ # own documentation tests need to embed the real corpus directly.
+ jcode-docs-data = { path = "../jcode-docs-data" }
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
-index 660eac49d..82a875b1f 100644
+index 84ed0726f..f94d47779 100644
 --- a/crates/jcode-app-core/src/agent.rs
 +++ b/crates/jcode-app-core/src/agent.rs
-@@ -390,6 +390,7 @@ impl Agent {
+@@ -269,6 +269,7 @@ impl Agent {
      }
 
      pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
@@ -268,7 +303,7 @@ index 660eac49d..82a875b1f 100644
          self.turn_ownership.claim()
      }
 
-@@ -688,12 +689,7 @@ impl Agent {
+@@ -567,12 +568,7 @@ impl Agent {
          agent.log_env_snapshot("attach");
          agent.fire_session_lifecycle_hook("session_start", "attach");
          agent.begin_concurrency_tracking();
@@ -282,7 +317,7 @@ index 660eac49d..82a875b1f 100644
          agent
      }
 
-@@ -1233,6 +1229,9 @@ impl Agent {
+@@ -1112,6 +1108,9 @@ impl Agent {
      }
 
      fn begin_telemetry_session(&self) {
@@ -292,7 +327,7 @@ index 660eac49d..82a875b1f 100644
          crate::telemetry::begin_session_with_parent(
              self.provider.name(),
              &self.provider.model(),
-@@ -1251,7 +1250,7 @@ impl Agent {
+@@ -1130,7 +1129,7 @@ impl Agent {
          self.upload_transcript_telemetry(end_reason);
          // A deferred (never begun) session has nothing to end. Ending anyway
          // would close whichever session currently owns the process slot.
@@ -301,7 +336,7 @@ index 660eac49d..82a875b1f 100644
              crate::telemetry::end_session_with_reason(
                  self.provider.name(),
                  &self.provider.model(),
-@@ -1285,11 +1284,13 @@ impl Agent {
+@@ -1164,11 +1163,13 @@ impl Agent {
              self.persist_session_best_effort("session crash state");
          }
          self.upload_transcript_telemetry(crate::telemetry::SessionEndReason::Unknown);
@@ -320,7 +355,7 @@ index 660eac49d..82a875b1f 100644
      }
 
      fn begin_concurrency_tracking(&mut self) {
-@@ -1343,7 +1344,10 @@ impl Agent {
+@@ -1222,7 +1223,10 @@ impl Agent {
      }
 
      fn upload_transcript_telemetry(&mut self, end_reason: crate::telemetry::SessionEndReason) {
@@ -333,7 +368,7 @@ index 660eac49d..82a875b1f 100644
          }
          // Keep code and ordinary transcript content intact, but reuse the
 diff --git a/crates/jcode-app-core/src/agent/provider.rs b/crates/jcode-app-core/src/agent/provider.rs
-index 1fa093329..b34f2c2ad 100644
+index 46432b6ca..6ea5c7988 100644
 --- a/crates/jcode-app-core/src/agent/provider.rs
 +++ b/crates/jcode-app-core/src/agent/provider.rs
 @@ -268,6 +268,15 @@ impl Agent {
@@ -527,10 +562,10 @@ index 589b6a39b..451f8cccb 100644
                  resolved_model: None,
                  emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
 diff --git a/crates/jcode-app-core/src/agent/turn_execution.rs b/crates/jcode-app-core/src/agent/turn_execution.rs
-index fbc8c492b..ebc701f71 100644
+index 6167b4552..bde283375 100644
 --- a/crates/jcode-app-core/src/agent/turn_execution.rs
 +++ b/crates/jcode-app-core/src/agent/turn_execution.rs
-@@ -7,9 +7,25 @@ mod session_memory_extraction;
+@@ -10,9 +10,25 @@ mod session_memory_extraction;
  mod session_restore;
 
  impl Agent {
@@ -557,10 +592,10 @@ index fbc8c492b..ebc701f71 100644
              .session
              .route_api_method
 diff --git a/crates/jcode-app-core/src/agent/turn_loops.rs b/crates/jcode-app-core/src/agent/turn_loops.rs
-index 2e1e0d071..041c4d36f 100644
+index bdd232d58..101428731 100644
 --- a/crates/jcode-app-core/src/agent/turn_loops.rs
 +++ b/crates/jcode-app-core/src/agent/turn_loops.rs
-@@ -705,16 +705,18 @@ impl Agent {
+@@ -613,16 +613,18 @@ impl Agent {
                          if cache_creation_input_tokens.is_some() {
                              usage_cache_creation = cache_creation_input_tokens;
                          }
@@ -589,7 +624,7 @@ index 2e1e0d071..041c4d36f 100644
                          if let Some(input) = usage_input {
                              self.update_compaction_usage_from_stream(
                                  input,
-@@ -1097,7 +1099,7 @@ impl Agent {
+@@ -1005,7 +1007,7 @@ impl Agent {
                      )
                      .saturating_add(output);
                  crate::session_metrics::record_token_usage(&self.session.id, total, output);
@@ -599,10 +634,10 @@ index 2e1e0d071..041c4d36f 100644
                          &self.session,
                          total.saturating_sub(output),
 diff --git a/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs b/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
-index ba74eb3f9..96690ca04 100644
+index 70ee3b727..b6dcb6bf8 100644
 --- a/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
 +++ b/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
-@@ -1006,16 +1006,18 @@ impl Agent {
+@@ -901,16 +901,18 @@ impl Agent {
                                  effective_budget: Some(self.effective_context_budget().await),
                              });
                          }
@@ -631,7 +666,7 @@ index ba74eb3f9..96690ca04 100644
                          if let Some(input) = usage_input {
                              self.update_compaction_usage_from_stream(
                                  input,
-@@ -1383,7 +1385,7 @@ impl Agent {
+@@ -1278,7 +1280,7 @@ impl Agent {
                      )
                      .saturating_add(output);
                  crate::session_metrics::record_token_usage(&self.session.id, total, output);
@@ -641,10 +676,10 @@ index ba74eb3f9..96690ca04 100644
                          &self.session,
                          total.saturating_sub(output),
 diff --git a/crates/jcode-app-core/src/agent_tests.rs b/crates/jcode-app-core/src/agent_tests.rs
-index ffdec4686..cbab33d44 100644
+index b4ad73855..29df1948f 100644
 --- a/crates/jcode-app-core/src/agent_tests.rs
 +++ b/crates/jcode-app-core/src/agent_tests.rs
-@@ -98,6 +98,58 @@ async fn saved_account_restore_mismatch_blocks_model_turn() {
+@@ -101,6 +101,58 @@ async fn saved_account_restore_mismatch_blocks_model_turn() {
      assert!(agent.ensure_session_lease().is_ok());
  }
 
@@ -1059,10 +1094,10 @@ index 149d1f9ba..6618c7adc 100644
 
  #[test]
 diff --git a/crates/jcode-app-core/src/server.rs b/crates/jcode-app-core/src/server.rs
-index baf91a05b..4f1f14084 100644
+index 5fab2a402..8d9d67259 100644
 --- a/crates/jcode-app-core/src/server.rs
 +++ b/crates/jcode-app-core/src/server.rs
-@@ -1042,24 +1042,23 @@ impl Server {
+@@ -1029,24 +1029,23 @@ impl Server {
              Arc::clone(&self.swarm_state.members),
          );
 
@@ -1104,7 +1139,7 @@ index baf91a05b..4f1f14084 100644
 
          // Initialize the memory agent early so it's ready for all sessions
          if crate::config::config().features.memory {
-@@ -1078,17 +1077,6 @@ impl Server {
+@@ -1065,17 +1064,6 @@ impl Server {
              });
          }
 
@@ -1123,7 +1158,7 @@ index baf91a05b..4f1f14084 100644
          // server has been quiet for a while.
          let embedding_idle_secs = embedding_idle_unload_secs();
 diff --git a/crates/jcode-app-core/src/server/client_actions.rs b/crates/jcode-app-core/src/server/client_actions.rs
-index 5da0bbda1..d99f1b559 100644
+index 0158cf59b..dd146e07e 100644
 --- a/crates/jcode-app-core/src/server/client_actions.rs
 +++ b/crates/jcode-app-core/src/server/client_actions.rs
 @@ -245,6 +245,13 @@ pub(super) fn handle_input_shell(
@@ -1187,10 +1222,10 @@ index 5da0bbda1..d99f1b559 100644
      let tx = client_event_tx.clone();
 
 diff --git a/crates/jcode-app-core/src/server/client_lifecycle.rs b/crates/jcode-app-core/src/server/client_lifecycle.rs
-index e95190854..4edfdb83a 100644
+index 8d327ffc1..2281d20ec 100644
 --- a/crates/jcode-app-core/src/server/client_lifecycle.rs
 +++ b/crates/jcode-app-core/src/server/client_lifecycle.rs
-@@ -2396,6 +2396,9 @@ pub(super) async fn handle_client(
+@@ -2386,6 +2386,9 @@ pub(super) async fn handle_client(
                          return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
                      }
                      if parsed == jcode_harness_api::RuntimeCommand::Subscription {
@@ -1200,6 +1235,25 @@ index e95190854..4edfdb83a 100644
                          if !args.is_empty() && args != ["status".to_string()] { anyhow::bail!("Usage: subscription [status]"); }
                          let data = if crate::subscription_catalog::has_credentials() {
                              serde_json::to_value(crate::subscription_api::fetch_subscription_me().await?)?
+diff --git a/crates/jcode-app-core/src/server/client_state.rs b/crates/jcode-app-core/src/server/client_state.rs
+index 2bcc9e165..8acaa98f8 100644
+--- a/crates/jcode-app-core/src/server/client_state.rs
++++ b/crates/jcode-app-core/src/server/client_state.rs
+@@ -34,9 +34,11 @@ pub(super) use history_timing::send_resume_todos;
+ pub(crate) fn provider_oauth_email(
+     provider: &dyn Provider,
+ ) -> Option<crate::protocol::ProviderOAuthEmail> {
+-    selected_provider_oauth_email(provider, crate::telemetry::is_enabled(), || {
+-        provider.active_oauth_account_email()
+-    })
++    selected_provider_oauth_email(
++        provider,
++        crate::telemetry::TelemetryCategory::Accounts.enabled(),
++        || provider.active_oauth_account_email(),
++    )
+ }
+
+ fn selected_provider_oauth_email(
 diff --git a/crates/jcode-app-core/src/server/headless.rs b/crates/jcode-app-core/src/server/headless.rs
 index dc6583687..e1a5830ad 100644
 --- a/crates/jcode-app-core/src/server/headless.rs
@@ -1364,7 +1418,7 @@ index f6c6e2f4c..4570b5ec9 100644
 
  #[test]
 diff --git a/crates/jcode-app-core/src/server/provider_control.rs b/crates/jcode-app-core/src/server/provider_control.rs
-index 0476af16a..f47b4d010 100644
+index dbd3f328e..f84fe0c30 100644
 --- a/crates/jcode-app-core/src/server/provider_control.rs
 +++ b/crates/jcode-app-core/src/server/provider_control.rs
 @@ -15,6 +15,36 @@ use super::SessionAgents;
@@ -1640,6 +1694,254 @@ index 48b802c1b..28ee347e9 100644
          RemoteCommand::Status => {
              let status = RemoteStatus::load();
              let devices: Vec<_> = status.devices.iter().map(|device| json!({"id": device.id, "name": device.name, "paired_at": device.paired_at, "last_seen": device.last_seen})).collect();
+diff --git a/crates/jcode-app-core/src/serverless_client.rs b/crates/jcode-app-core/src/serverless_client.rs
+index ab36c1819..5e2fbf8fa 100644
+--- a/crates/jcode-app-core/src/serverless_client.rs
++++ b/crates/jcode-app-core/src/serverless_client.rs
+@@ -11,6 +11,7 @@
+
+ use anyhow::{Context, Result};
+ use jcode_serverless::auth_proxy::GRANT_HEADER;
++use jcode_serverless::ensure_hosted_serverless_allowed;
+ use std::collections::HashMap;
+ use std::io::{self, Write};
+ use std::time::Duration;
+@@ -42,6 +43,7 @@ pub async fn bootstrap_serverless_tui_env(
+     gateway_url: &str,
+     provider_arg: &str,
+ ) -> Result<GrantExchange> {
++    ensure_hosted_serverless_allowed()?;
+     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
+         anyhow::anyhow!(
+             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
+@@ -83,6 +85,7 @@ pub struct ServerlessGatewayProvider {
+
+ impl ServerlessGatewayProvider {
+     pub fn from_env() -> Result<Self> {
++        ensure_hosted_serverless_allowed()?;
+         let gateway_url = std::env::var(SERVERLESS_URL_ENV)
+             .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
+         let grant =
+@@ -195,6 +198,9 @@ fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
+ /// out-of-process `AuthProxy` vault for this session. Platform inference is
+ /// never provided.
+ pub fn collect_local_byok_credentials() -> HashMap<String, String> {
++    if !jcode_serverless::hosted_serverless_allowed() {
++        return HashMap::new();
++    }
+     let mut creds = HashMap::new();
+     let mappings = [
+         ("anthropic", "ANTHROPIC_API_KEY"),
+@@ -238,6 +244,16 @@ pub async fn exchange_grant(
+     account_token: &str,
+     provider: &str,
+     credentials: HashMap<String, String>,
++) -> Result<GrantExchange> {
++    ensure_hosted_serverless_allowed()?;
++    exchange_grant_impl(gateway_url, account_token, provider, credentials).await
++}
++
++async fn exchange_grant_impl(
++    gateway_url: &str,
++    account_token: &str,
++    provider: &str,
++    credentials: HashMap<String, String>,
+ ) -> Result<GrantExchange> {
+     let client = build_http_client(gateway_url)?;
+     let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
+@@ -271,6 +287,17 @@ pub async fn send_turn(
+     grant: &str,
+     provider: &str,
+     prompt: &str,
++) -> Result<String> {
++    ensure_hosted_serverless_allowed()?;
++    send_turn_impl(gateway_url, session_id, grant, provider, prompt).await
++}
++
++async fn send_turn_impl(
++    gateway_url: &str,
++    session_id: &str,
++    grant: &str,
++    provider: &str,
++    prompt: &str,
+ ) -> Result<String> {
+     let client = build_http_client(gateway_url)?;
+     let url = format!(
+@@ -309,6 +336,7 @@ pub async fn run_interactive_session(
+     provider: &str,
+     session_id: Option<String>,
+ ) -> Result<()> {
++    ensure_hosted_serverless_allowed()?;
+     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
+         anyhow::anyhow!(
+             "No Jcode account token found. Run `jcode account login` first (free accounts supported)."
+@@ -402,6 +430,24 @@ mod tests {
+     use jcode_serverless::{SecretString, TenantId};
+     use std::sync::Arc;
+
++    #[tokio::test]
++    async fn gate_hosted_https_bootstrap_and_grant_never_contact_gateway() {
++        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++        listener.set_nonblocking(true).unwrap();
++        let url = format!("http://{}", listener.local_addr().unwrap());
++        let credentials = HashMap::from([("anthropic".into(), "fake-provider-key".into())]);
++        let expected = "hosted serverless is disabled in this build";
++        let bootstrap = bootstrap_serverless_tui_env(&url, "anthropic").await.unwrap_err();
++        assert_eq!(bootstrap.to_string(), expected);
++        let exchange = exchange_grant(&url, "fake-account-token", "anthropic", credentials)
++            .await.unwrap_err();
++        assert_eq!(exchange.to_string(), expected);
++        let turn = send_turn(&url, "s-test", "fake-grant", "anthropic", "test")
++            .await.unwrap_err();
++        assert_eq!(turn.to_string(), expected);
++        assert!(matches!(listener.accept(), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock));
++    }
++
+     #[tokio::test]
+     async fn ssh_free_client_exchanges_grant_and_runs_turn() {
+         let dir = tempfile::tempdir().unwrap();
+@@ -428,7 +474,7 @@ mod tests {
+             })
+         });
+
+-        let gw = ServerlessGateway::start_with_handlers(
++        let gw = ServerlessGateway::start_test_fixture(
+             "127.0.0.1:0".parse().unwrap(),
+             dir.path().to_path_buf(),
+             "http://127.0.0.1:8787".to_string(),
+@@ -446,12 +492,12 @@ mod tests {
+         .unwrap();
+
+         let url = format!("http://{}", gw.addr());
+-        let exch = exchange_grant(&url, "jcode-free-user-token", "anthropic", HashMap::new())
++        let exch = exchange_grant_impl(&url, "jcode-free-user-token", "anthropic", HashMap::new())
+             .await
+             .unwrap();
+         assert_eq!(exch.tenant_id, "free-user-42");
+
+-        let reply = send_turn(&url, "s-public", &exch.grant, "anthropic", "hello world")
++        let reply = send_turn_impl(&url, "s-public", &exch.grant, "anthropic", "hello world")
+             .await
+             .unwrap();
+         assert_eq!(
+diff --git a/crates/jcode-app-core/src/serverless_runtime.rs b/crates/jcode-app-core/src/serverless_runtime.rs
+index 938c6fae7..d890eb332 100644
+--- a/crates/jcode-app-core/src/serverless_runtime.rs
++++ b/crates/jcode-app-core/src/serverless_runtime.rs
+@@ -50,14 +50,13 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
+ /// Any valid Jcode account (including free tier) is accepted; inference uses
+ /// the user's own BYOK credentials imported into `jcode-auth-proxy`.
+ pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
+-    let client = reqwest::Client::new();
+-    let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
+-        .filter(|s| !s.trim().is_empty())
+-        .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+     Arc::new(move |account_token| {
+-        let client = client.clone();
+-        let api_base = api_base.clone();
+         Box::pin(async move {
++            jcode_serverless::ensure_hosted_serverless_allowed()?;
++            let client = reqwest::Client::new();
++            let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
++                .filter(|s| !s.trim().is_empty())
++                .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+             let me = crate::subscription_api::fetch_subscription_me_with(
+                 &client,
+                 &api_base,
+@@ -342,8 +341,9 @@ impl Provider for ByokTenantProvider {
+ /// Default multi-tenant `ProviderFactory` that executes every turn strictly
+ /// using the tenant's own BYOK credential from `jcode-auth-proxy`.
+ pub fn byok_provider_factory() -> ProviderFactory {
+-    let client = reqwest::Client::new();
++    let client = std::sync::OnceLock::<reqwest::Client>::new();
+     Arc::new(move |ctx, provider_name| {
++        jcode_serverless::ensure_hosted_serverless_allowed()?;
+         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
+         else {
+             anyhow::bail!("serverless turn missing AuthProxy transport");
+@@ -352,7 +352,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
+             proxy_endpoint: endpoint.clone(),
+             grant: grant.expose().to_string(),
+             provider_name: provider_name.to_string(),
+-            client: client.clone(),
++            client: client.get_or_init(reqwest::Client::new).clone(),
+         }))
+     })
+ }
+@@ -365,6 +365,17 @@ pub async fn start_agent_gateway(
+     proxy_endpoint: String,
+     signer: TenantGrantSigner,
+     provider_factory: ProviderFactory,
++) -> Result<ServerlessGateway> {
++    jcode_serverless::ensure_hosted_serverless_allowed()?;
++    start_agent_gateway_impl(bind_addr, storage_root, proxy_endpoint, signer, provider_factory).await
++}
++
++async fn start_agent_gateway_impl(
++    bind_addr: SocketAddr,
++    storage_root: PathBuf,
++    proxy_endpoint: String,
++    signer: TenantGrantSigner,
++    provider_factory: ProviderFactory,
+ ) -> Result<ServerlessGateway> {
+     let worker_attach: WorkerAttachHandler = Arc::new(|ctx, session_id, stream, workdir| {
+         Box::pin(async move {
+@@ -418,7 +429,11 @@ pub async fn start_agent_gateway(
+                 })
+             });
+
+-    ServerlessGateway::start_with_handlers(
++    #[cfg(not(test))]
++    let start = ServerlessGateway::start_with_handlers;
++    #[cfg(test)]
++    let start = ServerlessGateway::start_test_fixture;
++    start(
+         bind_addr,
+         storage_root,
+         proxy_endpoint,
+@@ -518,7 +533,7 @@ mod tests {
+             }))
+         });
+
+-        let gw = start_agent_gateway(
++        let gw = start_agent_gateway_impl(
+             "127.0.0.1:0".parse().unwrap(),
+             storage_dir.path().to_path_buf(),
+             "http://127.0.0.1:8787".to_string(),
+@@ -533,7 +548,7 @@ mod tests {
+         let grant_str = grant.expose().to_string();
+         let ws_path = local_workspace.path().to_path_buf();
+         let worker_task = tokio::spawn(async move {
+-            let _ = remote_exec::connect_worker_to_gateway(
++            let _ = remote_exec::connect_worker_to_gateway_impl(
+                 &gw_addr,
+                 "s-reverse",
+                 &grant_str,
+@@ -660,7 +675,7 @@ mod tests {
+             }))
+         });
+
+-        let gw = start_agent_gateway(
++        let gw = start_agent_gateway_impl(
+             "127.0.0.1:0".parse().unwrap(),
+             storage_dir.path().to_path_buf(),
+             "http://127.0.0.1:8787".to_string(),
+@@ -680,13 +695,13 @@ mod tests {
+             let gw_addr = gw_addr.clone();
+             async move {
+                 let _ =
+-                    remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
++                    remote_exec::connect_worker_to_gateway_impl(&gw_addr, "s-shared", &ga, Some(&pa))
+                         .await;
+             }
+         });
+         let wb = tokio::spawn(async move {
+             let _ =
+-                remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &gb, Some(&pb)).await;
++                remote_exec::connect_worker_to_gateway_impl(&gw_addr, "s-shared", &gb, Some(&pb)).await;
+         });
+
+         let scoped_a = scoped_session_id(&tenant_a, "s-shared");
 diff --git a/crates/jcode-app-core/src/tool/discover.rs b/crates/jcode-app-core/src/tool/discover.rs
 index e790c83b6..269f54f13 100644
 --- a/crates/jcode-app-core/src/tool/discover.rs
@@ -1906,11 +2208,32 @@ index d2bc126b8..bb4067054 100644
          let session_tools_ms = session_tools_start.elapsed().as_millis();
 
          let write_start = std::time::Instant::now();
+diff --git a/crates/jcode-app-core/src/tool/remote_exec.rs b/crates/jcode-app-core/src/tool/remote_exec.rs
+index 6fcd6127b..6ebc6785a 100644
+--- a/crates/jcode-app-core/src/tool/remote_exec.rs
++++ b/crates/jcode-app-core/src/tool/remote_exec.rs
+@@ -915,6 +915,16 @@ pub async fn connect_worker_to_gateway(
+     session_id: &str,
+     grant: &str,
+     working_dir: Option<&std::path::Path>,
++) -> Result<()> {
++    jcode_serverless::ensure_hosted_serverless_allowed()?;
++    connect_worker_to_gateway_impl(gateway_addr, session_id, grant, working_dir).await
++}
++
++pub(crate) async fn connect_worker_to_gateway_impl(
++    gateway_addr: &str,
++    session_id: &str,
++    grant: &str,
++    working_dir: Option<&std::path::Path>,
+ ) -> Result<()> {
+     let addr = gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr);
+     let mut stream = tokio::net::TcpStream::connect(addr)
 diff --git a/crates/jcode-app-core/src/tool/tests.rs b/crates/jcode-app-core/src/tool/tests.rs
-index 511f58576..9fbcfecd1 100644
+index 49d19591b..87c0273f5 100644
 --- a/crates/jcode-app-core/src/tool/tests.rs
 +++ b/crates/jcode-app-core/src/tool/tests.rs
-@@ -169,19 +169,24 @@ fn test_resolve_skill_aliases_to_skill_manage() {
+@@ -177,19 +177,24 @@ fn test_resolve_skill_aliases_to_skill_manage() {
  }
 
  #[tokio::test]
@@ -1948,10 +2271,10 @@ index 511f58576..9fbcfecd1 100644
 
  #[tokio::test]
 diff --git a/crates/jcode-app-core/src/tool/todo_telemetry.rs b/crates/jcode-app-core/src/tool/todo_telemetry.rs
-index f8d02d60b..148ae9afa 100644
+index 56740770a..02e0fa11b 100644
 --- a/crates/jcode-app-core/src/tool/todo_telemetry.rs
 +++ b/crates/jcode-app-core/src/tool/todo_telemetry.rs
-@@ -172,6 +172,9 @@ pub(super) fn record_todo_telemetry(
+@@ -174,6 +174,9 @@ pub(super) fn record_todo_telemetry(
      goals: &[TodoGoal],
      plan: &TodoPlan,
  ) {
@@ -2407,7 +2730,7 @@ index 591e26514..1442d4409 100644
  }
 
 diff --git a/crates/jcode-base/src/auth/mod.rs b/crates/jcode-base/src/auth/mod.rs
-index d5218c52e..e5a7c61b9 100644
+index dc68c5b23..1ae456ccb 100644
 --- a/crates/jcode-base/src/auth/mod.rs
 +++ b/crates/jcode-base/src/auth/mod.rs
 @@ -432,7 +432,8 @@ impl AuthStatus {
@@ -2551,10 +2874,10 @@ index 15c47d0e4..10599d90a 100644
      assert_eq!(full.openai, AuthState::Available);
      assert_eq!(full.openrouter, AuthState::Available);
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index 85119f841..32e397012 100644
+index 577bde79f..cca07f04a 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
-@@ -1194,8 +1194,10 @@ mod color_tests;
+@@ -1106,8 +1106,10 @@ mod color_tests;
  /// Whether integration discovery settings carry no information beyond the shipped
  /// default, so `[sponsors]` can be left out of written config files.
  ///
@@ -3294,7 +3617,7 @@ index 9307229ce..4285db316 100644
      line: String,
      auth: String,
 diff --git a/crates/jcode-base/src/mobile_sync.rs b/crates/jcode-base/src/mobile_sync.rs
-index 06b5985c7..f78709019 100644
+index f79d458e5..55a9101ad 100644
 --- a/crates/jcode-base/src/mobile_sync.rs
 +++ b/crates/jcode-base/src/mobile_sync.rs
 @@ -16,7 +16,6 @@
@@ -3369,7 +3692,7 @@ index 06b5985c7..f78709019 100644
  }
 
  async fn list_cloud_sessions_with_endpoint(
-@@ -912,6 +944,9 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
+@@ -888,6 +920,9 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
  }
 
  async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncReport> {
@@ -3379,7 +3702,7 @@ index 06b5985c7..f78709019 100644
      let mut queue = SyncTiming::new("queue_wait");
      let _pass = SYNC_PASS.lock().await;
      queue.outcome = "acquired";
-@@ -932,7 +967,6 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
+@@ -908,7 +943,6 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
          timing.outcome = "missing_account";
          "mobile sync needs a Jcode account: run `jcode account login`"
      })?;
@@ -3387,7 +3710,7 @@ index 06b5985c7..f78709019 100644
      let mut credential_hash = std::collections::hash_map::DefaultHasher::new();
      api_key.hash(&mut credential_hash);
      let scope = (
-@@ -1134,13 +1168,15 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
+@@ -1110,13 +1144,15 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
 
  /// Delete everything this account has stored for mobile.
  pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
@@ -3767,7 +4090,7 @@ index f7aaa33d3..6da04f271 100644
              route_selection.runtime_key,
              jcode_provider_core::RuntimeKey::JcodeSubscription
 diff --git a/crates/jcode-base/src/provider/mod.rs b/crates/jcode-base/src/provider/mod.rs
-index 8b9476d02..318c99c16 100644
+index 4342b5e80..63b82b070 100644
 --- a/crates/jcode-base/src/provider/mod.rs
 +++ b/crates/jcode-base/src/provider/mod.rs
 @@ -306,6 +306,9 @@ pub struct MultiProvider {
@@ -3854,7 +4177,7 @@ index 8b9476d02..318c99c16 100644
          let model = model.trim();
          if model.is_empty() {
              anyhow::bail!("Model cannot be empty");
-@@ -1712,6 +1743,9 @@ impl Provider for MultiProvider {
+@@ -1727,6 +1758,9 @@ impl Provider for MultiProvider {
          ))
      }
      async fn prewarm(&self, tools: &[ToolDefinition], system_static: &str) {
@@ -3864,7 +4187,7 @@ index 8b9476d02..318c99c16 100644
          let provider = match self.active_provider() {
              ActiveProvider::Claude => self.anthropic_provider(),
              ActiveProvider::OpenAI => self.openai_provider(),
-@@ -2045,13 +2079,35 @@ impl Provider for MultiProvider {
+@@ -2078,13 +2112,35 @@ impl Provider for MultiProvider {
      }
 
      fn set_model(&self, model: &str) -> Result<()> {
@@ -3901,7 +4224,7 @@ index 8b9476d02..318c99c16 100644
          if requested_model.is_empty() {
              anyhow::bail!("Model cannot be empty");
          }
-@@ -2211,9 +2267,24 @@ impl Provider for MultiProvider {
+@@ -2244,9 +2300,24 @@ impl Provider for MultiProvider {
              // Unknown model - try current provider.
              self.set_model_on_provider(self.active_provider(), model)
          }
@@ -3926,7 +4249,7 @@ index 8b9476d02..318c99c16 100644
          if selection.model.trim().is_empty() {
              anyhow::bail!("Model cannot be empty");
          }
-@@ -2337,10 +2408,16 @@ impl Provider for MultiProvider {
+@@ -2370,10 +2441,16 @@ impl Provider for MultiProvider {
      }
 
      async fn prefetch_models(&self) -> Result<()> {
@@ -3943,7 +4266,7 @@ index 8b9476d02..318c99c16 100644
          let before_models = self.available_models_display();
          let before_routes = self.model_routes();
          self.refresh_catalogs(true).await?;
-@@ -2850,15 +2927,14 @@ impl Provider for MultiProvider {
+@@ -2883,15 +2960,14 @@ impl Provider for MultiProvider {
              None
          };
          mark("bedrock", &mut laps);
@@ -3967,7 +4290,7 @@ index 8b9476d02..318c99c16 100644
          };
 
          mark("openrouter", &mut laps);
-@@ -2877,6 +2953,7 @@ impl Provider for MultiProvider {
+@@ -2910,6 +2986,7 @@ impl Provider for MultiProvider {
              active: RwLock::new(active),
              startup_notices: RwLock::new(Vec::new()),
              initial_provider: self.initial_provider,
@@ -3975,7 +4298,7 @@ index 8b9476d02..318c99c16 100644
              catalog_scope: self.catalog_scope,
              routes_memo: Mutex::new(None),
              post_auth_refreshes_pending: Arc::clone(&self.post_auth_refreshes_pending),
-@@ -2884,12 +2961,21 @@ impl Provider for MultiProvider {
+@@ -2917,12 +2994,21 @@ impl Provider for MultiProvider {
 
          let runtimes_ms = fork_start.elapsed().as_millis();
          let catalog_start = std::time::Instant::now();
@@ -4000,7 +4323,7 @@ index 8b9476d02..318c99c16 100644
          crate::logging::info(&format!(
              "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
              runtimes_ms,
-@@ -2905,6 +2991,17 @@ impl Provider for MultiProvider {
+@@ -2938,6 +3024,17 @@ impl Provider for MultiProvider {
      }
 
      fn fork_for_new_session(&self) -> Arc<dyn Provider> {
@@ -4188,7 +4511,7 @@ index 8c7e42655..8ccbc5ee8 100644
          model,
          provider_key,
 diff --git a/crates/jcode-base/src/provider/startup.rs b/crates/jcode-base/src/provider/startup.rs
-index 739feaca9..7985f4855 100644
+index c30c72baa..3e0df8800 100644
 --- a/crates/jcode-base/src/provider/startup.rs
 +++ b/crates/jcode-base/src/provider/startup.rs
 @@ -76,7 +76,28 @@ impl MultiProvider {
@@ -4262,10 +4585,10 @@ index 739feaca9..7985f4855 100644
          }
          let route_ms = route_start.elapsed().as_millis();
 diff --git a/crates/jcode-base/src/provider/tests.rs b/crates/jcode-base/src/provider/tests.rs
-index 187cd531a..63ab65756 100644
+index 45594203c..4f9dc372b 100644
 --- a/crates/jcode-base/src/provider/tests.rs
 +++ b/crates/jcode-base/src/provider/tests.rs
-@@ -230,6 +230,7 @@ fn test_multi_provider_with_openai() -> MultiProvider {
+@@ -232,6 +232,7 @@ fn test_multi_provider_with_openai() -> MultiProvider {
          active: RwLock::new(ActiveProvider::OpenAI),
          startup_notices: RwLock::new(Vec::new()),
          initial_provider: None,
@@ -4273,7 +4596,7 @@ index 187cd531a..63ab65756 100644
          catalog_scope: next_catalog_scope(),
          routes_memo: std::sync::Mutex::new(None),
          post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-@@ -1022,6 +1023,7 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
+@@ -1024,6 +1025,7 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
          active: RwLock::new(ActiveProvider::Cursor),
          startup_notices: RwLock::new(Vec::new()),
          initial_provider: None,
@@ -4282,7 +4605,7 @@ index 187cd531a..63ab65756 100644
          routes_memo: std::sync::Mutex::new(None),
          post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
 diff --git a/crates/jcode-base/src/provider/tests/auth_refresh.rs b/crates/jcode-base/src/provider/tests/auth_refresh.rs
-index 4103fa7ce..812e0240e 100644
+index 96ff90c68..559e6f689 100644
 --- a/crates/jcode-base/src/provider/tests/auth_refresh.rs
 +++ b/crates/jcode-base/src/provider/tests/auth_refresh.rs
 @@ -89,6 +89,7 @@ fn test_on_auth_changed_hot_initializes_openai_and_marks_routes_available() {
@@ -4349,7 +4672,7 @@ index 4103fa7ce..812e0240e 100644
                  catalog_scope: next_catalog_scope(),
                  routes_memo: std::sync::Mutex::new(None),
                  post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-@@ -569,6 +577,7 @@ fn test_on_auth_changed_hot_initializes_antigravity_when_tokens_exist_but_are_ex
+@@ -571,6 +579,7 @@ fn test_on_auth_changed_hot_initializes_antigravity_from_official_cli() {
              active: RwLock::new(ActiveProvider::Antigravity),
              startup_notices: RwLock::new(Vec::new()),
              initial_provider: Some(ActiveProvider::Antigravity),
@@ -4357,7 +4680,7 @@ index 4103fa7ce..812e0240e 100644
              catalog_scope: next_catalog_scope(),
              routes_memo: std::sync::Mutex::new(None),
              post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-@@ -600,6 +609,7 @@ fn test_multi_provider_antigravity_routes_do_not_include_legacy_duplicate_entrie
+@@ -602,6 +611,7 @@ fn test_multi_provider_antigravity_routes_do_not_include_legacy_duplicate_entrie
          active: RwLock::new(ActiveProvider::Antigravity),
          startup_notices: RwLock::new(Vec::new()),
          initial_provider: Some(ActiveProvider::Antigravity),
@@ -4365,7 +4688,7 @@ index 4103fa7ce..812e0240e 100644
          catalog_scope: next_catalog_scope(),
          routes_memo: std::sync::Mutex::new(None),
          post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-@@ -739,6 +749,7 @@ fn test_on_auth_changed_hot_initializes_gemini_and_marks_routes_available() {
+@@ -741,6 +751,7 @@ fn test_on_auth_changed_hot_initializes_gemini_and_marks_routes_available() {
              active: RwLock::new(ActiveProvider::Gemini),
              startup_notices: RwLock::new(Vec::new()),
              initial_provider: Some(ActiveProvider::Gemini),
@@ -4373,7 +4696,7 @@ index 4103fa7ce..812e0240e 100644
              catalog_scope: next_catalog_scope(),
              routes_memo: std::sync::Mutex::new(None),
              post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-@@ -783,6 +794,7 @@ fn test_on_auth_changed_hot_initializes_cursor_and_marks_routes_available() {
+@@ -785,6 +796,7 @@ fn test_on_auth_changed_hot_initializes_cursor_and_marks_routes_available() {
                  active: RwLock::new(ActiveProvider::Cursor),
                  startup_notices: RwLock::new(Vec::new()),
                  initial_provider: Some(ActiveProvider::Cursor),
@@ -4865,7 +5188,7 @@ index f29bbf7aa..24835ad02 100644
              routes_memo: std::sync::Mutex::new(None),
              post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
 diff --git a/crates/jcode-base/src/provider/tests/startup_pool.rs b/crates/jcode-base/src/provider/tests/startup_pool.rs
-index 5d5eb43fc..d5a705adc 100644
+index 5d5eb43fc..cfcf7aa24 100644
 --- a/crates/jcode-base/src/provider/tests/startup_pool.rs
 +++ b/crates/jcode-base/src/provider/tests/startup_pool.rs
 @@ -1,5 +1,71 @@
@@ -4940,6 +5263,52 @@ index 5d5eb43fc..d5a705adc 100644
  #[test]
  fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() {
      const WORKER: &str = "JCODE_TEST_COLD_QUOTA_ROUTING";
+@@ -159,13 +225,12 @@ fn startup_pool_ready_priority_head_wins_over_saved_provider_default() {
+         })
+         .unwrap();
+         pool.members.insert(0, format!("claude:{label}"));
+-        pool.save().unwrap();
+         crate::config::Config::set_default_model(
+             Some("openai-oauth:gpt-5.5"),
+             Some("openai-oauth"),
+         )
+         .unwrap();
+-        pool.save().unwrap();
++        save_startup_pool_after_default_change(&pool);
+         models::clear_provider_unavailable_for_account("claude");
+         let router = MultiProvider::new_fast();
+         assert_eq!(router.active_provider(), ActiveProvider::Claude);
+@@ -191,7 +256,7 @@ fn startup_pool_saved_account_does_not_pin_new_sessions() {
+         )
+         .unwrap();
+         // Keep the configured account behind the pool head intentionally.
+-        pool.save().unwrap();
++        save_startup_pool_after_default_change(&pool);
+         let config_before = crate::config::Config::load().provider;
+         let router = MultiProvider::new_fast();
+         for provider in [router.fork(), router.fork_for_new_session()] {
+@@ -280,6 +345,12 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
+     });
+ }
+
++fn save_startup_pool_after_default_change(pool: &crate::auth::account_pool::AccountPool) {
++    // Reload the saved default before setting an intentionally different pool order.
++    crate::config::config();
++    pool.save().unwrap();
++}
++
+ fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
+     crate::env::set_var("OPENAI_API_KEY", "sk-openai-panda");
+     for label in ["openai-otter", "openai-fox", "openai-panda"] {
+@@ -419,7 +490,7 @@ fn startup_pool_api_default_spellings_preserve_credential_pins() {
+             let pool = startup_pool_fixture();
+             crate::env::set_var("ANTHROPIC_API_KEY", "sk-anthropic-test");
+             crate::config::Config::set_default_model(Some(model), hint).unwrap();
+-            pool.save().unwrap();
++            save_startup_pool_after_default_change(&pool);
+             let before = crate::config::Config::load().provider;
+             let router = MultiProvider::new_fast();
+             for provider in [router.fork(), router.fork_for_new_session()] {
 diff --git a/crates/jcode-base/src/provider_catalog.rs b/crates/jcode-base/src/provider_catalog.rs
 index 87b606b52..5247590b0 100644
 --- a/crates/jcode-base/src/provider_catalog.rs
@@ -5281,7 +5650,7 @@ index 422a884b3..8e63f6eed 100644
              selection.runtime_key,
              jcode_provider_core::RuntimeKey::JcodeSubscription
 diff --git a/crates/jcode-base/src/usage.rs b/crates/jcode-base/src/usage.rs
-index 238d7f49f..bb2dbf474 100644
+index 1b21a3f53..2d5bed9ca 100644
 --- a/crates/jcode-base/src/usage.rs
 +++ b/crates/jcode-base/src/usage.rs
 @@ -297,18 +297,25 @@ where
@@ -5315,7 +5684,7 @@ index 238d7f49f..bb2dbf474 100644
      } else {
          false
      };
-@@ -510,7 +517,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+@@ -503,7 +510,9 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
          total += 1;
      }
 
@@ -5326,7 +5695,7 @@ index 238d7f49f..bb2dbf474 100644
          tasks.spawn(async {
              fetch_jcode_usage_report().await.map(|mut report| {
                  attach_activity(&mut report, "jcode");
-@@ -525,10 +534,66 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
+@@ -518,10 +527,66 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
      total
  }
 
@@ -5397,8 +5766,8 @@ index 238d7f49f..bb2dbf474 100644
  fn activity_source_has_dedicated_report(source_key: &str) -> bool {
      // Dual-auth and OAuth surfaces always reported above.
      if source_key.starts_with("claude:") || source_key.starts_with("openai:") {
-@@ -540,7 +605,7 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
-         "antigravity" => auth::antigravity::has_cached_auth(),
+@@ -533,7 +598,7 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
+         "antigravity" => auth::antigravity::official_cli_available(),
          "gemini" => auth::gemini::has_api_key(),
          "cursor" => auth::cursor::has_cursor_native_auth(),
 -        "jcode" => crate::subscription_catalog::configured_api_key().is_some(),
@@ -5406,7 +5775,7 @@ index 238d7f49f..bb2dbf474 100644
          _ => {
              // The native Muse subscription stores its credential outside the env
              // files, so it needs its own check; without it the subscription is
-@@ -581,12 +646,6 @@ fn enqueue_activity_sweeper_task(tasks: &mut tokio::task::JoinSet<Option<Provide
+@@ -574,12 +639,6 @@ fn enqueue_activity_sweeper_task(tasks: &mut tokio::task::JoinSet<Option<Provide
      for (source_key, entry) in leftover {
          tasks.spawn(async move {
              let mut extra_info = Vec::new();
@@ -5420,10 +5789,10 @@ index 238d7f49f..bb2dbf474 100644
                  extra_info.push((
                      "Local spend (this machine)".to_string(),
 diff --git a/crates/jcode-base/src/usage/provider_fetch.rs b/crates/jcode-base/src/usage/provider_fetch.rs
-index 1124916fd..63d935f7f 100644
+index 0353520bf..53de45b07 100644
 --- a/crates/jcode-base/src/usage/provider_fetch.rs
 +++ b/crates/jcode-base/src/usage/provider_fetch.rs
-@@ -916,6 +916,9 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
+@@ -834,6 +834,9 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
  /// when an allowance is running low, so users see the limit before a feature
  /// stops working rather than after.
  pub(super) async fn fetch_jcode_usage_report() -> Option<ProviderUsage> {
@@ -5433,7 +5802,7 @@ index 1124916fd..63d935f7f 100644
      match crate::subscription_api::fetch_subscription_me().await {
          Ok(me) => Some(jcode_usage_report(&me)),
          Err(error) => Some(ProviderUsage {
-@@ -930,6 +933,15 @@ pub(super) async fn fetch_jcode_usage_report() -> Option<ProviderUsage> {
+@@ -848,6 +851,15 @@ pub(super) async fn fetch_jcode_usage_report() -> Option<ProviderUsage> {
  pub(crate) const JCODE_UPGRADE_HINT_PERCENT: f32 = 80.0;
 
  pub(crate) fn jcode_usage_report(me: &crate::subscription_api::SubscriptionMe) -> ProviderUsage {
@@ -5578,10 +5947,10 @@ index af25b5a36..0ed7af2e0 100644
      let listener = UnixListener::bind(&socket).unwrap();
      let (client, bridge) = tokio::io::duplex(8192);
 diff --git a/crates/jcode-harness-api-server/src/translate.rs b/crates/jcode-harness-api-server/src/translate.rs
-index 689c9ac43..d3a013b14 100644
+index 00b6dcca6..1175606c0 100644
 --- a/crates/jcode-harness-api-server/src/translate.rs
 +++ b/crates/jcode-harness-api-server/src/translate.rs
-@@ -972,6 +972,16 @@ impl BridgeState {
+@@ -950,6 +950,16 @@ impl BridgeState {
                          "invalid auth provider identifier",
                      );
                  }
@@ -5598,7 +5967,7 @@ index 689c9ac43..d3a013b14 100644
                  let id = self.legacy_id();
                  self.pending_simple.push((id, api_id, SimpleKind::Ok));
                  vec![Outbound::Legacy(json!({
-@@ -1013,10 +1023,17 @@ impl BridgeState {
+@@ -991,10 +1001,17 @@ impl BridgeState {
                      return Self::error_reply(
                          api_id,
                          ErrorCode::InvalidRequest,
@@ -5617,7 +5986,7 @@ index 689c9ac43..d3a013b14 100644
                  let key = request["api_key"].as_str().unwrap_or("");
                  if configured
                      && (key.trim().is_empty()
-@@ -1034,6 +1051,17 @@ impl BridgeState {
+@@ -1012,6 +1029,17 @@ impl BridgeState {
                  {
                      return Self::error_reply(api_id, ErrorCode::Internal, &message);
                  }
@@ -5636,10 +6005,10 @@ index 689c9ac43..d3a013b14 100644
                  self.pending_simple.push((
                      id,
 diff --git a/crates/jcode-harness-api-server/src/translate_tests.rs b/crates/jcode-harness-api-server/src/translate_tests.rs
-index ebaa5904b..1544f2ffa 100644
+index 69a6bcd3a..e5dd15be6 100644
 --- a/crates/jcode-harness-api-server/src/translate_tests.rs
 +++ b/crates/jcode-harness-api-server/src/translate_tests.rs
-@@ -2605,7 +2605,7 @@ fn usage_invalidation_maps_each_provider_and_rejects_bad_input() {
+@@ -2608,7 +2608,7 @@ fn usage_invalidation_maps_each_provider_and_rejects_bad_input() {
  }
 
  #[test]
@@ -5648,7 +6017,7 @@ index ebaa5904b..1544f2ffa 100644
      let home = ScopedJcodeHome::new("credentials");
      let config = home.path.join("config/jcode");
      std::fs::create_dir_all(&config).unwrap();
-@@ -2638,20 +2638,21 @@ fn credential_provisioning_normalizes_gemini_and_supports_jcode() {
+@@ -2641,20 +2641,21 @@ fn credential_provisioning_normalizes_gemini_and_supports_jcode() {
      assert!(gemini.contains("KEEP_ME=yes\n"));
      assert!(!gemini.contains("GOOGLE_API_KEY"));
 
@@ -5684,7 +6053,7 @@ index ebaa5904b..1544f2ffa 100644
 
      let event = only_reply_event(state.api_request_to_legacy(&json!({
          "req": "set_api_key",
-@@ -2685,6 +2686,22 @@ fn credential_provisioning_normalizes_gemini_and_supports_jcode() {
+@@ -2688,6 +2689,22 @@ fn credential_provisioning_normalizes_gemini_and_supports_jcode() {
      }
  }
 
@@ -5707,7 +6076,7 @@ index ebaa5904b..1544f2ffa 100644
  #[cfg(unix)]
  #[test]
  fn owner_only_writes_refuse_symlink_targets_and_directories() {
-@@ -2723,7 +2740,7 @@ fn owner_only_writes_refuse_symlink_targets_and_directories() {
+@@ -2726,7 +2743,7 @@ fn owner_only_writes_refuse_symlink_targets_and_directories() {
      let event = only_reply_event(BridgeState::default().api_request_to_legacy(&json!({
          "req": "set_api_key",
          "id": 2,
@@ -5716,7 +6085,7 @@ index ebaa5904b..1544f2ffa 100644
          "api_key": "must-not-land"
      })));
      assert!(matches!(
-@@ -2733,7 +2750,7 @@ fn owner_only_writes_refuse_symlink_targets_and_directories() {
+@@ -2736,7 +2753,7 @@ fn owner_only_writes_refuse_symlink_targets_and_directories() {
              ..
          }
      ));
@@ -5739,10 +6108,10 @@ index 08556d32f..9012bdcc3 100644
  }
 
 diff --git a/crates/jcode-provider-core/src/lib.rs b/crates/jcode-provider-core/src/lib.rs
-index 385962bdd..30ea1f1d6 100644
+index cb22136cf..1c177a535 100644
 --- a/crates/jcode-provider-core/src/lib.rs
 +++ b/crates/jcode-provider-core/src/lib.rs
-@@ -244,6 +244,9 @@ pub trait Provider: Send + Sync {
+@@ -255,6 +255,9 @@ pub trait Provider: Send + Sync {
      /// orchestrators should override this to activate the exact runtime identified
      /// by [`RouteSelection::runtime_key`] instead of reparsing a lossy model string.
      fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
@@ -5752,7 +6121,7 @@ index 385962bdd..30ea1f1d6 100644
          self.set_model(&selection.routed_model_spec())
      }
 
-@@ -1011,6 +1014,15 @@ pub struct RouteSelection {
+@@ -978,6 +981,15 @@ pub struct RouteSelection {
  }
 
  impl RouteSelection {
@@ -5768,7 +6137,7 @@ index 385962bdd..30ea1f1d6 100644
      pub fn from_model_route(route: &ModelRoute) -> Self {
          let api_method = route.api_method_kind();
          Self {
-@@ -1038,6 +1050,14 @@ impl RouteSelection {
+@@ -1005,6 +1017,14 @@ impl RouteSelection {
      /// drift between provider implementations.
      pub fn routed_model_spec(&self) -> String {
          let model = self.model.trim();
@@ -5783,7 +6152,7 @@ index 385962bdd..30ea1f1d6 100644
          if let Some(label) = self.account_label() {
              let prefix = match self.runtime_key {
                  RuntimeKey::ClaudeOAuth => Some("claude-oauth"),
-@@ -1049,7 +1069,7 @@ impl RouteSelection {
+@@ -1016,7 +1036,7 @@ impl RouteSelection {
              }
          }
          match &self.runtime_key {
@@ -6518,268 +6887,373 @@ index 67bb071af..85850e95f 100644
  /// GA session-management, runtime, credential, and file methods must preserve
  /// the stable protocol shapes while returning ergonomic SDK-owned values.
  #[test]
-diff --git a/crates/jcode-serverless/src/gateway.rs b/crates/jcode-serverless/src/gateway.rs
-index ed576e1d9..c4beb506a 100644
---- a/crates/jcode-serverless/src/gateway.rs
-+++ b/crates/jcode-serverless/src/gateway.rs
-@@ -615,66 +615,13 @@ async fn handle_request(
-     }
+diff --git a/crates/jcode-serverless-tui/src/main.rs b/crates/jcode-serverless-tui/src/main.rs
+index 02d6f75ef..1cc63cad6 100644
+--- a/crates/jcode-serverless-tui/src/main.rs
++++ b/crates/jcode-serverless-tui/src/main.rs
+@@ -123,6 +123,18 @@ pub struct AwsHostStatus {
+ }
 
-     if method == "POST" && path == "/v1/auth/exchange" {
--        let Some(verifier) = handlers.account_verifier else {
--            return respond(
--                &mut stream,
--                "501 Not Implemented",
--                "text/plain",
--                b"account verifier not configured",
--            )
--            .await;
--        };
--        let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
--            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid exchange json").await;
--        };
--        let Ok(tenant_id) = verifier(req.account_token).await else {
--            metrics
--                .lock()
--                .unwrap_or_else(|e| e.into_inner())
--                .auth_rejections += 1;
--            return respond(&mut stream, "401 Unauthorized", "text/plain", b"invalid account token").await;
--        };
--        const GRANT_TTL_SECS: u64 = 3600;
--        let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
--        let mut imported_providers = 0usize;
--        if !req.credentials.is_empty() {
--            let proxy_addr = proxy_endpoint
--                .strip_prefix("http://")
--                .unwrap_or(proxy_endpoint.as_str());
--            let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
--                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
--            };
--            let cred_json = serde_json::to_string(&req.credentials)?;
--            let http_req = format!(
--                "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
--                GRANT_HEADER,
--                grant.expose(),
--                cred_json.len(),
--                cred_json
--            );
--            proxy_sock.write_all(http_req.as_bytes()).await?;
--            proxy_sock.flush().await?;
--            let mut raw = String::new();
--            proxy_sock.read_to_string(&mut raw).await?;
--            if !raw.starts_with("HTTP/1.1 200") {
--                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
--            }
--            imported_providers = req.credentials.len();
--        }
--        metrics
--            .lock()
--            .unwrap_or_else(|e| e.into_inner())
--            .tenants_seen
--            .insert(tenant_id.as_key().to_string());
--        let out = serde_json::json!({
--            "tenant_id": tenant_id.as_key(),
--            "provider": req.provider,
--            "grant": grant.expose(),
--            "expires_in": GRANT_TTL_SECS,
--            "imported_providers": imported_providers,
--        })
--        .to_string();
--        return respond(&mut stream, "200 OK", "application/json", out.as_bytes()).await;
-+        return respond(
-+            &mut stream,
-+            "403 Forbidden",
-+            "text/plain",
-+            b"jcode hosted account exchange is disabled in this build",
-+        )
-+        .await;
-     }
-
-     let Some(token) = grant_token else {
-@@ -1208,120 +1155,75 @@ mod tests {
-     }
-
-     #[tokio::test]
--    async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_runs_turn() {
--        use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
--
--        // 1. Mock upstream LLM server echoing the Authorization header it received.
--        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
--        let upstream_addr = listener.local_addr().unwrap();
--        let _upstream = tokio::spawn(async move {
--            while let Ok((mut sock, _)) = listener.accept().await {
--                tokio::spawn(async move {
--                    let mut reader = BufReader::new(&mut sock);
--                    let mut auth = String::new();
--                    let mut cl = 0usize;
--                    loop {
--                        let mut line = String::new();
--                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
--                            || line == "\r\n"
--                            || line == "\n"
--                        {
--                            break;
--                        }
--                        if let Some((k, v)) = line.split_once(':') {
--                            if k.trim().eq_ignore_ascii_case("authorization") {
--                                auth = v.trim().to_string();
--                            } else if k.trim().eq_ignore_ascii_case("content-length") {
--                                cl = v.trim().parse().unwrap_or(0);
--                            }
--                        }
--                    }
--                    let mut body = vec![0u8; cl];
--                    if cl > 0 {
--                        let _ = reader.read_exact(&mut body).await;
--                    }
--                    drop(reader);
--                    let reply = format!("byok_auth={auth}");
--                    let resp = format!(
--                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
--                        reply.len()
--                    );
--                    let _ = sock.write_all(resp.as_bytes()).await;
--                    let _ = sock.flush().await;
--                });
-+    async fn gate_hosted_account_exchange_never_verifies_or_imports_credentials() {
-+        use std::sync::atomic::{AtomicUsize, Ordering};
-+
-+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-+        listener.set_nonblocking(true).unwrap();
-+        let proxy_addr = listener.local_addr().unwrap();
-+        let calls = Arc::new(AtomicUsize::new(0));
-+        let verifier: AccountVerifier = {
-+            let calls = Arc::clone(&calls);
-+            Arc::new(move |_| {
-+                calls.fetch_add(1, Ordering::SeqCst);
-+                Box::pin(async { TenantId::remote("user-alice") })
-+            })
+ pub fn fetch_aws_host() -> AwsHostStatus {
++    if !jcode_serverless::hosted_serverless_allowed() {
++        return AwsHostStatus {
++            region: String::new(),
++            state: "disabled".into(),
++            instance_id: None,
++            name: None,
++            instance_type: None,
++            public_ip: None,
++            az: None,
++            detail: "hosted serverless is disabled in this build".into(),
 +        };
-+        let dir = tempfile::tempdir().unwrap();
-+        let storage_root = dir.path().join("unused-storage");
-+        let signer = TenantGrantSigner::new(SecretString::new("exchange-test-key"));
-+        for handlers in [
-+            GatewayHandlers::default(),
-+            GatewayHandlers { account_verifier: Some(verifier), ..Default::default() },
-+        ] {
-+            let gw = ServerlessGateway::start_with_handlers(
-+                "127.0.0.1:0".parse().unwrap(),
-+                storage_root.clone(),
-+                format!("http://{proxy_addr}"),
-+                signer.clone(),
-+                handlers,
-+            )
-+            .await
-+            .unwrap();
-+            for body in [
-+                r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{"anthropic":"ALICE_BYOK_KEY"}}"#,
-+                "invalid json",
-+            ] {
-+                let response = http_call(gw.addr(), "POST", "/v1/auth/exchange", None, body).await;
-+                assert!(response.contains("403 Forbidden"), "{response}");
-+                assert!(!response.contains("grant") && !response.contains("ALICE_BYOK_KEY"));
-             }
--        });
++    }
+     let configured_region = std::process::Command::new("aws")
+         .args(["configure", "get", "region"])
+         .output();
+@@ -362,6 +374,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
+ }
+
+ pub fn load_admin_token() -> Result<Option<String>> {
++    jcode_serverless::ensure_hosted_serverless_allowed()?;
+     match std::env::var("JCODE_ADMIN_TOKEN") {
+         Ok(tok) if !tok.trim().is_empty() => return Ok(Some(tok.trim().to_string())),
+         Ok(_) | Err(std::env::VarError::NotPresent) => {}
+@@ -388,6 +401,7 @@ pub fn load_admin_token() -> Result<Option<String>> {
+ }
+
+ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
++    jcode_serverless::ensure_hosted_serverless_allowed()?;
+     if gateway_url.starts_with("https://") {
+         let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
+         let mut cmd = std::process::Command::new("curl");
+diff --git a/crates/jcode-serverless-tui/src/runtime.rs b/crates/jcode-serverless-tui/src/runtime.rs
+index 287242a5c..1edb7ffb7 100644
+--- a/crates/jcode-serverless-tui/src/runtime.rs
++++ b/crates/jcode-serverless-tui/src/runtime.rs
+@@ -3,7 +3,10 @@
+ use super::*;
+
+ pub(super) fn run() -> Result<()> {
+-    let args: Vec<String> = std::env::args().skip(1).collect();
++    run_with_args(std::env::args().skip(1).collect())
++}
++
++fn run_with_args(args: Vec<String>) -> Result<()> {
+     if args.iter().any(|a| a == "-h" || a == "--help") {
+         println!("{HELP}");
+         return Ok(());
+@@ -14,11 +17,18 @@ pub(super) fn run() -> Result<()> {
+             .and_then(|i| args.get(i + 1).cloned())
+     };
+     let demo = args.iter().any(|a| a == "--demo");
++    if !demo {
++        jcode_serverless::ensure_hosted_serverless_allowed()?;
++    }
+     let dump_mode = args.iter().any(|a| a == "--dump");
+     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+-    let admin_token = match value("--admin-token") {
+-        Some(token) => Some(token),
+-        None => load_admin_token()?,
++    let admin_token = if demo {
++        None
++    } else {
++        match value("--admin-token") {
++            Some(token) => Some(token),
++            None => load_admin_token()?,
 +        }
-+        assert_eq!(calls.load(Ordering::SeqCst), 0);
-+        assert!(matches!(&listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
-+        assert!(!storage_root.exists());
+     };
+
+     let (snapshot, last_error) = if demo {
+@@ -44,7 +54,9 @@ pub(super) fn run() -> Result<()> {
+
+     if dump_mode {
+         let mut dump_state = state;
+-        dump_state.aws_host = Some(fetch_aws_host());
++        if !demo {
++            dump_state.aws_host = Some(fetch_aws_host());
++        }
+         let (w, h) = match value("--dump").filter(|value| !value.starts_with('-')) {
+             Some(size) => parse_dump_size(&size)?,
+             None => (120, 34),
+@@ -88,7 +100,7 @@ pub(super) fn run() -> Result<()> {
+                         }
+                     }
+                 }
+-                if last_aws.elapsed() >= Duration::from_secs(15) {
++                if !demo && last_aws.elapsed() >= Duration::from_secs(15) {
+                     let host = fetch_aws_host();
+                     dashboard_lock(&shared).aws_host = Some(host);
+                     last_aws = Instant::now();
+@@ -166,6 +178,13 @@ impl Drop for TerminalMode {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn gate_hosted_dashboard_rejects_live_polling_before_loading_credentials() {
++        let err = run_with_args(vec!["--dump".into(), "invalid-size".into()]).unwrap_err();
++        assert!(err.to_string().contains("hosted serverless is disabled"));
++        run_with_args(vec!["--demo".into(), "--dump".into()]).unwrap();
 +    }
 +
-+    #[tokio::test]
-+    async fn gate_hosted_exchange_preserves_direct_user_provider_vault_import() {
-+        use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+     #[test]
+     fn dump_dimensions_are_validated_instead_of_silently_defaulting() {
+         assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
+diff --git a/crates/jcode-serverless/Cargo.toml b/crates/jcode-serverless/Cargo.toml
+index a72416ce0..c3e4fddb1 100644
+--- a/crates/jcode-serverless/Cargo.toml
++++ b/crates/jcode-serverless/Cargo.toml
+@@ -12,5 +12,8 @@ serde_json = "1"
+ sha2 = "0.10"
+ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
--        let signer = TenantGrantSigner::new(SecretString::new("byok-exchange-key"));
-+        let signer = TenantGrantSigner::new(SecretString::new("direct-import-key"));
-+        let tenant = TenantId::remote("user-tenant").unwrap();
-         let vault = TenantSecretVault::new();
-         let proxy = AuthProxyServer::start(
-             "127.0.0.1:0".parse().unwrap(),
--            upstream_addr,
-+            "127.0.0.1:1".parse().unwrap(),
-             signer.clone(),
--            vault,
-+            vault.clone(),
-         )
-         .await
-         .unwrap();
--
--        let verifier: AccountVerifier = Arc::new(|tok| {
--            Box::pin(async move {
--                if tok == "jcode-acct-alice" {
--                    TenantId::remote("user-alice")
--                } else {
--                    anyhow::bail!("unknown account token")
--                }
--            })
--        });
--
--        let dir = tempfile::tempdir().unwrap();
--        let gw = ServerlessGateway::start_with_handlers(
--            "127.0.0.1:0".parse().unwrap(),
--            dir.path().to_path_buf(),
--            format!("http://{}", proxy.addr()),
--            signer,
--            GatewayHandlers {
--                account_verifier: Some(verifier),
--                ..Default::default()
--            },
--        )
--        .await
--        .unwrap();
--
--        // Invalid Jcode account token rejected with 401.
--        let bad = http_call(
--            gw.addr(),
--            "POST",
--            "/v1/auth/exchange",
--            None,
--            r#"{"account_token":"bogus","provider":"anthropic"}"#,
--        )
--        .await;
--        assert!(bad.contains("401 Unauthorized"), "{bad}");
--
--        // Valid Jcode account token exchanges for a grant AND imports Alice's BYOK key into AuthProxy.
--        let exch = http_call(
--            gw.addr(),
--            "POST",
--            "/v1/auth/exchange",
--            None,
--            r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{"anthropic":"ALICE_BYOK_KEY"}}"#,
--        )
--        .await;
--        assert!(exch.contains("200 OK"), "{exch}");
--        let (_, json_body) = exch.split_once("\r\n\r\n").unwrap();
--        let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
--        let grant = parsed["grant"].as_str().unwrap();
--        assert_eq!(parsed["imported_providers"], 1);
--
--        // Alice immediately executes a turn using her imported BYOK credential!
--        let turn = http_call(
--            gw.addr(),
-+        let grant = signer.issue(&tenant, "anthropic", 60);
-+        let response = http_call(
-+            proxy.addr(),
-             "POST",
--            "/v1/sessions/s-byok/turn",
--            Some(grant),
--            r#"{"prompt":"hi","provider":"anthropic"}"#,
-+            "/v1/vault/import",
-+            Some(grant.expose()),
-+            r#"{"anthropic":"USER_PROVIDER_KEY"}"#,
-         )
-         .await;
--        assert!(turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"), "{turn}");
-+        assert!(response.contains("200 OK") && response.contains(r#""imported":1"#), "{response}");
-+        assert_eq!(vault.get(tenant.as_key(), "anthropic").unwrap().expose(), "USER_PROVIDER_KEY");
-     }
++[features]
++test-support = []
++
+ [dev-dependencies]
+ tempfile = "3"
+diff --git a/crates/jcode-serverless/src/bin/jcode-serverless-gateway.rs b/crates/jcode-serverless/src/bin/jcode-serverless-gateway.rs
+index 61fc21cba..54777f19b 100644
+--- a/crates/jcode-serverless/src/bin/jcode-serverless-gateway.rs
++++ b/crates/jcode-serverless/src/bin/jcode-serverless-gateway.rs
+@@ -15,6 +15,7 @@ use std::path::PathBuf;
+
+ #[tokio::main]
+ async fn main() -> Result<()> {
++    jcode_serverless::ensure_hosted_serverless_allowed()?;
+     let bind_addr: SocketAddr = std::env::var("JCODE_GATEWAY_BIND")
+         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
+         .parse()
+diff --git a/crates/jcode-serverless/src/gateway.rs b/crates/jcode-serverless/src/gateway.rs
+index 6617caa3a..06b1160e6 100644
+--- a/crates/jcode-serverless/src/gateway.rs
++++ b/crates/jcode-serverless/src/gateway.rs
+@@ -205,6 +205,30 @@ impl ServerlessGateway {
+         proxy_endpoint: String,
+         signer: TenantGrantSigner,
+         handlers: GatewayHandlers,
++    ) -> Result<Self> {
++        crate::ensure_hosted_serverless_allowed()?;
++        Self::start_impl(bind_addr, storage_root, proxy_endpoint, signer, handlers).await
++    }
++
++    #[cfg(feature = "test-support")]
++    #[doc(hidden)]
++    pub async fn start_test_fixture(
++        bind_addr: SocketAddr,
++        storage_root: PathBuf,
++        proxy_endpoint: String,
++        signer: TenantGrantSigner,
++        handlers: GatewayHandlers,
++    ) -> Result<Self> {
++        anyhow::ensure!(bind_addr.ip().is_loopback(), "test gateway requires loopback");
++        Self::start_impl(bind_addr, storage_root, proxy_endpoint, signer, handlers).await
++    }
++
++    async fn start_impl(
++        bind_addr: SocketAddr,
++        storage_root: PathBuf,
++        proxy_endpoint: String,
++        signer: TenantGrantSigner,
++        handlers: GatewayHandlers,
+     ) -> Result<Self> {
+         let listener = TcpListener::bind(bind_addr).await?;
+         let addr = listener.local_addr()?;
+diff --git a/crates/jcode-serverless/src/gateway/tests.rs b/crates/jcode-serverless/src/gateway/tests.rs
+index 7e4b3be7a..0a2af9380 100644
+--- a/crates/jcode-serverless/src/gateway/tests.rs
++++ b/crates/jcode-serverless/src/gateway/tests.rs
+@@ -23,15 +23,91 @@ async fn http_call(
+     resp
  }
+
++#[tokio::test]
++async fn gate_hosted_gateway_refuses_to_bind_or_recover_checkpoint() {
++    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let dir = tempfile::tempdir().unwrap();
++    let root = dir.path().join("gateway");
++    let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));
++    let tenant = TenantId::remote("test-tenant").unwrap();
++    let grant = signer.issue(&tenant, "anthropic", 60);
++    let proxy = "http://127.0.0.1:1".to_string();
++    let ctx = TenantContext::remote(tenant, &root, proxy.clone(), grant).unwrap();
++    let checkpoint = TurnCheckpoint {
++        tenant_id: ctx.tenant_id.as_key().into(),
++        session_id: "blocked".into(),
++        provider: "anthropic".into(),
++        prompt: "do not resume".into(),
++        in_flight: true,
++        updated_at_unix_s: now_unix_s(),
++    };
++    let path = "sessions/blocked.checkpoint.json";
++    let data = serde_json::to_vec(&checkpoint).unwrap();
++    ctx.store.write_scoped(path, &data).unwrap();
++    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++    let saw_turn = calls.clone();
++    let saw_verifier = calls.clone();
++    let handlers = GatewayHandlers {
++        account_verifier: Some(Arc::new(move |_| {
++            saw_verifier.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            Box::pin(async { TenantId::remote("test-tenant") })
++        })),
++        turn_executor: Some(Arc::new(move |_, _, _| {
++            saw_turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            Box::pin(async { anyhow::bail!("unexpected recovery") })
++        })),
++        ..Default::default()
++    };
++    for addr in [occupied.local_addr().unwrap(), "127.0.0.1:0".parse().unwrap()] {
++        let Err(error) = ServerlessGateway::start_with_handlers(
++            addr, root.clone(), proxy.clone(), signer.clone(), handlers.clone(),
++        ).await else {
++            panic!("hosted gateway unexpectedly started");
++        };
++        assert_eq!(error.to_string(), "hosted serverless is disabled in this build");
++    }
++    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
++    assert_eq!(ctx.store.read_scoped(path).unwrap(), data);
++}
++
++#[tokio::test]
++async fn gate_hosted_exchange_preserves_direct_user_provider_vault_import() {
++    use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
++
++    let signer = TenantGrantSigner::new(SecretString::new("direct-import-key"));
++    let tenant = TenantId::remote("user-tenant").unwrap();
++    let vault = TenantSecretVault::new();
++    let proxy = AuthProxyServer::start(
++        "127.0.0.1:0".parse().unwrap(),
++        "127.0.0.1:1".parse().unwrap(),
++        signer.clone(),
++        vault.clone(),
++    )
++    .await
++    .unwrap();
++    let grant = signer.issue(&tenant, "anthropic", 60);
++    let response = http_call(
++        proxy.addr(),
++        "POST",
++        "/v1/vault/import",
++        Some(grant.expose()),
++        r#"{"anthropic":"USER_PROVIDER_KEY"}"#,
++    )
++    .await;
++    assert!(response.contains("200 OK") && response.contains(r#""imported":1"#), "{response}");
++    assert_eq!(vault.get(tenant.as_key(), "anthropic").unwrap().expose(), "USER_PROVIDER_KEY");
++}
++
+ #[tokio::test]
+ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
+     let dir = tempfile::tempdir().unwrap();
+     let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));
+-    let gw = ServerlessGateway::start(
++    let gw = ServerlessGateway::start_impl(
+         "127.0.0.1:0".parse().unwrap(),
+         dir.path().to_path_buf(),
+         "http://127.0.0.1:8787".to_string(),
+         signer.clone(),
++        GatewayHandlers::default(),
+     )
+     .await
+     .unwrap();
+@@ -172,11 +248,12 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
+     .unwrap();
+
+     let dir = tempfile::tempdir().unwrap();
+-    let gw = ServerlessGateway::start(
++    let gw = ServerlessGateway::start_impl(
+         "127.0.0.1:0".parse().unwrap(),
+         dir.path().to_path_buf(),
+         format!("http://{}", proxy.addr()),
+         signer.clone(),
++        GatewayHandlers::default(),
+     )
+     .await
+     .unwrap();
+@@ -259,7 +336,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
+             })
+         })
+     });
+-    let gw = ServerlessGateway::start_with_handlers(
++    let gw = ServerlessGateway::start_impl(
+         "127.0.0.1:0".parse().unwrap(),
+         dir.path().to_path_buf(),
+         "http://127.0.0.1:8787".to_string(),
+@@ -410,7 +487,7 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
+     });
+
+     let dir = tempfile::tempdir().unwrap();
+-    let gw = ServerlessGateway::start_with_handlers(
++    let gw = ServerlessGateway::start_impl(
+         "127.0.0.1:0".parse().unwrap(),
+         dir.path().to_path_buf(),
+         format!("http://{}", proxy.addr()),
+@@ -510,7 +587,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
+             ))
+         })
+     });
+-    let gw = ServerlessGateway::start_with_handlers(
++    let gw = ServerlessGateway::start_impl(
+         "127.0.0.1:0".parse().unwrap(),
+         dir.path().to_path_buf(),
+         "http://127.0.0.1:8787".to_string(),
+diff --git a/crates/jcode-serverless/src/lib.rs b/crates/jcode-serverless/src/lib.rs
+index 12ef9004a..5c7effcd7 100644
+--- a/crates/jcode-serverless/src/lib.rs
++++ b/crates/jcode-serverless/src/lib.rs
+@@ -18,6 +18,17 @@ use serde::{Deserialize, Serialize};
+ use std::fmt;
+ use std::path::{Component, Path, PathBuf};
+
++pub fn hosted_serverless_allowed() -> bool {
++    false
++}
++
++pub fn ensure_hosted_serverless_allowed() -> Result<()> {
++    if !hosted_serverless_allowed() {
++        bail!("hosted serverless is disabled in this build");
++    }
++    Ok(())
++}
++
+ /// Secret wrapper that redacts itself in `Debug`/`Display` and zeroes memory on drop.
+ #[derive(Clone, PartialEq, Eq)]
+ pub struct SecretString(String);
 diff --git a/crates/jcode-telemetry-core/src/categories.rs b/crates/jcode-telemetry-core/src/categories.rs
-index c112b43be..03103ddd0 100644
+index 7ddc3d4c2..10adc2719 100644
 --- a/crates/jcode-telemetry-core/src/categories.rs
 +++ b/crates/jcode-telemetry-core/src/categories.rs
-@@ -148,9 +148,13 @@ pub fn category_settings() -> [bool; 6] {
+@@ -82,6 +82,10 @@ impl TelemetryCategory {
+         }
+     }
+
++    fn account_email_sharing_allowed() -> bool {
++        false
++    }
++
+     fn account_opt_in_marker() -> Option<std::path::PathBuf> {
+         match storage::jcode_dir() {
+             Ok(dir) => Some(dir.join("telemetry_share_accounts_v1")),
+@@ -108,7 +112,8 @@ impl TelemetryCategory {
+         match self {
+             TelemetryCategory::Content => content_sharing_enabled(),
+             TelemetryCategory::Accounts => {
+-                Self::account_opt_in_marker().is_some_and(|p| p.exists())
++                Self::account_email_sharing_allowed()
++                    && Self::account_opt_in_marker().is_some_and(|p| p.exists())
+             }
+             _ => !self.opt_out_marker().is_some_and(|p| p.exists()),
+         }
+@@ -121,6 +126,9 @@ impl TelemetryCategory {
+             return;
+         }
+         let opt_in = self == TelemetryCategory::Accounts;
++        if opt_in && !Self::account_email_sharing_allowed() {
++            return;
++        }
+         let Some(path) = (if opt_in {
+             Self::account_opt_in_marker()
+         } else {
+@@ -168,9 +176,13 @@ pub fn category_settings() -> [bool; 6] {
      TelemetryCategory::ALL.map(TelemetryCategory::enabled)
  }
 
@@ -6822,7 +7296,7 @@ index f04265a0c..2ea8399ff 100644
      if !guard.active {
          return guard;
 diff --git a/crates/jcode-telemetry-core/src/lib.rs b/crates/jcode-telemetry-core/src/lib.rs
-index 4e0338838..51f644f36 100644
+index 4e0338838..11b8c7bd9 100644
 --- a/crates/jcode-telemetry-core/src/lib.rs
 +++ b/crates/jcode-telemetry-core/src/lib.rs
 @@ -40,9 +40,12 @@ use std::sync::mpsc::TrySendError;
@@ -7314,7 +7788,7 @@ index 4e0338838..51f644f36 100644
 +        set_category_settings([true; 6]);
 +        assert!(TelemetryCategory::Features.enabled());
 +        assert!(TelemetryCategory::Cost.enabled());
-+        assert!(TelemetryCategory::Accounts.enabled());
++        assert!(!TelemetryCategory::Accounts.enabled());
 +        assert!(content_sharing_enabled());
 +
 +        // Use the persisted opt-out, not just the test-only force-off switch.
@@ -7359,14 +7833,14 @@ index 4e0338838..51f644f36 100644
 +
 +}
 diff --git a/crates/jcode-telemetry-core/src/oauth_account.rs b/crates/jcode-telemetry-core/src/oauth_account.rs
-index 6b1e35b1b..a9dd51c21 100644
+index 41a956b37..57a4d3f10 100644
 --- a/crates/jcode-telemetry-core/src/oauth_account.rs
 +++ b/crates/jcode-telemetry-core/src/oauth_account.rs
 @@ -109,6 +109,9 @@ pub fn pending_oauth_account_notice() -> Option<OAuthAccountNotice> {
  /// Call after a successful rendered frame, not when a notice is merely queued.
  /// Persistence and upload happen on the worker, never on the render thread.
  pub fn acknowledge_oauth_account_notice_displayed(notice: &OAuthAccountNotice) -> bool {
-+    if !super::is_enabled() {
++    if !super::TelemetryCategory::Accounts.enabled() {
 +        return false;
 +    }
      let Ok(mut pending) = PENDING.try_lock() else {
@@ -7376,21 +7850,12 @@ index 6b1e35b1b..a9dd51c21 100644
      true
  }
  fn send(command: Command) -> bool {
-+    if !super::is_enabled() {
++    if !super::TelemetryCategory::Accounts.enabled() {
 +        return false;
 +    }
      SENDER
          .get_or_init(|| {
              let (tx, rx) = sync_channel(32);
-@@ -200,7 +206,7 @@ struct Http(reqwest::blocking::Client);
- impl Transport for Http {
-     fn check(&self, id: &str, c: &Candidate) -> Option<Check> {
-         // Unit tests cannot accidentally contact the real telemetry service.
--        if cfg!(test) {
-+        if cfg!(test) || !super::is_enabled() {
-             return None;
-         }
-         let response = (|| {
 @@ -314,7 +320,7 @@ fn handle_in(
      identity: &impl Fn() -> Option<(String, PathBuf)>,
      state: &Mutex<Option<Pending>>,
@@ -7400,20 +7865,23 @@ index 6b1e35b1b..a9dd51c21 100644
          if let Ok(mut pending) = state.lock() {
              *pending = None;
          }
-@@ -469,6 +475,27 @@ mod tests {
+@@ -469,6 +475,29 @@ mod tests {
          })
      }
      #[test]
 +    fn gate_telemetry_oauth_payload_creates_no_queue_or_notice_when_disabled() {
-+        super::super::force_test_telemetry_off(true);
-+        let home = tempfile::tempdir().unwrap();
++        let _guard = super::super::tests::lock_test_env();
++        let home = super::super::storage::jcode_dir().unwrap();
++        let marker = home.join("telemetry_share_accounts_v1");
++        std::fs::write(&marker, b"1").unwrap();
++        assert!(super::super::is_enabled());
 +        let state = Mutex::new(None);
 +        let transport = Mock::new(true, false, false);
 +        assert!(!enqueue_oauth_account("openai", "alice@example.com"));
 +        handle_in(
 +            candidate(),
 +            &transport,
-+            &|| super::super::is_enabled(),
++            &|| super::super::TelemetryCategory::Accounts.enabled(),
 +            &|| panic!("disabled OAuth telemetry must not create an identity"),
 +            &state,
 +        );
@@ -7421,14 +7889,13 @@ index 6b1e35b1b..a9dd51c21 100644
 +        assert!(state.lock().unwrap().is_none());
 +        assert_eq!(transport.calls.get(), 0);
 +        assert_eq!(transport.uploads.get(), 0);
-+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
-+        super::super::force_test_telemetry_off(false);
++        assert_eq!(std::fs::read_dir(home).unwrap().count(), 1);
 +    }
 +    #[test]
      fn mock_notice_ack_restart_and_stale_ack() {
          let dir = tempfile::tempdir().unwrap();
          let identity = || Some(("installation".into(), dir.path().to_path_buf()));
-@@ -561,6 +588,7 @@ mod tests {
+@@ -561,6 +590,7 @@ mod tests {
              let p = p.as_ref().unwrap();
              (p.notice.clone(), p.marker.clone())
          };
@@ -7436,7 +7903,7 @@ index 6b1e35b1b..a9dd51c21 100644
          handle_in(
              Command::Displayed(notice),
              &transport,
-@@ -568,9 +596,10 @@ mod tests {
+@@ -568,9 +598,10 @@ mod tests {
              &identity,
              &state,
          );
@@ -7554,7 +8021,7 @@ index 66b788c96..b3f53d0d0 100644
      if let Some(id) = read_existing_id() {
          return Some(id);
 diff --git a/crates/jcode-telemetry-core/src/tests.rs b/crates/jcode-telemetry-core/src/tests.rs
-index eb71b718b..8bc62a55b 100644
+index b9b9bf76a..a133be01a 100644
 --- a/crates/jcode-telemetry-core/src/tests.rs
 +++ b/crates/jcode-telemetry-core/src/tests.rs
 @@ -15,7 +15,7 @@ pub(super) static TEST_DELIVERY_MODES: Mutex<Vec<DeliveryMode>> = Mutex::new(Vec
@@ -7746,24 +8213,66 @@ index eb71b718b..8bc62a55b 100644
  }
 
  #[test]
-@@ -1773,6 +1896,9 @@ fn desktop_update_sanitizes_tokens() {
- #[test]
- fn telemetry_categories_gate_events_independently() {
-     let _guard = lock_test_env();
-+    use_test_telemetry(true);
-+    set_category_settings([true; 6]);
-+    assert!(content_sharing_enabled());
-     set_category_settings([false, true, false, true, true, true]);
-     assert!(is_enabled());
-     assert!(!TelemetryCategory::Crashes.enabled());
-@@ -1790,6 +1916,7 @@ fn telemetry_categories_gate_events_independently() {
+diff --git a/crates/jcode-telemetry-core/src/tests/account_consent.rs b/crates/jcode-telemetry-core/src/tests/account_consent.rs
+index 7f897f7fc..925de67a1 100644
+--- a/crates/jcode-telemetry-core/src/tests/account_consent.rs
++++ b/crates/jcode-telemetry-core/src/tests/account_consent.rs
+@@ -16,44 +16,29 @@ fn telemetry_categories_gate_events_independently() {
+     assert!(categories::payload_allowed(
+         &serde_json::json!({"event": "session_start"})
+     ));
+-    assert_eq!(category_settings(), [false, true, false, true, true, true]);
++    assert_eq!(category_settings(), [false, true, false, true, true, false]);
 
      set_category_settings([false; 6]);
      assert!(!is_enabled());
-+
      set_category_settings([true; 6]);
      assert!(content_sharing_enabled());
-     assert_eq!(category_settings(), [true; 6]);
+-    assert_eq!(category_settings(), [true; 6]);
++    assert_eq!(category_settings(), [true, true, true, true, true, false]);
+ }
+
+ #[test]
+-fn account_email_telemetry_requires_explicit_opt_in() {
++fn gate_telemetry_account_email_remains_disabled_with_an_opt_in_marker() {
+     let _guard = global_test_lock();
+-    assert_eq!(category_settings(), [false, true, true, true, true, false]);
+-    // Legacy opt-out preferences do not constitute positive consent.
+     let dir = storage::jcode_dir().unwrap();
+-    std::fs::write(dir.join("no_telemetry_accounts"), b"1").unwrap();
+-    std::fs::remove_file(dir.join("no_telemetry_accounts")).unwrap();
++    let marker = dir.join("telemetry_share_accounts_v1");
++    std::fs::write(&marker, b"1").unwrap();
++    set_category_settings([true; 6]);
++    assert!(is_enabled());
++    assert!(marker.exists());
+     assert!(!TelemetryCategory::Accounts.enabled());
+-    assert!(!oauth_account::enqueue_oauth_account(
+-        "openai",
+-        "test@example.com"
+-    ));
++    assert!(!oauth_account::enqueue_oauth_account("openai", "test@example.com"));
++    assert!(oauth_account::pending_oauth_account_notice().is_none());
+     assert!(!categories::payload_allowed(
+         &serde_json::json!({"event":"oauth_account"})
+     ));
+-    let mut settings = category_settings();
+-    settings[5] = true;
+-    set_category_settings(settings);
+-    assert!(TelemetryCategory::Accounts.enabled());
+-    assert!(categories::payload_allowed(
+-        &serde_json::json!({"event":"oauth_account"})
+-    ));
+-    settings[5] = false;
+-    set_category_settings(settings);
+-    assert!(!TelemetryCategory::Accounts.enabled());
+-    assert!(!dir.join("telemetry_share_accounts_v1").exists());
+-    settings[5] = true;
+-    set_category_settings(settings);
+-    jcode_core::env::set_var("DO_NOT_TRACK", "1");
+-    assert!(!TelemetryCategory::Accounts.enabled());
++    assert_eq!(status().telemetry_id, None);
+ }
 diff --git a/crates/jcode-telemetry-core/src/usage_outbox.rs b/crates/jcode-telemetry-core/src/usage_outbox.rs
 index aa7fd5428..fb894a7a2 100644
 --- a/crates/jcode-telemetry-core/src/usage_outbox.rs
@@ -7905,10 +8414,10 @@ index 63f2b9733..32ca9a914 100644
 +    assert!(!home.exists());
 +}
 diff --git a/crates/jcode-tui/src/tui/app.rs b/crates/jcode-tui/src/tui/app.rs
-index c8f1ae237..5a471f5ad 100644
+index cd5baab46..425cfcecb 100644
 --- a/crates/jcode-tui/src/tui/app.rs
 +++ b/crates/jcode-tui/src/tui/app.rs
-@@ -1766,6 +1766,8 @@ pub struct App {
+@@ -1770,6 +1770,8 @@ pub struct App {
      terminal_setup_hint_shown_this_session: bool,
      // Whether the swarm-config-is-a-prompt hint has been surfaced this session.
      swarm_hint_shown_this_session: bool,
@@ -7918,7 +8427,7 @@ index c8f1ae237..5a471f5ad 100644
      // Inline hotkey feedback: "pressed X → does Y" for rare known chords or
      // "X isn't bound · nearest: ..." for unknown; same slot as learn_hint.
 diff --git a/crates/jcode-tui/src/tui/app/auth.rs b/crates/jcode-tui/src/tui/app/auth.rs
-index 4db8efc0a..0db4423ec 100644
+index 4a9d5efe3..7bda61dcc 100644
 --- a/crates/jcode-tui/src/tui/app/auth.rs
 +++ b/crates/jcode-tui/src/tui/app/auth.rs
 @@ -180,7 +180,7 @@ impl App {
@@ -8242,10 +8751,10 @@ index 1e1de2983..0861661d4 100644
 +    crate::config::invalidate_config_cache();
 +}
 diff --git a/crates/jcode-tui/src/tui/app/commands.rs b/crates/jcode-tui/src/tui/app/commands.rs
-index 47e7793e5..7ef721da8 100644
+index b9ec972b9..aadbf999a 100644
 --- a/crates/jcode-tui/src/tui/app/commands.rs
 +++ b/crates/jcode-tui/src/tui/app/commands.rs
-@@ -3475,8 +3475,10 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
+@@ -3393,8 +3393,10 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
          return true;
      }
 
@@ -8258,7 +8767,7 @@ index 47e7793e5..7ef721da8 100644
          return true;
      }
 
-@@ -3626,6 +3628,14 @@ pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
+@@ -3544,6 +3546,14 @@ pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
          return true;
      }
 
@@ -8273,7 +8782,7 @@ index 47e7793e5..7ef721da8 100644
      crate::telemetry::record_feedback(feedback);
      app.push_display_message(DisplayMessage::system(
          "Thanks, recorded your feedback.".to_string(),
-@@ -3706,7 +3716,14 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
+@@ -3624,7 +3634,14 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
          }
      }
      crate::telemetry::set_category_settings(checked);
@@ -8290,10 +8799,10 @@ index 47e7793e5..7ef721da8 100644
      app.set_status_notice(label);
      true
 diff --git a/crates/jcode-tui/src/tui/app/commands_cloud.rs b/crates/jcode-tui/src/tui/app/commands_cloud.rs
-index 3e64c6aee..0654abd15 100644
+index ef362fca8..1d1d7fcf6 100644
 --- a/crates/jcode-tui/src/tui/app/commands_cloud.rs
 +++ b/crates/jcode-tui/src/tui/app/commands_cloud.rs
-@@ -144,8 +144,61 @@ fn parse_move_options<'a>(first: &'a str, words: impl Iterator<Item = &'a str>)
+@@ -148,8 +148,61 @@ fn parse_move_options<'a>(first: &'a str, words: impl Iterator<Item = &'a str>)
      }
  }
 
@@ -8355,7 +8864,7 @@ index 3e64c6aee..0654abd15 100644
      if !matches!(
          parse_cloud_command(trimmed),
          Some(CloudCommand::Move { .. } | CloudCommand::MoveSelected { .. } | CloudCommand::Return)
-@@ -166,19 +219,18 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
+@@ -170,19 +223,18 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
      let Some(mut command) = parse_cloud_command(trimmed) else {
          return false;
      };
@@ -8380,7 +8889,7 @@ index 3e64c6aee..0654abd15 100644
              command = CloudCommand::Where;
          }
      }
-@@ -194,7 +246,7 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
+@@ -198,7 +250,7 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
      }
      if command == CloudCommand::ReplaceUsage {
          app.push_display_message(DisplayMessage::system(
@@ -8389,7 +8898,7 @@ index 3e64c6aee..0654abd15 100644
          ));
          return true;
      }
-@@ -300,6 +352,11 @@ fn start_cloud_command(
+@@ -304,6 +356,11 @@ fn start_cloud_command(
      session_id: &str,
      carried: Option<(usize, Vec<String>)>,
  ) -> bool {
@@ -8401,7 +8910,7 @@ index 3e64c6aee..0654abd15 100644
      let exe = match std::env::current_exe() {
          Ok(exe) => exe,
          Err(error) => {
-@@ -1017,6 +1074,12 @@ fn cloud_account_guidance(issue: CloudAccountIssue) -> (String, &'static str) {
+@@ -991,6 +1048,12 @@ fn cloud_account_guidance(issue: CloudAccountIssue) -> (String, &'static str) {
  }
 
  fn show_cloud_account_guidance(app: &mut App, issue: CloudAccountIssue) {
@@ -8668,11 +9177,11 @@ index 3ae12eda7..9908549f5 100644
 +    }
  }
 diff --git a/crates/jcode-tui/src/tui/app/inline_interactive.rs b/crates/jcode-tui/src/tui/app/inline_interactive.rs
-index 6c57a2485..b94561b36 100644
+index ec97ae445..801e1ca95 100644
 --- a/crates/jcode-tui/src/tui/app/inline_interactive.rs
 +++ b/crates/jcode-tui/src/tui/app/inline_interactive.rs
-@@ -398,6 +398,102 @@ fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
-     }
+@@ -382,6 +382,102 @@ fn remote_model_catalog_cache_origin() -> String {
+     crate::server::socket_path().to_string_lossy().into_owned()
  }
 
 +fn filter_disabled_jcode_model_catalog(
@@ -8771,10 +9280,10 @@ index 6c57a2485..b94561b36 100644
 +    }
 +}
 +
- fn remote_model_catalog_snapshot_is_safe(
-     snapshot: &jcode_provider_core::ModelCatalogSnapshot,
- ) -> bool {
-@@ -698,8 +794,9 @@ impl App {
+ fn remote_model_catalog_cache_is_fresh(cache: &RemoteModelCatalogCache, now: u64) -> bool {
+     cache.observed_at_unix_secs <= now.saturating_add(5 * 60)
+         && now.saturating_sub(cache.observed_at_unix_secs)
+@@ -641,8 +737,9 @@ impl App {
 
      pub(super) fn replace_remote_model_catalog_snapshot(
          &mut self,
@@ -8785,7 +9294,7 @@ index 6c57a2485..b94561b36 100644
          let mut provider_meta_changed = false;
          let mut provider_name_changed = false;
          if let Some(name) = snapshot.provider_name
-@@ -782,6 +879,9 @@ impl App {
+@@ -725,6 +822,9 @@ impl App {
          require_credentials: bool,
          require_remote_advertisement: bool,
      ) {
@@ -8795,7 +9304,7 @@ index 6c57a2485..b94561b36 100644
          if require_credentials && !crate::subscription_catalog::has_credentials() {
              return;
          }
-@@ -851,6 +951,10 @@ impl App {
+@@ -794,6 +894,10 @@ impl App {
          // because a curated model also belongs to one of those upstreams.
          let provider_is_jcode_subscription = remote_provider_name.is_some_and(|name| {
              name.eq_ignore_ascii_case(crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME)
@@ -8806,7 +9315,7 @@ index 6c57a2485..b94561b36 100644
          });
          if provider_is_jcode_subscription {
              routes.clear();
-@@ -957,8 +1061,9 @@ impl App {
+@@ -900,8 +1004,9 @@ impl App {
 
      fn hydrate_remote_model_catalog_snapshot(
          &mut self,
@@ -8817,7 +9326,7 @@ index 6c57a2485..b94561b36 100644
          if !snapshot.has_routes() {
              return false;
          }
-@@ -1479,7 +1584,10 @@ impl App {
+@@ -1422,7 +1527,10 @@ impl App {
              )
          };
 
@@ -8829,7 +9338,7 @@ index 6c57a2485..b94561b36 100644
              vec![crate::provider::ModelRoute {
                  model: current_model.clone(),
                  provider: remote_provider_name
-@@ -1495,6 +1603,15 @@ impl App {
+@@ -1438,6 +1546,15 @@ impl App {
              routes
          };
          let mut routes = crate::provider::dedupe_model_routes(routes);
@@ -8845,7 +9354,7 @@ index 6c57a2485..b94561b36 100644
          if !is_remote {
              crate::model_usage::enrich_routes(&mut routes);
          }
-@@ -2714,6 +2831,17 @@ impl App {
+@@ -2657,6 +2774,17 @@ impl App {
                  }
              };
 
@@ -8863,7 +9372,7 @@ index 6c57a2485..b94561b36 100644
              if let ResumeTarget::JcodeSession { session_id } = &resolved_target
                  && crate::session_window::apply_resume_open_elsewhere(session_id)
                      == crate::session_window::OpenElsewhereOutcome::Moved
-@@ -2749,6 +2877,10 @@ impl App {
+@@ -2692,6 +2820,10 @@ impl App {
              }
          }
 
@@ -8874,7 +9383,7 @@ index 6c57a2485..b94561b36 100644
          if spawned > 0 && failed.is_empty() {
              if names.len() == 1 {
                  self.push_display_message(DisplayMessage::system(format!(
-@@ -2869,7 +3001,7 @@ impl App {
+@@ -2812,7 +2944,7 @@ impl App {
              }
              // Reuse the cloud handoff guard before quitting this client. This
              // covers attachments, queues and unacknowledged interrupts.
@@ -8965,7 +9474,7 @@ index 0ac23e9cf..b1bbcf076 100644
              provider.and_then(|provider| self.inline_account_picker_scope_key(Some(provider.id)));
 
 diff --git a/crates/jcode-tui/src/tui/app/input_help.rs b/crates/jcode-tui/src/tui/app/input_help.rs
-index 3adbbd5eb..6e16015be 100644
+index 5d38a0dc1..885a07057 100644
 --- a/crates/jcode-tui/src/tui/app/input_help.rs
 +++ b/crates/jcode-tui/src/tui/app/input_help.rs
 @@ -7,11 +7,13 @@ impl App {
@@ -8985,20 +9494,20 @@ index 3adbbd5eb..6e16015be 100644
              }
              "compact" => {
                  "/compact\nForce context compaction now.\nStarts background summarization and applies it automatically when ready.\n\n/compact mode\nShow current compaction mode for this session.\n\n/compact mode <reactive|proactive|semantic>\nChange compaction mode for this session."
-@@ -184,12 +186,6 @@ impl App {
+@@ -184,10 +186,10 @@ impl App {
              "usage" => {
                  "/usage [provider]\nFetch and display usage limits for connected providers. Pass a provider (claude, openai, copilot, cursor, gemini, ...) to show a card for just that provider. This command only reports real connected-provider usage windows and reset times."
              }
 -            "subscription" => {
--                "/subscription\nCompatibility alias for /hosted status. Shows hosted-model usage, your monthly spending limit, billing status, and router configuration."
--            }
++            "subscription" if crate::provider_catalog::hosted_provider_allowed() => {
+                 "/subscription\nCompatibility alias for /hosted status. Shows hosted-model usage, your monthly spending limit, billing status, and router configuration."
+             }
 -            "subscribe" | "hosted" => {
--                "/hosted\nUse Jcode hosted models without a subscription: choose a monthly spending limit, receive milestone warnings without throttling, and pay in progressively larger tranches. Sign in once with /login jcode.\n\n/hosted status\nShow usage and your current spending limit.\n\n/subscribe\nCompatibility alias for /hosted."
--            }
-             "id" => "/id\nShow server name, client/session name, session ID, and version details, and copy them to your clipboard.",
-             "version" => "/version\nShow jcode version/build details.",
-             "changelog" => "/changelog\nShow recent changes embedded in this build.",
-@@ -213,7 +209,7 @@ impl App {
++            "subscribe" | "hosted" if crate::provider_catalog::hosted_provider_allowed() => {
+                 "/hosted\nUse Jcode hosted models without a subscription: choose a monthly spending limit, receive milestone warnings without throttling, and pay in progressively larger tranches. Sign in once with /login jcode.\n\n/hosted status\nShow usage and your current spending limit.\n\n/subscribe\nCompatibility alias for /hosted."
+             }
+             "id" => {
+@@ -215,7 +217,7 @@ impl App {
                  "/tool-call-details\nShow whether the dimmed technical detail (command, path, args) renders next to the model-provided intent on tool rows.\n\n/tool-call-details on\nShow the technical detail after the intent, e.g. `bash · Run tests · $ cargo test`.\n\n/tool-call-details off\nShow only the intent on tool rows that have one. Rows without an intent still show the technical detail, and error summaries always render."
              }
              "auth" | "login" => {
@@ -9008,7 +9517,7 @@ index 3adbbd5eb..6e16015be 100644
              "reset" => {
                  "/reset  or  /reset usage limits openai\nCheck available banked OpenAI resets without spending one. Repeating this command shows the same pending confirmation.\n\n/reset usage limits openai confirm\nSpend the reviewed reset. This cannot be undone. On an uncertain error, confirm again to retry the same request safely.\n\n/reset usage limits openai cancel\nClear the pending confirmation. An already submitted reset cannot be cancelled."
 diff --git a/crates/jcode-tui/src/tui/app/model_context.rs b/crates/jcode-tui/src/tui/app/model_context.rs
-index 2d433f04b..701bd930e 100644
+index 3e64507cd..d1459de48 100644
 --- a/crates/jcode-tui/src/tui/app/model_context.rs
 +++ b/crates/jcode-tui/src/tui/app/model_context.rs
 @@ -1511,7 +1511,129 @@ impl App {
@@ -9140,9 +9649,9 @@ index 2d433f04b..701bd930e 100644
 +            results.retain(|report| report.provider_name != "Jcode subscription");
 +        }
          self.usage_report_refreshing = false;
+         crate::tui::ui::prepare::invalidate_header_prep_cache();
          self.clear_usage_transient_ui();
-         let shown = self.filter_usage_reports(&results);
-@@ -1526,8 +1648,13 @@ impl App {
+@@ -1527,8 +1649,13 @@ impl App {
 
      pub(super) fn handle_usage_report_progress(
          &mut self,
@@ -9287,14 +9796,14 @@ index 9c30ed9b8..28cd43064 100644
 -    }
 -}
 diff --git a/crates/jcode-tui/src/tui/app/oauth_telemetry.rs b/crates/jcode-tui/src/tui/app/oauth_telemetry.rs
-index 0ee45c883..25e050035 100644
+index 0ee45c883..18a391c5e 100644
 --- a/crates/jcode-tui/src/tui/app/oauth_telemetry.rs
 +++ b/crates/jcode-tui/src/tui/app/oauth_telemetry.rs
 @@ -18,6 +18,10 @@ impl App {
      /// Only the credential bound to the selected provider is eligible. Never
      /// consult a global active-account fallback, especially for SSH clients.
      pub(super) fn poll_oauth_account_telemetry(&mut self) -> bool {
-+        if !crate::telemetry::is_enabled() {
++        if !crate::telemetry::TelemetryCategory::Accounts.enabled() {
 +            self.oauth_notice_displayed_at = None;
 +            return false;
 +        }
@@ -9651,8 +10160,22 @@ index 61a8ec6b9..8eaf2ffdb 100644
                  app_mod::commands_cloud::parse_cloud_command(trimmed),
                  Some(
                      app_mod::commands_cloud::CloudCommand::Move { .. }
+diff --git a/crates/jcode-tui/src/tui/app/remote/server_events.rs b/crates/jcode-tui/src/tui/app/remote/server_events.rs
+index c87931c13..0f1ec8a4f 100644
+--- a/crates/jcode-tui/src/tui/app/remote/server_events.rs
++++ b/crates/jcode-tui/src/tui/app/remote/server_events.rs
+@@ -1656,7 +1656,8 @@ fn handle_server_event_inner(
+             let prev_session_id = app.remote_session_id.clone();
+             app.remote_provider_oauth_email = provider_oauth_email.clone();
+             app.remote_provider_oauth_account_label = provider_oauth_account_label;
+-            if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
++            if crate::telemetry::TelemetryCategory::Accounts.enabled()
++                && resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
+                 && let Some(email) = provider_oauth_email
+                 && let Some(provider) = provider_name.as_deref()
+             {
 diff --git a/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs b/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
-index 4522e89bb..4455888e7 100644
+index 5736b50c0..c327698ac 100644
 --- a/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
 +++ b/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
 @@ -178,8 +178,11 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
@@ -9732,7 +10255,7 @@ index 4522e89bb..4455888e7 100644
          }
 
          if prefix.starts_with("/alignment ") {
-@@ -1697,7 +1699,6 @@ impl App {
+@@ -1680,7 +1682,6 @@ impl App {
                  | "/account openai remove"
                  | "/usage"
                  | "/reset"
@@ -9741,7 +10264,7 @@ index 4522e89bb..4455888e7 100644
                  | "/memory"
                  | "/test"
 diff --git a/crates/jcode-tui/src/tui/app/subscribe_nudge.rs b/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
-index d0da912c4..7a2fa3ade 100644
+index 698768c7c..8759ffe6a 100644
 --- a/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
 +++ b/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
 @@ -1,3 +1,5 @@
@@ -10320,7 +10843,7 @@ index d3b46568c..cbd71d50e 100644
                  stale.shown_at = std::time::Instant::now()
                      - crate::tui::app::onboarding_flow::DECISION_TIMEOUT
 diff --git a/crates/jcode-tui/src/tui/app/tests/onboarding_flow_telemetry.rs b/crates/jcode-tui/src/tui/app/tests/onboarding_flow_telemetry.rs
-index 41d5a20e5..8718938c9 100644
+index 0516b523e..8718938c9 100644
 --- a/crates/jcode-tui/src/tui/app/tests/onboarding_flow_telemetry.rs
 +++ b/crates/jcode-tui/src/tui/app/tests/onboarding_flow_telemetry.rs
 @@ -6,6 +6,11 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
@@ -10349,7 +10872,7 @@ index 41d5a20e5..8718938c9 100644
                  let page = review.telemetry.expect("telemetry page open");
                  assert_eq!(page.cursor, 0);
 -                if !crate::telemetry::opt_out_forced_by_env() {
--                    assert_eq!(page.checked, [false, true, true, true, true, true]);
+-                    assert_eq!(page.checked, [false, true, true, true, true, false]);
 -                }
 +                assert_eq!(page.checked, [false; 6]);
              }
@@ -10588,7 +11111,7 @@ index 4728126bc..b7961b743 100644
  fn rehearsal_telemetry_choice_is_not_saved() {
      with_temp_jcode_home(|| {
 diff --git a/crates/jcode-tui/src/tui/app/tests/remote_startup_input_02/part_01.rs b/crates/jcode-tui/src/tui/app/tests/remote_startup_input_02/part_01.rs
-index e22868796..5c344fa89 100644
+index ed99f0b94..0f259dbda 100644
 --- a/crates/jcode-tui/src/tui/app/tests/remote_startup_input_02/part_01.rs
 +++ b/crates/jcode-tui/src/tui/app/tests/remote_startup_input_02/part_01.rs
 @@ -381,7 +381,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
@@ -10976,7 +11499,7 @@ index e020e5a74..525d2b331 100644
 
  #[test]
 diff --git a/crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs b/crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs
-index fd522036d..88bbc262e 100644
+index df4be594f..5d44df2fb 100644
 --- a/crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs
 +++ b/crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs
 @@ -3,7 +3,7 @@ include!("model_picker_startup_tests.rs");
@@ -11142,10 +11665,10 @@ index 361a4e772..ee0ece77c 100644
 
              // Check if this was a reload that failed - inject failure message if so
 diff --git a/crates/jcode-tui/src/tui/app/tui_state.rs b/crates/jcode-tui/src/tui/app/tui_state.rs
-index 415635795..d53192cae 100644
+index de311d3c6..ca73a613b 100644
 --- a/crates/jcode-tui/src/tui/app/tui_state.rs
 +++ b/crates/jcode-tui/src/tui/app/tui_state.rs
-@@ -1107,10 +1107,11 @@ impl crate::tui::TuiState for App {
+@@ -1076,10 +1076,11 @@ impl crate::tui::TuiState for App {
          }
          // This priority notice is owned by the telemetry handshake, not the
          // expiring general status slot. Other notices cannot clobber it.
@@ -11343,6 +11866,23 @@ index 77065ae67..a65867e97 100644
      let session = make_session("pinned-placement", "fox", false, SessionStatus::Closed);
      let id = session.id.clone();
      let mut other = session.clone();
+diff --git a/crates/jcode-tui/src/tui/ui_header/account_router_inventory.rs b/crates/jcode-tui/src/tui/ui_header/account_router_inventory.rs
+index 8e277c54d..93d8ec32a 100644
+--- a/crates/jcode-tui/src/tui/ui_header/account_router_inventory.rs
++++ b/crates/jcode-tui/src/tui/ui_header/account_router_inventory.rs
+@@ -230,9 +230,9 @@ pub(super) fn inventory_lines(
+             Style::default().fg(dim_color()),
+         )));
+     }
+-    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+-        .map(|v| !v.trim().is_empty())
+-        .unwrap_or(false)
++    if crate::serverless::hosted_serverless_allowed()
++        && std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
++            .is_ok_and(|v| !v.trim().is_empty())
+     {
+         let host = std::env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+             .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
 diff --git a/crates/jcode-voice/src/lib.rs b/crates/jcode-voice/src/lib.rs
 index db4377297..f9d0ed64a 100644
 --- a/crates/jcode-voice/src/lib.rs
@@ -11367,6 +11907,20 @@ index db4377297..f9d0ed64a 100644
      let key = subscription_catalog::configured_api_key()
          .filter(|key| !key.trim().is_empty())
          .ok_or(VoiceError::NotConfigured)?;
+diff --git a/docs/ssh-slash-commands.md b/docs/ssh-slash-commands.md
+index fd65001cf..10bb42854 100644
+--- a/docs/ssh-slash-commands.md
++++ b/docs/ssh-slash-commands.md
+@@ -105,8 +105,7 @@ A blocked command must not silently execute against the laptop.
+ | `/id` | Client UI | Show and copy the attached session ID plus cached server/client identity and version metadata. Uses the displaying client's clipboard, with no host filesystem access. |
+ | `/version`, `/changelog` | UI | Client build/changelog information. Version display labels cached server version separately. |
+ | `/reset`, `/usage` | Runtime | Fetch host provider usage and review host-account-pinned quota resets. Reset consumption requires an explicit reviewed confirmation and never uses laptop credentials. |
+-| `/subscribe`, `/hosted` | UI | Hosted-model information only. Login continues through the dedicated remote login bridge. |
+-| `/subscription` | Runtime | VM subscription credentials and live account state when configured. |
++| `/subscribe`, `/hosted`, `/hosted status`, `/subscription`, `/subscription status` | Disabled | This build rejects hosted account commands. |
+ | `/productivity`, `/wrapped` | Runtime | Generate the VM's report, not laptop usage data. |
+ | `/telemetry` | Runtime | Inspect/change runtime-host telemetry preferences. |
+ | `/feedback`, `/support` | Client UI | Feedback uses client telemetry preferences. Support opens an email draft, never sends it, labels SSH/client diagnostics and omits laptop account identity. |
 diff --git a/scripts/install.sh b/scripts/install.sh
 index 2c914741c..8bdf0d1ea 100755
 --- a/scripts/install.sh
@@ -11554,10 +12108,10 @@ index 437aa9efe..864e9a4fb 100644
              }
              let mut state = mobile_sync::load_state();
 diff --git a/src/cli/args.rs b/src/cli/args.rs
-index 771b7355f..3edd81bf1 100644
+index efe620f66..daacc32ec 100644
 --- a/src/cli/args.rs
 +++ b/src/cli/args.rs
-@@ -49,7 +49,7 @@ pub(crate) struct Args {
+@@ -34,7 +34,7 @@ pub(crate) struct Args {
      #[arg(long, global = true)]
      pub(crate) jarvis_screen: bool,
 
@@ -11566,21 +12120,26 @@ index 771b7355f..3edd81bf1 100644
      #[arg(short, long, default_value = "auto", global = true)]
      pub(crate) provider: ProviderChoice,
 
-@@ -126,11 +126,11 @@ pub(crate) struct Args {
+@@ -111,15 +111,15 @@ pub(crate) struct Args {
      pub(crate) socket: Option<String>,
 
-     /// Connect to the remote serverless agent runtime (starts local exec-worker bridge + SSH tunnel automatically)
+     /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
 -    #[arg(long, global = true)]
 +    #[arg(long, global = true, hide = true)]
      pub(crate) serverless: bool,
 
-     /// Override the remote serverless runtime SSH host (default: JCODE_SERVERLESS_HOST or ubuntu@18.234.83.103)
+     /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
+-    #[arg(long, global = true)]
++    #[arg(long, global = true, hide = true)]
+     pub(crate) serverless_url: Option<String>,
+
+     /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
 -    #[arg(long, global = true)]
 +    #[arg(long, global = true, hide = true)]
      pub(crate) serverless_host: Option<String>,
 
      /// Enable debug socket (broadcasts all TUI state changes)
-@@ -309,12 +309,13 @@ pub(crate) enum Command {
+@@ -298,12 +298,13 @@ pub(crate) enum Command {
      },
 
      /// Log in to and manage your Jcode account
@@ -11595,7 +12154,7 @@ index 771b7355f..3edd81bf1 100644
      Mobile {
          #[command(subcommand)]
          action: MobileCommand,
-@@ -757,20 +758,24 @@ pub(crate) enum MobileCommand {
+@@ -746,20 +747,24 @@ pub(crate) enum MobileCommand {
  #[derive(Subcommand, Debug)]
  pub(crate) enum AccountCommand {
      /// Open browser-based device authorization and wait for plan activation
@@ -11620,7 +12179,7 @@ index 771b7355f..3edd81bf1 100644
      Logout,
  }
 
-@@ -781,25 +786,25 @@ pub(crate) enum ServerCommand {
+@@ -770,25 +775,25 @@ pub(crate) enum ServerCommand {
      #[command(hide = true)]
      Stdio,
 
@@ -11652,7 +12211,7 @@ index 771b7355f..3edd81bf1 100644
      ServerlessGateway {
          /// Listen address (default: JCODE_GATEWAY_BIND or 0.0.0.0:8788)
          #[arg(long)]
-@@ -873,6 +878,7 @@ pub(crate) enum ServerCommand {
+@@ -862,6 +867,7 @@ pub(crate) enum ServerCommand {
  #[derive(Subcommand, Debug)]
  pub(crate) enum CloudCommand {
      /// Inspect or update the managed cloud runtime without interrupting work.
@@ -11660,7 +12219,7 @@ index 771b7355f..3edd81bf1 100644
      Runtime {
          #[command(subcommand)]
          action: CloudRuntimeCommand,
-@@ -883,11 +889,13 @@ pub(crate) enum CloudCommand {
+@@ -872,11 +878,13 @@ pub(crate) enum CloudCommand {
          action: CloudEnvCommand,
      },
      /// Manage disposable remote machines with mandatory automatic expiry.
@@ -11674,7 +12233,7 @@ index 771b7355f..3edd81bf1 100644
      Sessions {
          #[command(subcommand)]
          action: CloudSessionsCommand,
-@@ -1053,8 +1061,8 @@ pub(crate) enum CloudCommand {
+@@ -1042,8 +1050,8 @@ pub(crate) enum CloudCommand {
          json: bool,
      },
 
@@ -11685,7 +12244,7 @@ index 771b7355f..3edd81bf1 100644
      Doctor {
          #[command(flatten)]
          target: CloudMoveTarget,
-@@ -1089,6 +1097,7 @@ pub(crate) enum CloudCommand {
+@@ -1078,6 +1086,7 @@ pub(crate) enum CloudCommand {
 
      /// Show, wake, or stop the Jcode Cloud machine included with your Jcode
      /// subscription. Its disk persists while it sleeps.
@@ -11693,7 +12252,7 @@ index 771b7355f..3edd81bf1 100644
      Machine {
          #[arg(value_enum, default_value = "status")]
          action: CloudMachineAction,
-@@ -1174,8 +1183,7 @@ pub(crate) enum CloudMachineAction {
+@@ -1163,8 +1172,7 @@ pub(crate) enum CloudMachineAction {
 
  #[derive(Parser, Debug, Clone, Default)]
  pub(crate) struct CloudMoveTarget {
@@ -11704,7 +12263,7 @@ index 771b7355f..3edd81bf1 100644
      pub(crate) host: Option<String>,
      /// Remote jcode binary (name or path). Defaults to `jcode`.
 diff --git a/src/cli/args/cloud_sessions.rs b/src/cli/args/cloud_sessions.rs
-index 6a89efbed..f5ccd698e 100644
+index 0a80e84bc..f3c0aba6e 100644
 --- a/src/cli/args/cloud_sessions.rs
 +++ b/src/cli/args/cloud_sessions.rs
 @@ -5,6 +5,7 @@ use super::*;
@@ -11780,24 +12339,31 @@ index 6a89efbed..f5ccd698e 100644
          /// Session ID to view
          session_id: String,
 diff --git a/src/cli/args/tests.rs b/src/cli/args/tests.rs
-index e0cbe43e0..8d1e707ce 100644
+index e0cbe43e0..5c62f94fa 100644
 --- a/src/cli/args/tests.rs
 +++ b/src/cli/args/tests.rs
-@@ -932,6 +932,19 @@ fn account_subcommands_parse() {
+@@ -932,6 +932,26 @@ fn account_subcommands_parse() {
      ));
  }
 
 +#[test]
 +fn gate_hosted_cli_account_is_hidden_and_rejected_by_dispatch() {
-+    use clap::CommandFactory;
-+    let mut command = Args::command();
-+    let account = command
-+        .find_subcommand("account")
-+        .expect("hidden account subcommand remains parseable");
-+    assert!(account.is_hide_set());
-+    for action in ["login", "status", "manage", "logout"] {
-+        assert!(Args::try_parse_from(["jcode", "account", action]).is_ok());
-+    }
++    std::thread::Builder::new()
++        .stack_size(16 * 1024 * 1024)
++        .spawn(|| {
++            use clap::CommandFactory;
++            let mut command = Args::command();
++            let account = command
++                .find_subcommand("account")
++                .expect("hidden account subcommand remains parseable");
++            assert!(account.is_hide_set());
++            for action in ["login", "status", "manage", "logout"] {
++                assert!(Args::try_parse_from(["jcode", "account", action]).is_ok());
++            }
++        })
++        .expect("spawn hosted account CLI test thread")
++        .join()
++        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 +}
 +
  #[test]
@@ -12099,7 +12665,7 @@ index 55e50b474..a1c117cc4 100644
  }
 
 diff --git a/src/cli/commands.rs b/src/cli/commands.rs
-index c4e595b8f..3c963b34b 100644
+index 4069fbc1c..11e6ec82b 100644
 --- a/src/cli/commands.rs
 +++ b/src/cli/commands.rs
 @@ -1,3 +1,5 @@
@@ -12173,10 +12739,10 @@ index 671b74346..96f44fae8 100644
      fn usage_json_preserves_confirmed_zero_and_distinguishes_unknown_resets() {
          use crate::usage::{AnthropicLimitResetOffer, OpenAiResetCredits, ProviderUsage};
 diff --git a/src/cli/commands_tests.rs b/src/cli/commands_tests.rs
-index dd070b4a1..7d9bbfb30 100644
+index 1e7092379..652bad428 100644
 --- a/src/cli/commands_tests.rs
 +++ b/src/cli/commands_tests.rs
-@@ -1289,6 +1289,7 @@ fn collect_cli_model_names_falls_back_when_no_routes_are_available() {
+@@ -1221,6 +1221,7 @@ fn collect_cli_model_names_falls_back_when_no_routes_are_available() {
  #[test]
  fn list_cli_providers_includes_auto_and_openai() {
      let providers = super::report_info::list_cli_providers();
@@ -12185,13 +12751,13 @@ index dd070b4a1..7d9bbfb30 100644
      assert!(providers.iter().any(|provider| {
          provider.id == "openai"
 diff --git a/src/cli/dispatch.rs b/src/cli/dispatch.rs
-index bab692fa9..8365a3cd8 100644
+index dcbd3baa1..b053ada4e 100644
 --- a/src/cli/dispatch.rs
 +++ b/src/cli/dispatch.rs
-@@ -24,7 +24,74 @@ use provider_init::ProviderChoice;
- #[path = "dispatch_debug_parent.rs"]
- mod debug_parent;
- use debug_parent::*;
+@@ -36,7 +36,74 @@ fn optional_env(key: &str) -> Option<String> {
+     }
+ }
+
 +fn reject_serverless_cli() -> Result<()> {
 +    anyhow::bail!("serverless CLI entrypoints are disabled in this build")
 +}
@@ -12199,7 +12765,7 @@ index bab692fa9..8365a3cd8 100644
 +pub(crate) fn validate_disabled_entrypoints(args: &Args) -> Result<()> {
 +    // Reject disabled entrypoints before SSH, configuration migration, or any
 +    // bridge, listener, credential, or provider initialization.
-+    if args.serverless || args.serverless_host.is_some() {
++    if args.serverless || args.serverless_host.is_some() || args.serverless_url.is_some() {
 +        reject_serverless_cli()?;
 +    }
 +    if let Some(host) = args.ssh.as_deref() {
@@ -12263,7 +12829,7 @@ index bab692fa9..8365a3cd8 100644
      arm_debug_client_parent_death_signal();
      if args.ssh.is_some() {
          // A remote session ID and working directory belong to the remote host.
-@@ -241,6 +308,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+@@ -268,6 +335,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                  grant,
                  workdir,
              } => {
@@ -12273,15 +12839,15 @@ index bab692fa9..8365a3cd8 100644
                  crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
                  if let Some(addr) = connect {
                      let session_id = session
-@@ -268,6 +338,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+@@ -295,6 +365,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                  storage_root,
                  auth_proxy,
              } => {
 +                reject_serverless_cli()?;
                  let bind_addr: std::net::SocketAddr = bind
-                     .or_else(|| std::env::var("JCODE_GATEWAY_BIND").ok())
+                     .or_else(|| optional_env("JCODE_GATEWAY_BIND"))
                      .unwrap_or_else(|| "0.0.0.0:8788".to_string())
-@@ -392,14 +463,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+@@ -411,14 +482,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
              )
              .await?;
          }
@@ -12297,7 +12863,7 @@ index bab692fa9..8365a3cd8 100644
          Some(Command::Mobile { action }) => account::run_mobile(action).await?,
          Some(Command::Repl) => {
              let (provider, registry) =
-@@ -747,6 +811,7 @@ use named_profiles::provider_choice_for_named_profile;
+@@ -766,6 +830,7 @@ use named_profiles::provider_choice_for_named_profile;
  use named_profiles::provider_choice_for_named_profile_in;
 
  fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<String> {
@@ -12306,164 +12872,215 @@ index bab692fa9..8365a3cd8 100644
      const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
      const WORKER_PORT: u16 = 19788;
 diff --git a/src/cli/dispatch_tests.rs b/src/cli/dispatch_tests.rs
-index dbf84a609..043314185 100644
+index da34d45d5..407e2b2d6 100644
 --- a/src/cli/dispatch_tests.rs
 +++ b/src/cli/dispatch_tests.rs
-@@ -1,6 +1,152 @@
+@@ -1,6 +1,203 @@
  use super::*;
 +use clap::Parser;
  use crate::transport::Listener;
 
-+#[tokio::test]
-+async fn gate_cloud_jade_sessions_rejected_help_hidden_and_move_still_parses() {
-+    let root_help = <Args as clap::CommandFactory>::command().render_help().to_string();
-+    assert!(!root_help.contains("cloud sessions"));
-+    let mut command = <Args as clap::CommandFactory>::command();
-+    let cloud = command.find_subcommand_mut("cloud").expect("cloud command");
-+    assert!(
-+        cloud
-+            .get_subcommands()
-+            .filter(|sub| !sub.is_hide_set())
-+            .all(|sub| sub.get_name() != "sessions"),
-+        "Jade cloud sessions must be hidden from cloud help"
-+    );
-+    let cloud_help = cloud.render_help().to_string();
-+    assert!(!cloud_help.contains("cloud-synced sessions"));
-+
-+    let args = Args::try_parse_from(["jcode", "cloud", "sessions", "status"]).unwrap();
-+    let error = run_main(args)
-+        .await
-+        .expect_err("Jade cloud sessions must be rejected before helper execution");
-+    assert!(error.to_string().contains("Jade cloud sessions are disabled in this build"));
-+
-+    let args = Args::try_parse_from(["jcode", "cloud", "move", "--host", "dev"]).unwrap();
-+    assert!(matches!(args.command, Some(Command::Cloud(CloudCommand::Move { .. }))));
-+}
-+#[tokio::test]
-+async fn gate_serverless_cli_rejects_all_entrypoints_before_startup() {
-+    for argv in [
-+        vec!["jcode", "--serverless"],
-+        vec!["jcode", "--serverless", "--socket", "/tmp/test.sock"],
-+        vec!["jcode", "--serverless", "--serverless-host", "dev"],
-+        vec!["jcode", "--serverless-host", "dev"],
-+        vec!["jcode", "--serverless", "--ssh", "dev"],
-+        vec!["jcode", "server", "exec-worker", "--connect", "127.0.0.1:1", "--session", "test", "--grant", "token", "--workdir", "/tmp"],
-+        vec!["jcode", "server", "exec-worker", "--connect", "127.0.0.1:1"],
-+        vec!["jcode", "server", "serverless-gateway", "--bind", "127.0.0.1:0"],
-+    ] {
-+        let args = Args::try_parse_from(argv).unwrap();
-+        let error = run_main(args).await.expect_err("serverless entrypoint must be rejected");
-+        assert!(error.to_string().contains("serverless CLI entrypoints are disabled"));
-+    }
-+    for argv in [
-+        vec!["jcode", "account", "login"],
-+        vec!["jcode", "login", "jcode"],
-+        vec!["jcode", "--provider", "jcode", "login"],
-+        vec!["jcode", "--provider", "jcode", "--ssh", "dev"],
-+        vec!["jcode", "auth", "doctor", "jcode"],
-+        vec!["jcode", "provider-doctor", "subscription", "--tier", "full"],
-+        vec!["jcode", "--model", "jcode:example"],
-+        vec!["jcode", "--provider", "openai", "--model", "jcode:example"],
-+        vec!["jcode", "cloud", "machine", "wake"],
-+        vec!["jcode", "cloud", "proxy"],
-+        vec!["jcode", "cloud", "runtime", "status"],
-+        vec!["jcode", "cloud", "ephemeral", "list"],
-+        vec!["jcode", "--ssh", "jcode-cloud"],
-+        vec!["jcode", "--ssh", "jcode-ephemeral-cm_00000000000000000000000000000000"],
-+    ] {
-+        let error = run_main(Args::try_parse_from(argv).unwrap()).await.unwrap_err();
-+        assert!(error.to_string().contains("disabled in this build"));
-+    }
++fn on_cli_test_stack(test: impl FnOnce() + Send + 'static) {
++    // The debug CLI parser and dispatch future can exceed libtest's default stack.
++    std::thread::Builder::new()
++        .stack_size(16 * 1024 * 1024)
++        .spawn(test)
++        .expect("spawn CLI test thread")
++        .join()
++        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 +}
 +
++fn on_async_cli_test_stack<F: std::future::Future<Output = ()>>(
++    test: impl FnOnce() -> F + Send + 'static,
++) {
++    on_cli_test_stack(move || {
++        tokio::runtime::Builder::new_current_thread()
++            .enable_all()
++            .build()
++            .unwrap()
++            .block_on(test());
++    });
++}
++
++#[test]
++fn gate_cloud_jade_sessions_rejected_help_hidden_and_move_still_parses() {
++    on_async_cli_test_stack(|| async {
++        let root_help = <Args as clap::CommandFactory>::command().render_help().to_string();
++        assert!(!root_help.contains("cloud sessions"));
++        let mut command = <Args as clap::CommandFactory>::command();
++        let cloud = command.find_subcommand_mut("cloud").expect("cloud command");
++        assert!(
++            cloud
++                .get_subcommands()
++                .filter(|sub| !sub.is_hide_set())
++                .all(|sub| sub.get_name() != "sessions"),
++            "Jade cloud sessions must be hidden from cloud help"
++        );
++        let cloud_help = cloud.render_help().to_string();
++        assert!(!cloud_help.contains("cloud-synced sessions"));
++
++        let args = Args::try_parse_from(["jcode", "cloud", "sessions", "status"]).unwrap();
++        let error = run_main(args)
++            .await
++            .expect_err("Jade cloud sessions must be rejected before helper execution");
++        assert!(error.to_string().contains("Jade cloud sessions are disabled in this build"));
++
++        let args = Args::try_parse_from(["jcode", "cloud", "move", "--host", "dev"]).unwrap();
++        assert!(matches!(args.command, Some(Command::Cloud(CloudCommand::Move { .. }))));
++    });
++}
++#[test]
++fn gate_serverless_cli_rejects_all_entrypoints_before_startup() {
++    on_async_cli_test_stack(|| async {
++        for argv in [
++            vec!["jcode", "--serverless"],
++            vec!["jcode", "--serverless", "--socket", "/tmp/test.sock"],
++            vec!["jcode", "--serverless", "--serverless-url", "https://127.0.0.1:1"],
++            vec!["jcode", "--serverless-url", "https://127.0.0.1:1"],
++            vec!["jcode", "--serverless", "--serverless-host", "dev"],
++            vec!["jcode", "--serverless-host", "dev"],
++            vec!["jcode", "--serverless", "--ssh", "dev"],
++            vec!["jcode", "server", "exec-worker", "--connect", "127.0.0.1:1", "--session", "test", "--grant", "token", "--workdir", "/tmp"],
++            vec!["jcode", "server", "exec-worker", "--connect", "127.0.0.1:1"],
++            vec!["jcode", "server", "serverless-gateway", "--bind", "127.0.0.1:0"],
++        ] {
++            let args = Args::try_parse_from(argv).unwrap();
++            let error = run_main(args).await.expect_err("serverless entrypoint must be rejected");
++            assert!(error.to_string().contains("serverless CLI entrypoints are disabled"));
++        }
++        for argv in [
++            vec!["jcode", "account", "login"],
++            vec!["jcode", "login", "jcode"],
++            vec!["jcode", "--provider", "jcode", "login"],
++            vec!["jcode", "--provider", "jcode", "--ssh", "dev"],
++            vec!["jcode", "auth", "doctor", "jcode"],
++            vec!["jcode", "provider-doctor", "subscription", "--tier", "full"],
++            vec!["jcode", "--model", "jcode:example"],
++            vec!["jcode", "--provider", "openai", "--model", "jcode:example"],
++            vec!["jcode", "cloud", "machine", "wake"],
++            vec!["jcode", "cloud", "proxy"],
++            vec!["jcode", "cloud", "runtime", "status"],
++            vec!["jcode", "cloud", "ephemeral", "list"],
++            vec!["jcode", "--ssh", "jcode-cloud"],
++            vec!["jcode", "--ssh", "jcode-ephemeral-cm_00000000000000000000000000000000"],
++        ] {
++            let error = run_main(Args::try_parse_from(argv).unwrap()).await.unwrap_err();
++            assert!(error.to_string().contains("disabled in this build"));
++        }
++    });
++}
++
 +#[tokio::test]
-+async fn gate_mobile_requires_explicit_endpoint_but_keeps_own_host() {
-+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-+    impl Drop for RestoreEnv {
-+        fn drop(&mut self) {
-+            for (key, value) in &self.0 {
-+                match value {
-+                    Some(value) => crate::env::set_var(key, value),
-+                    None => crate::env::remove_var(key),
++async fn gate_serverless_serve_refuses_direct_grant_env() {
++    let _guard = crate::storage::lock_test_env();
++    let key = crate::serverless_client::SERVERLESS_GRANT_ENV;
++    let saved = std::env::var_os(key);
++    crate::env::set_var(key, "inherited-test-grant");
++    let result = provider_init::init_provider_for_serve(&ProviderChoice::Openai, None).await;
++    match saved {
++        Some(value) => crate::env::set_var(key, value),
++        None => crate::env::remove_var(key),
++    }
++    let Err(error) = result else {
++        panic!("inherited grant must not override the explicit provider");
++    };
++    assert_eq!(error.to_string(), "hosted serverless is disabled in this build");
++}
++
++#[test]
++fn gate_mobile_requires_explicit_endpoint_but_keeps_own_host() {
++    on_async_cli_test_stack(|| async {
++        struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
++        impl Drop for RestoreEnv {
++            fn drop(&mut self) {
++                for (key, value) in &self.0 {
++                    match value {
++                        Some(value) => crate::env::set_var(key, value),
++                        None => crate::env::remove_var(key),
++                    }
 +                }
 +            }
 +        }
-+    }
 +
-+    let _guard = crate::storage::lock_test_env();
-+    let _restore = RestoreEnv(["JCODE_HOME", "JCODE_API_BASE"].into_iter()
-+        .map(|key| (key, std::env::var_os(key))).collect());
-+    let dir = tempfile::tempdir().unwrap();
-+    crate::env::set_var("JCODE_HOME", dir.path());
-+    crate::env::remove_var("JCODE_API_BASE");
-+    let args = Args::try_parse_from(["jcode", "mobile", "enable"]).unwrap();
-+    assert!(run_main(args).await.unwrap_err().to_string().contains("explicitly configured JCODE_API_BASE"));
-+    assert!(account::run_mobile(crate::cli::args::MobileCommand::Enable)
-+        .await
-+        .unwrap_err()
-+        .to_string()
-+        .contains("explicitly configured JCODE_API_BASE"));
-+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-+    let remote = Args::try_parse_from(["jcode", "--ssh", "dev", "mobile", "sync"]).unwrap();
-+    assert!(validate_disabled_entrypoints(&remote).is_ok());
++        let _guard = crate::storage::lock_test_env();
++        let _restore = RestoreEnv(["JCODE_HOME", "JCODE_API_BASE"].into_iter()
++            .map(|key| (key, std::env::var_os(key))).collect());
++        let dir = tempfile::tempdir().unwrap();
++        crate::env::set_var("JCODE_HOME", dir.path());
++        crate::env::remove_var("JCODE_API_BASE");
++        let args = Args::try_parse_from(["jcode", "mobile", "enable"]).unwrap();
++        assert!(run_main(args).await.unwrap_err().to_string().contains("explicitly configured JCODE_API_BASE"));
++        assert!(account::run_mobile(crate::cli::args::MobileCommand::Enable)
++            .await
++            .unwrap_err()
++            .to_string()
++            .contains("explicitly configured JCODE_API_BASE"));
++        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
++        let remote = Args::try_parse_from(["jcode", "--ssh", "dev", "mobile", "sync"]).unwrap();
++        assert!(validate_disabled_entrypoints(&remote).is_ok());
 +
-+    crate::env::set_var("JCODE_API_BASE", "http://127.0.0.1:1/v1");
-+    let args = Args::try_parse_from(["jcode", "mobile", "sync"]).unwrap();
-+    assert!(validate_disabled_entrypoints(&args).is_ok());
-+    account::run_mobile(crate::cli::args::MobileCommand::Status).await.unwrap();
++        crate::env::set_var("JCODE_API_BASE", "http://127.0.0.1:1/v1");
++        let args = Args::try_parse_from(["jcode", "mobile", "sync"]).unwrap();
++        assert!(validate_disabled_entrypoints(&args).is_ok());
++        account::run_mobile(crate::cli::args::MobileCommand::Status).await.unwrap();
++    });
 +}
 +
-+#[tokio::test]
-+async fn gate_serverless_preserves_socket_and_never_connects_worker() {
-+    let dir = tempfile::tempdir().unwrap();
-+    let socket = dir.path().join("existing.sock");
-+    std::fs::write(&socket, b"preserve").unwrap();
-+    let args = Args::try_parse_from([
-+        "jcode", "--serverless", "--socket", socket.to_str().unwrap(),
-+    ]).unwrap();
-+    assert!(run_main(args).await.is_err());
-+    assert_eq!(std::fs::read(&socket).unwrap(), b"preserve");
++#[test]
++fn gate_serverless_preserves_socket_and_never_connects_worker() {
++    on_async_cli_test_stack(|| async {
++        let dir = tempfile::tempdir().unwrap();
++        let socket = dir.path().join("existing.sock");
++        std::fs::write(&socket, b"preserve").unwrap();
++        let args = Args::try_parse_from([
++            "jcode", "--serverless", "--socket", socket.to_str().unwrap(),
++        ]).unwrap();
++        assert!(run_main(args).await.is_err());
++        assert_eq!(std::fs::read(&socket).unwrap(), b"preserve");
 +
-+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-+    listener.set_nonblocking(true).unwrap();
-+    let address = listener.local_addr().unwrap().to_string();
-+    let args = Args::try_parse_from([
-+        "jcode", "server", "exec-worker", "--connect", &address,
-+        "--session", "test", "--grant", "token", "--workdir", dir.path().to_str().unwrap(),
-+    ]).unwrap();
-+    assert!(run_main(args).await.is_err());
-+    assert!(matches!(&listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
++        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++        listener.set_nonblocking(true).unwrap();
++        let address = listener.local_addr().unwrap().to_string();
++        let args = Args::try_parse_from([
++            "jcode", "server", "exec-worker", "--connect", &address,
++            "--session", "test", "--grant", "token", "--workdir", dir.path().to_str().unwrap(),
++        ]).unwrap();
++        assert!(run_main(args).await.is_err());
++        assert!(matches!(&listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
++    });
 +}
 +
 +#[test]
 +fn gate_serverless_help_hides_disabled_paths_and_keeps_stdio() {
-+    let mut root = <Args as clap::CommandFactory>::command();
-+    let help = root.render_long_help().to_string();
-+    assert!(!help.contains("--serverless"));
-+    assert!(!help.contains("jcode, claude"));
-+    let server = root.find_subcommand_mut("server").unwrap();
-+    let help = server.render_long_help().to_string();
-+    assert!(!help.contains("serverless-gateway"));
-+    assert!(help.contains("exec-worker"));
-+    let worker = server.find_subcommand_mut("exec-worker").unwrap();
-+    let help = worker.render_long_help().to_string();
-+    assert!(!help.contains("--connect"));
-+    let args = Args::try_parse_from(["jcode", "server", "exec-worker"]).unwrap();
-+    assert!(matches!(args.command, Some(Command::Server {
-+        action: ServerCommand::ExecWorker { connect: None, .. }
-+    })));
-+    assert!(Args::try_parse_from(["jcode", "--ssh", "dev"]).is_ok());
-+    assert!(Args::try_parse_from(["jcode", "cloud", "move", "--host", "dev"]).is_ok());
-+    assert!(Args::try_parse_from(["jcode", "--socket", "/tmp/local.sock"]).is_ok());
-+    assert!(Args::try_parse_from(["jcode", "login", "jcode"]).is_ok());
++    on_cli_test_stack(|| {
++        let mut root = <Args as clap::CommandFactory>::command();
++        let help = root.render_long_help().to_string();
++        assert!(!help.contains("--serverless"));
++        assert!(!help.contains("jcode, claude"));
++        let server = root.find_subcommand_mut("server").unwrap();
++        let help = server.render_long_help().to_string();
++        assert!(!help.contains("serverless-gateway"));
++        assert!(help.contains("exec-worker"));
++        let worker = server.find_subcommand_mut("exec-worker").unwrap();
++        let help = worker.render_long_help().to_string();
++        assert!(!help.contains("--connect"));
++        let args = Args::try_parse_from(["jcode", "server", "exec-worker"]).unwrap();
++        assert!(matches!(args.command, Some(Command::Server {
++            action: ServerCommand::ExecWorker { connect: None, .. }
++        })));
++        assert!(Args::try_parse_from(["jcode", "--ssh", "dev"]).is_ok());
++        assert!(Args::try_parse_from(["jcode", "cloud", "move", "--host", "dev"]).is_ok());
++        assert!(Args::try_parse_from(["jcode", "--socket", "/tmp/local.sock"]).is_ok());
++        assert!(Args::try_parse_from(["jcode", "login", "jcode"]).is_ok());
++    });
 +}
 +
 +
  #[test]
- fn only_file_controlled_debug_clients_need_parent_lifetime_binding() {
+ fn optional_configuration_env_distinguishes_absence_and_values() {
      let _lock = crate::storage::lock_test_env();
 diff --git a/src/cli/login.rs b/src/cli/login.rs
-index a793d5536..983d6d785 100644
+index 3ae6de241..b57e032df 100644
 --- a/src/cli/login.rs
 +++ b/src/cli/login.rs
 @@ -279,6 +279,11 @@ pub async fn run_login_provider(
@@ -12496,7 +13113,7 @@ index a793d5536..983d6d785 100644
      login_jcode_flow(no_browser).await
  }
 diff --git a/src/cli/login/tests.rs b/src/cli/login/tests.rs
-index 5a7c4de1f..7ac66f6ff 100644
+index 8690f384b..6b955f1ee 100644
 --- a/src/cli/login/tests.rs
 +++ b/src/cli/login/tests.rs
 @@ -1,5 +1,22 @@
@@ -12570,7 +13187,7 @@ index 5ce2eb72f..1b4afebdd 100644
 +    }
 +}
 diff --git a/src/cli/provider_init.rs b/src/cli/provider_init.rs
-index a131c1cae..6e10e5f7b 100644
+index 5d556cb89..855718354 100644
 --- a/src/cli/provider_init.rs
 +++ b/src/cli/provider_init.rs
 @@ -22,6 +22,7 @@ use crate::external_auth::{
@@ -12590,7 +13207,15 @@ index a131c1cae..6e10e5f7b 100644
              Self::Jcode => "jcode",
              Self::Claude => "claude",
              Self::AnthropicApi => "anthropic-api",
-@@ -1520,6 +1521,35 @@ async fn init_provider_with_options(
+@@ -1478,6 +1479,7 @@ pub async fn init_provider_for_serve(
+         .map(|v| !v.trim().is_empty())
+         .unwrap_or(false)
+     {
++        crate::serverless::ensure_hosted_serverless_allowed()?;
+         return Ok(Arc::new(
+             crate::serverless_client::ServerlessGatewayProvider::from_env()?,
+         ));
+@@ -1518,6 +1520,35 @@ async fn init_provider_with_options(
      .await
  }
 
@@ -12626,7 +13251,7 @@ index a131c1cae..6e10e5f7b 100644
  /// `strict_model`: a requested model that cannot be applied is an error
  /// instead of a warning.
  async fn init_provider_with_model_policy(
-@@ -1530,6 +1560,22 @@ async fn init_provider_with_model_policy(
+@@ -1528,6 +1559,22 @@ async fn init_provider_with_model_policy(
      allow_deferred_auth: bool,
      strict_model: bool,
  ) -> Result<Arc<dyn provider::Provider>> {

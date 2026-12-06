@@ -43,9 +43,16 @@ should stay off.
 
 Set `[provider].allowed_providers` to restrict model selection, model cycling,
 fallback, and completion requests to listed families. An absent or empty list
-keeps normal unrestricted behavior for other families. The jcode hosted family
-is always denied, including when explicitly listed in `allowed_providers`
-(patch `0004-disable-hosted-and-promotional-features.patch`).
+keeps normal unrestricted behavior for other families, except:
+
+- The jcode hosted family is always denied, including when explicitly listed in
+  `allowed_providers` (patch `0004-disable-hosted-and-promotional-features.patch`).
+- `antigravity` (official Antigravity ACP) requires explicit `"antigravity"`
+  membership in `allowed_providers`; an absent or empty list does not opt it in.
+  Even when allowlisted for ordinary interactive sessions, providers that own
+  the agent loop (including Antigravity ACP) are rejected for planning-only
+  coordinators, policy-bound workers, and extractors (patch
+  `0008-worker-blueprints-and-policy-driven-dispatch.patch`).
 
 ```toml
 [provider]
@@ -73,6 +80,9 @@ Important distinctions:
 
 - `openrouter` permits OpenRouter at its configured endpoint.
 - `openai-compatible` permits named OpenAI-compatible profiles.
+- `antigravity` requires explicit membership in `allowed_providers` for
+  discovery, login, restore, and interactive use, and is never permitted for
+  policy-bound coordinator, worker, or extractor roles.
 - `jcode` is recognized but cannot enable hosted routes in this fork.
 - `grok-build` permits Grok Build routes.
 

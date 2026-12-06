@@ -2,33 +2,13 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { gitExecutable, withIsolatedEnv } from "./isolation";
+import { withIsolatedEnv } from "./isolation";
 import { atomicWrite, withFileLock } from "./primitives";
 import { resolveBase } from "./sdk";
 import { dependencyOrder, discoverPatches, checkCatalog, type Patch } from "./patches";
-import { prepareWorktree } from "./worktree";
-import { exclusionsPath, loadExclusions, NEXTEST_VERSION, runCommand, runNextest, saveExclusions, type Output } from "./nextest";
-import { isRustTest } from "./metadata";
-
-export function executedTests(output: string): boolean {
-  return [...output.replace(/\x1b\[[0-9;]*m/g, "").matchAll(/^test result: \S+\. (\d+) passed; (\d+) failed;/gm)]
-    .some(match => Number(match[1]) + Number(match[2]) > 0);
-}
-
-export function appendSkips(command: string, exclusions: string[]): string {
-  const hasDelimiter = /\s--(?:\s|$)/.test(command);
-  const exact = hasDelimiter && /(?:^|\s)--exact(?:\s|$)/.test(command);
-  const tokens = exact ? new Set(command.split(/\s+/).map(t => t.replace(/^['"]|['"]$/g, ""))) : undefined;
-  const remaining = exclusions.filter(name => !tokens?.has(name));
-  const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
-  return command + (remaining.length ? `${hasDelimiter ? "" : " --"}${remaining.map(name => ` --skip ${quote(name)}`).join("")}` : "");
-}
-
-function git(worktree: string, args: string[]): string {
-  const result = Bun.spawnSync([gitExecutable(worktree), ...args], { cwd: worktree, stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`);
-  return result.stdout.toString().trim();
-}
+import { git, prepareWorktree } from "./worktree";
+import { ensureNextest, exclusionsPath, learnNextest, loadExclusions, NEXTEST_NO_TESTS, NEXTEST_VERSION, nextestRunArgs, runCommand, runNextest, saveExclusions, validationNextestArgs, type LearningPackage, type Output } from "./nextest";
+import { isRustTest, validationWords } from "./metadata";
 
 function assertClean(worktree: string, base?: string): void {
   if (git(worktree, ["status", "--porcelain", "--untracked-files=no"])) throw new Error(`validation requires clean tracked source: ${worktree}`);
@@ -37,15 +17,30 @@ function assertClean(worktree: string, base?: string): void {
 
 export async function runValidations(root: string, worktree: string, base: string, patches: Patch[], env: Record<string, string>, output?: Output, lockFds?: number[]): Promise<void> {
   const exclusions = (await loadExclusions(root, base))?.failed_tests ?? [];
+  let binary: string | undefined;
   for (const patch of patches) {
-    for (const declared of patch.metadata.commands) {
-      const rust = isRustTest(declared);
-      const command = rust ? appendSkips(declared, exclusions) : declared;
+    for (const command of patch.metadata.commands) {
+      const rust = isRustTest(command);
       const heading = `validating ${patch.name}: ${command}\n`;
       process.stdout.write(heading); output?.(heading);
-      const result = await runCommand(["bash", "-c", command], { cwd: worktree, env, output, lockFds });
-      if (result.code !== 0) throw new Error(`validation failed in ${patch.name}: ${command}`);
-      if (rust && !executedTests(result.stdout)) throw new Error(`validation failed in ${patch.name}: ${command} (no tests executed)`);
+      let args = ["bash", "-c", command];
+      if (rust) {
+        const translated = validationNextestArgs(command, exclusions);
+        binary ??= await ensureNextest(root, env);
+        args = [...nextestRunArgs(binary, root, worktree), ...translated];
+      }
+      // Run each validation command in its own disposable HOME/JCODE_HOME so
+      // persistent test artifacts from earlier commands (such as hotkey or
+      // model-picker usage files) cannot pollute later commands.
+      const result = await withIsolatedEnv(commandEnv => {
+        const merged: Record<string, string> = { ...env, HOME: commandEnv.HOME, JCODE_HOME: commandEnv.JCODE_HOME, XDG_CONFIG_HOME: commandEnv.XDG_CONFIG_HOME, XDG_CACHE_HOME: commandEnv.XDG_CACHE_HOME, XDG_DATA_HOME: commandEnv.XDG_DATA_HOME, XDG_STATE_HOME: commandEnv.XDG_STATE_HOME, XDG_RUNTIME_DIR: commandEnv.XDG_RUNTIME_DIR, JCODE_RUNTIME_DIR: commandEnv.JCODE_RUNTIME_DIR, TMPDIR: commandEnv.TMPDIR, TMP: commandEnv.TMP, TEMP: commandEnv.TEMP };
+        if (rust) merged.JCODE_DEV_FEATURE_PROFILE = "minimal";
+        return runCommand(args, { cwd: worktree, env: merged, output, lockFds });
+      });
+      if (result.code !== 0) {
+        const reason = rust && result.code === NEXTEST_NO_TESTS ? "no tests executed; nextest exit 4" : `exit ${result.code}`;
+        throw new Error(`validation failed in ${patch.name}: ${command} (${reason})`);
+      }
     }
   }
 }
@@ -99,7 +94,7 @@ export async function validationIdentity(root: string, name: string, base: strin
     if (result.exitCode !== 0) throw new Error(`rustc -Vv failed: ${result.stderr.toString().trim()}`);
     return result.stdout.toString().trim();
   });
-  const identity = { schema: 2, base, patches: closure.map(patch => [patch.name, fileHash(patch.path)]), rustc, exclusions: fileHash(exclusionsPath(root, base)), nextest: NEXTEST_VERSION, config: fileHash(join(root, "nextest.toml")) };
+  const identity = { schema: 3, base, patches: closure.map(patch => [patch.name, fileHash(patch.path)]), rustc, exclusions: fileHash(exclusionsPath(root, base)), nextest: NEXTEST_VERSION, config: fileHash(join(root, "nextest.toml")) };
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
@@ -176,6 +171,40 @@ export async function testAll(root: string, options: { only?: string[]; force?: 
   });
 }
 
+export function upstreamPackages(commands: readonly string[]): LearningPackage[] {
+  const packages = new Map<string, { bins: Set<string>; features: Set<string>; lib: boolean; tests: boolean }>([
+    ["jcode", { bins: new Set(["jcode"]), features: new Set(), lib: true, tests: false }],
+  ]);
+  for (const command of commands) {
+    const [launcher, subcommand, ...words] = validationWords(command);
+    if ((launcher !== "cargo" && launcher !== "scripts/cargo_exec.sh") || subcommand !== "test") continue;
+    const delimiter = words.indexOf("--");
+    const args = delimiter < 0 ? words : words.slice(0, delimiter);
+    const values = (flag: string) => args.flatMap((arg, i) => {
+      const value = arg === flag ? args[i + 1] : arg.startsWith(`${flag}=`) ? arg.slice(flag.length + 1) : undefined;
+      return value && !value.startsWith("-") ? [value] : [];
+    });
+    const bins = values("--bin");
+    const lib = args.includes("--lib");
+    const tests = args.includes("--tests") || values("--test").length > 0;
+    const allTargets = args.includes("--all-targets");
+    const fullPackage = !lib && !tests && !bins.length && !args.includes("--bins");
+    const features = [...values("--features"), ...values("-F")].flatMap(value => value.split(/[\s,]+/).filter(Boolean));
+    for (const name of [...values("-p"), ...values("--package")]) {
+      const pkg = packages.get(name) ?? { bins: new Set<string>(), features: new Set<string>(), lib: false, tests: false };
+      for (const bin of bins) pkg.bins.add(bin);
+      for (const feature of features) pkg.features.add(feature);
+      pkg.lib ||= lib || fullPackage || allTargets;
+      pkg.tests ||= tests || fullPackage || allTargets;
+      packages.set(name, pkg);
+    }
+  }
+  return [...packages.keys()].sort().map(name => {
+    const { bins, features, lib, tests } = packages.get(name)!;
+    return { name, bins: [...bins], features: [...features], lib, tests };
+  });
+}
+
 export async function learnUpstream(root: string, options: { merge?: boolean; repeat?: number } = {}): Promise<void> {
   root = resolve(root);
   const base = resolveBase(root);
@@ -185,15 +214,19 @@ export async function learnUpstream(root: string, options: { merge?: boolean; re
   await withFileLock(join(target, "catalog.lock"), fd => withIsolatedEnv(async env => {
     env.CARGO_TARGET_DIR = target;
     env.JCODE_CATALOG_ROOT = root;
+    const learnPackages = upstreamPackages((await discoverPatches(root)).flatMap(patch => patch.metadata.commands));
     const existing = options.merge ? await loadExclusions(root, base) : null;
     const worktree = await prepareWorktree(root, "patch-learn", base, [], undefined, [fd]);
     assertClean(worktree, base);
     const failed = new Set<string>(existing?.failed_tests ?? []);
+    const uncompilable = new Set<string>();
     for (let i = 0; i < repeat; i++) {
-      for (const name of await runNextest(root, worktree, base, "learn", env, undefined, [fd])) failed.add(name);
+      const { failedTests, uncompilablePackages } = await learnNextest(root, worktree, base, learnPackages, env, [fd]);
+      for (const name of failedTests) failed.add(name);
+      for (const name of uncompilablePackages) uncompilable.add(name);
       assertClean(worktree, base);
     }
     if (resolveBase(root) !== base) throw new Error("upstream pin changed during learning");
-    await saveExclusions(root, base, [...failed]);
+    await saveExclusions(root, base, [...failed], [...uncompilable]);
   }));
 }

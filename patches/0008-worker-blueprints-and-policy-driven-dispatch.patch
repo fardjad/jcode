@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fardjad Davari <public@fardjad.com>
-Date: Sat, 14 Nov 2026 08:56:36 +0100
+Date: Sun, 6 Dec 2026 02:16:28 +0100
 Subject: [PATCH] feat: add worker blueprints and policy-driven dispatch
 
 X-Jcode-Patch-Intent: Enable reusable worker blueprints, policy-driven dispatch, bounded text output, and read-only worker observation
@@ -14,6 +14,9 @@ swarm tools for these roles, wait for their results and allow bounded follow-up
 reads. Coordinator policy controls dispatch, retries, assistance, check caps
 and same-session handback. Dispatch freezes worker, extractor and communication
 policies for the operation; SDK and native tool permissions remain enforced.
+Reject providers whose owns_agent_loop() is true, including Antigravity ACP,
+for planning-only coordinators, policy-bound workers and extractors. Eligible
+ordinary sessions can still use ACP under 0006's provider opt-in.
 
 Align dispatched worker and extractor prompts with their blueprints: load
 dispatched worker and extractor blueprint instructions in session.system_prompt
@@ -56,7 +59,10 @@ rendering and status paths.
 Update guidance:
 Keep dispatched worker and extractor instructions in session.system_prompt and
 keep coordinator routing and upstream swarm mutually exclusive (both gated off
-when swarm is disabled).
+when swarm is disabled). Check the effective role before native workspace
+binding, restore, prompts or tools. Apply the same gate to explicit, restored,
+fallback and auth-refreshed routes; local policy must not depend on ACP honoring
+it.
 Keep schema and tool policy validation, frozen communication and extractor
 snapshots, process-local counters and authorized extraction across spawn,
 restore and clear. Do not reintroduce external_write_paths or separate grant
@@ -72,6 +78,8 @@ platform-specific extraction coverage.
 Validation:
 cargo test -p jcode-base worker_blueprint --lib
 cargo test -p jcode-app-core blueprint --lib
+cargo test -p jcode-app-core owns_agent_loop_ --lib
+cargo test -p jcode-base owns_agent_loop_on_allowlisted_antigravity_is_excluded_from_local_fallback --lib
 cargo test -p jcode-app-core worker_output --lib
 cargo test -p jcode-app-core dispatcher:: --lib
 cargo test -p jcode-app-core internal_command --lib
@@ -109,21 +117,35 @@ cargo test -p jcode-app-core extraction_restore_rejects_untrusted_identities --l
 cargo test -p jcode-base extraction_purpose_identity_serde_preserves_order_and_legacy_absence --lib
 cargo test -p jcode-pdf --lib
 cargo test -p jcode-swarm-core --lib
+cargo test -p jcode
+cargo test -p jcode-app-core
+cargo test -p jcode-base
+cargo test -p jcode-config-types
+cargo test -p jcode-pdf
+cargo test -p jcode-protocol
+cargo test -p jcode-provider-core
+cargo test -p jcode-swarm-core
+cargo test -p jcode-terminal-launch
+cargo test -p jcode-tui
 ---
  Cargo.lock                                    |    1 +
- crates/jcode-app-core/src/agent.rs            |  509 +++-
+ crates/jcode-app-core/src/agent.rs            |  593 ++++-
  .../src/agent/conversation_reset.rs           |   41 +-
  crates/jcode-app-core/src/agent/prompting.rs  |   25 +-
+ crates/jcode-app-core/src/agent/provider.rs   |   12 +
+ .../src/agent/provider_prewarm.rs             |    3 +
  .../src/agent/response_recovery.rs            |   33 +
- .../src/agent/session_restore.rs              |   16 +-
- crates/jcode-app-core/src/agent/status.rs     |   34 +
+ .../src/agent/session_restore.rs              |   17 +-
+ crates/jcode-app-core/src/agent/status.rs     |   38 +
+ .../src/agent/stream_request_preparation.rs   |   26 +-
  .../jcode-app-core/src/agent/tool_handoff.rs  |   10 +-
- .../src/agent/turn_execution.rs               |  285 ++-
- crates/jcode-app-core/src/agent/turn_loops.rs |   99 +-
- .../src/agent/turn_streaming_mpsc.rs          |   57 +-
+ .../src/agent/turn_execution.rs               |  289 ++-
+ crates/jcode-app-core/src/agent/turn_loops.rs |  122 +-
+ .../src/agent/turn_streaming_mpsc.rs          |   69 +-
  .../turn_streaming_mpsc_handoff_tests.rs      |   41 +
  crates/jcode-app-core/src/agent_tests.rs      |  747 ++++++
  .../src/agent_tests/blueprint_schema.rs       |  829 ++++++
+ .../src/agent_tests/native_agent_route.rs     |   83 +
  .../src/protocol_tests/comm_requests.rs       |    2 +
  crates/jcode-app-core/src/server.rs           |   94 +-
  .../src/server/background_tasks.rs            |  152 +-
@@ -172,7 +194,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/dispatch_observer.rs           |  539 ++++
  .../src/server/dispatcher/decisions.rs        |  855 +++++++
  .../src/server/dispatcher/mod.rs              |  483 ++++
- .../src/server/dispatcher/runtime.rs          |  564 +++++
+ .../src/server/dispatcher/runtime.rs          |  565 +++++
  .../src/server/dispatcher/runtime_store.rs    |  871 +++++++
  .../src/server/dispatcher/runtime_tests.rs    | 2240 +++++++++++++++++
  .../src/server/dispatcher/tests.rs            |  426 ++++
@@ -180,7 +202,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/extraction_handler_tests.rs    |  618 +++++
  .../src/server/extraction_operation.rs        |  516 ++++
  .../src/server/group_transfer_tests.rs        |    6 +
- crates/jcode-app-core/src/server/headless.rs  |  106 +-
+ crates/jcode-app-core/src/server/headless.rs  |  116 +-
  .../src/server/idle_hibernation.rs            |    1 +
  .../src/server/internal_command.rs            | 1126 +++++++++
  .../src/server/lane_dispatch.rs               |   42 +-
@@ -202,7 +224,7 @@ cargo test -p jcode-swarm-core --lib
  .../src/server/swarm_watchdog_tests.rs        |    1 +
  crates/jcode-app-core/src/server/tests.rs     |    2 +
  .../src/server/window_closure_tests.rs        |    1 +
- .../src/server/worker_revive.rs               |   49 +
+ .../src/server/worker_revive.rs               |   54 +
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
@@ -221,7 +243,7 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-app-core/src/tool/read.rs        |  158 +-
  crates/jcode-app-core/src/tool/read/tests.rs  |   80 +
  .../src/tool/registry_lifecycle.rs            |    6 +-
- crates/jcode-app-core/src/tool/tests.rs       |    2 +-
+ crates/jcode-app-core/src/tool/tests.rs       |    8 +-
  crates/jcode-app-core/src/tool/tests/sdk.rs   |   34 +
  .../src/tool/worker_output_tests.rs           |  550 ++++
  crates/jcode-base/Cargo.toml                  |    2 +-
@@ -234,8 +256,11 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-base/src/config_tests.rs         |   53 +
  crates/jcode-base/src/hooks.rs                |    5 +
  crates/jcode-base/src/lib.rs                  |    1 +
- crates/jcode-base/src/session.rs              |  109 +
+ crates/jcode-base/src/provider/mod.rs         |   38 +-
+ .../jcode-base/src/provider/policy_tests.rs   |   21 +
+ crates/jcode-base/src/session.rs              |  107 +
  crates/jcode-base/src/session/journal.rs      |    5 +-
+ .../src/session/remote_startup_snapshot.rs    |    2 +
  crates/jcode-base/src/session_tests/cases.rs  |  290 +++
  crates/jcode-base/src/terminal_launch.rs      |   90 +
  crates/jcode-base/src/worker_blueprint.rs     | 2150 ++++++++++++++++
@@ -248,6 +273,7 @@ cargo test -p jcode-swarm-core --lib
  crates/jcode-protocol/src/protocol_tests.rs   |   11 +
  .../src/protocol_tests/comm_requests.rs       |   16 +
  crates/jcode-protocol/src/wire.rs             |   24 +
+ crates/jcode-provider-core/src/lib.rs         |   35 +
  crates/jcode-swarm-core/src/lib.rs            |   37 +
  crates/jcode-terminal-launch/src/lib.rs       |  180 ++
  .../src/lib_spawn_command.rs                  |   32 +-
@@ -265,7 +291,7 @@ cargo test -p jcode-swarm-core --lib
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 155 files changed, 26447 insertions(+), 430 deletions(-)
+ 163 files changed, 26785 insertions(+), 460 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/decisions.rs
@@ -288,7 +314,7 @@ cargo test -p jcode-swarm-core --lib
  create mode 100644 crates/jcode-config-types/src/delegation.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index fdd7417e3..a56e24575 100644
+index e1ce0e5c7..dc3fa8670 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3852,6 +3852,7 @@ dependencies = [
@@ -300,12 +326,12 @@ index fdd7417e3..a56e24575 100644
   "open",
   "proctitle",
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
-index 82a875b1f..1a16e6a18 100644
+index f94d47779..70d1e3994 100644
 --- a/crates/jcode-app-core/src/agent.rs
 +++ b/crates/jcode-app-core/src/agent.rs
-@@ -83,6 +83,123 @@ const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
- mod cache_request;
- use cache_request::kv_cache_request_event;
+@@ -86,6 +86,122 @@ use cache_request::kv_cache_request_event;
+ #[path = "agent/cache_monitor.rs"]
+ mod cache_monitor;
 
 +/// Apply the optional coordinator tool policy to a root session's allowed-tools
 +/// and disabled-tools sets. The coordinator policy is sourced from the reserved
@@ -423,11 +449,10 @@ index 82a875b1f..1a16e6a18 100644
 +    }
 +}
 +
-+
- impl Agent {
-     /// Provider identity used for cache retention lookups. Generic OpenAI is
-     /// only refined when the credential mode is explicitly pinned.
-@@ -272,8 +389,19 @@ pub struct Agent {
+ fn log_agent_provider_stream_lifecycle(
+     level: logging::LogLevel,
+     agent: &Agent,
+@@ -151,8 +267,19 @@ pub struct Agent {
      active_skill: Option<String>,
      allowed_tools: Option<HashSet<String>>,
      disabled_tools: HashSet<String>,
@@ -447,7 +472,7 @@ index 82a875b1f..1a16e6a18 100644
      /// MCP top-level definition exposure policy captured when the session starts.
      mcp_tools_mode: crate::config::McpToolsMode,
      /// Provider-specific session ID for conversation resume (e.g., Claude Code CLI session)
-@@ -349,6 +477,13 @@ pub struct Agent {
+@@ -228,6 +355,13 @@ pub struct Agent {
      announced_skills_scan_index: usize,
      /// Whether memory features are enabled for this session
      memory_enabled: bool,
@@ -461,7 +486,103 @@ index 82a875b1f..1a16e6a18 100644
      /// One-step undo snapshot captured before the most recent rewind.
      rewind_undo_snapshot: Option<RewindUndoSnapshot>,
      /// Channel for tools to request stdin input from the user
-@@ -470,9 +605,15 @@ impl Agent {
+@@ -260,6 +394,72 @@ pub struct Agent {
+ }
+
+ impl Agent {
++    fn policy_bound_role(
++        swarm_enabled: bool,
++        parent_id: Option<&str>,
++        policy: Option<&crate::session::WorkerBlueprintPolicy>,
++    ) -> bool {
++        policy.is_some() || (parent_id.is_none() && coordinator_policy_active(swarm_enabled))
++    }
++
++    pub(crate) fn ensure_provider_uses_local_agent_loop(provider: &dyn Provider) -> Result<()> {
++        anyhow::ensure!(
++            !provider.owns_agent_loop(),
++            jcode_provider_core::ExternalAgentLoopDenied
++        );
++        Ok(())
++    }
++
++    fn uses_local_agent_policy(&self) -> bool {
++        Self::policy_bound_role(
++            self.swarm_enabled,
++            self.session.parent_id.as_deref(),
++            self.session.worker_blueprint_policy.as_ref(),
++        )
++    }
++
++    fn ensure_model_uses_local_agent_loop(model: &str) -> Result<()> {
++        use jcode_provider_core::{ModelRouteApiMethod, ProviderFamily};
++        if let Some((prefix, _)) = model.trim().split_once(':') {
++            let prefix = prefix.trim();
++            anyhow::ensure!(
++                ModelRouteApiMethod::parse(prefix).provider_family() != Some(ProviderFamily::Antigravity)
++                    && ProviderFamily::parse(prefix) != Some(ProviderFamily::Antigravity),
++                jcode_provider_core::ExternalAgentLoopDenied
++            );
++        }
++        Ok(())
++    }
++
++    pub(crate) fn ensure_session_agent_loop_allowed(
++        provider: &dyn Provider,
++        session: &Session,
++        swarm_enabled: bool,
++    ) -> Result<()> {
++        if Self::policy_bound_role(swarm_enabled, session.parent_id.as_deref(), session.worker_blueprint_policy.as_ref()) {
++            Self::ensure_provider_uses_local_agent_loop(provider)?;
++            if session.model.as_deref().is_none_or(str::is_empty) {
++                if let Some(route) = session.route_api_method.as_deref() {
++                    Self::ensure_model_uses_local_agent_loop(&format!("{route}:"))?;
++                }
++                if let Some(key) = session.provider_key.as_deref() {
++                    Self::ensure_model_uses_local_agent_loop(&format!("{key}:"))?;
++                }
++            }
++            let model = crate::provider::MultiProvider::model_switch_request_for_session_route(
++                session.model.as_deref().unwrap_or(""),
++                session.provider_key.as_deref(),
++                session.route_api_method.as_deref(),
++            );
++            Self::ensure_model_uses_local_agent_loop(&model)?;
++        }
++        Ok(())
++    }
++
++    pub(crate) fn ensure_agent_loop_allowed(&self) -> Result<()> {
++        Self::ensure_session_agent_loop_allowed(self.provider.as_ref(), &self.session, self.swarm_enabled)
++    }
++
+     pub(crate) fn server_turn_observer(&self) -> TurnObserver {
+         self.turn_ownership.observer()
+     }
+@@ -270,6 +470,7 @@ impl Agent {
+
+     pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
+         self.ensure_hosted_session_route_allowed()?;
++        self.ensure_agent_loop_allowed()?;
+         self.turn_ownership.claim()
+     }
+
+@@ -328,7 +529,13 @@ impl Agent {
+         disabled_tools: HashSet<String>,
+     ) -> Self {
+         let t = Instant::now();
+-        provider.set_session_id(&session.id);
++        if Self::ensure_session_agent_loop_allowed(
++            provider.as_ref(),
++            &session,
++            crate::config::config().features.swarm,
++        ).is_ok() {
++            provider.set_session_id(&session.id);
++        }
+         let skills = SkillRegistry::shared_snapshot();
+         let skills_ms = t.elapsed().as_millis();
+         let tool_config = &crate::config::config().tools;
+@@ -349,9 +556,15 @@ impl Agent {
              skills,
              session,
              active_skill: None,
@@ -479,7 +600,7 @@ index 82a875b1f..1a16e6a18 100644
              mcp_tools_mode: tool_config.mcp_tools,
              provider_session_id: None,
              last_upstream_provider: None,
-@@ -499,6 +640,8 @@ impl Agent {
+@@ -378,6 +591,8 @@ impl Agent {
              announced_skills: HashSet::new(),
              announced_skills_scan_index: 0,
              memory_enabled: crate::config::config().features.memory,
@@ -488,7 +609,7 @@ index 82a875b1f..1a16e6a18 100644
              rewind_undo_snapshot: None,
              stdin_request_tx: None,
              provider_runtime_state: ProviderRuntimeState::observed(initial_provider_model),
-@@ -512,6 +655,12 @@ impl Agent {
+@@ -391,6 +606,12 @@ impl Agent {
          };
          let t = Instant::now();
          agent.refresh_prompt_skills_snapshot();
@@ -501,7 +622,7 @@ index 82a875b1f..1a16e6a18 100644
          logging::info(&format!(
              "[TIMING] agent build_base: skills={skills_ms}ms, agents_md={agents_md_ms}ms, prompt_skills={}ms",
              t.elapsed().as_millis()
-@@ -519,6 +668,169 @@ impl Agent {
+@@ -398,6 +619,172 @@ impl Agent {
          agent
      }
 
@@ -513,6 +634,9 @@ index 82a875b1f..1a16e6a18 100644
 +        &mut self,
 +        policy: Option<&crate::session::WorkerBlueprintPolicy>,
 +    ) -> anyhow::Result<()> {
++        if policy.is_some() {
++            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++        }
 +        let extraction_scope = policy.and_then(|policy| policy.extraction_purpose.as_ref())
 +            .map(crate::tool::extraction_scope::ExtractionScope::from_purpose)
 +            .transpose()?;
@@ -671,7 +795,7 @@ index 82a875b1f..1a16e6a18 100644
      fn current_skills_snapshot(&self) -> Arc<SkillRegistry> {
          // Global skills come from the process-wide shared registry; the
          // project-local overlay is composed fresh from this session's
-@@ -580,6 +892,25 @@ impl Agent {
+@@ -459,6 +846,32 @@ impl Agent {
          Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true)
      }
 
@@ -682,6 +806,13 @@ index 82a875b1f..1a16e6a18 100644
 +        parent_id: Option<String>,
 +        worker_blueprint_policy: Option<crate::session::WorkerBlueprintPolicy>,
 +    ) -> anyhow::Result<Self> {
++        if Self::policy_bound_role(
++            crate::config::config().features.swarm,
++            parent_id.as_deref(),
++            worker_blueprint_policy.as_ref(),
++        ) {
++            Self::ensure_provider_uses_local_agent_loop(provider.as_ref())?;
++        }
 +        let mut agent = Self::new_with_parent_and_initial_working_dir(
 +            provider,
 +            registry,
@@ -697,7 +828,7 @@ index 82a875b1f..1a16e6a18 100644
      fn new_with_initial_ownership(
          provider: Arc<dyn Provider>,
          registry: Registry,
-@@ -595,6 +926,24 @@ impl Agent {
+@@ -474,6 +887,24 @@ impl Agent {
              *lap = Instant::now();
          };
          let tool_selection = crate::config::config().tools.selection();
@@ -722,7 +853,7 @@ index 82a875b1f..1a16e6a18 100644
          let mut session = Session::create(parent_id, None);
          if let Some(working_dir) = working_dir {
              session.working_dir = Some(working_dir.to_string());
-@@ -604,8 +953,8 @@ impl Agent {
+@@ -483,8 +914,8 @@ impl Agent {
              provider,
              registry,
              session,
@@ -733,7 +864,7 @@ index 82a875b1f..1a16e6a18 100644
          );
          mark("build_base", &mut lap);
          // activate_concurrency_tracking writes the presence markers when the
-@@ -613,6 +962,10 @@ impl Agent {
+@@ -492,6 +923,10 @@ impl Agent {
          // session never touches the marker files.
          agent.session.mark_active_unregistered();
          mark("mark_active", &mut lap);
@@ -744,7 +875,7 @@ index 82a875b1f..1a16e6a18 100644
          agent.session.model = Some(agent.provider_model());
          agent.session.provider_key = agent.provider_key_for_new_session();
          agent.reconcile_explicit_provider_pin_route();
-@@ -661,13 +1014,40 @@ impl Agent {
+@@ -540,13 +975,40 @@ impl Agent {
          session: Session,
          allowed_tools: Option<HashSet<String>>,
      ) -> Self {
@@ -787,7 +918,7 @@ index 82a875b1f..1a16e6a18 100644
          };
          let mut agent = Self::build_base(
              provider,
-@@ -676,6 +1056,15 @@ impl Agent {
+@@ -555,6 +1017,15 @@ impl Agent {
              tool_selection.allowed_tools,
              tool_selection.disabled_tools,
          );
@@ -803,7 +934,7 @@ index 82a875b1f..1a16e6a18 100644
          // begin_concurrency_tracking below writes the presence markers.
          agent.session.mark_active_unregistered();
          if agent.session.provider_key.is_none() {
-@@ -1179,6 +1568,114 @@ impl Agent {
+@@ -1058,6 +1529,114 @@ impl Agent {
          &self.session.id
      }
 
@@ -1026,6 +1157,52 @@ index 3b4f484ea..cc9cdb9e5 100644
          split
              .dynamic_part
              .push_str(&crate::screen_context::dynamic_prompt(self.session_id()));
+diff --git a/crates/jcode-app-core/src/agent/provider.rs b/crates/jcode-app-core/src/agent/provider.rs
+index 9b90a55e7..2becf3f9c 100644
+--- a/crates/jcode-app-core/src/agent/provider.rs
++++ b/crates/jcode-app-core/src/agent/provider.rs
+@@ -278,7 +278,13 @@ impl Agent {
+         {
+             anyhow::bail!("Jcode hosted provider is disabled in this build");
+         }
++        if self.uses_local_agent_policy() {
++            Self::ensure_model_uses_local_agent_loop(&selection.routed_model_spec())?;
++        }
+         self.provider.set_route_selection(selection)?;
++        if self.uses_local_agent_policy() {
++            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++        }
+         let resolved_model = self.provider.model();
+         self.session.provider_key = Some(selection.runtime_key.stable_id());
+         self.session.route_api_method = Some(selection.api_method.clone());
+@@ -308,7 +314,13 @@ impl Agent {
+         {
+             anyhow::bail!("Jcode hosted provider is disabled in this build");
+         }
++        if self.uses_local_agent_policy() {
++            Self::ensure_model_uses_local_agent_loop(model)?;
++        }
+         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
++        if self.uses_local_agent_policy() {
++            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++        }
+         let resolved_model = self.provider.model();
+         self.session.provider_key =
+             crate::provider::MultiProvider::session_provider_key_after_model_switch(
+diff --git a/crates/jcode-app-core/src/agent/provider_prewarm.rs b/crates/jcode-app-core/src/agent/provider_prewarm.rs
+index 8e84b450b..7a1c3f7ed 100644
+--- a/crates/jcode-app-core/src/agent/provider_prewarm.rs
++++ b/crates/jcode-app-core/src/agent/provider_prewarm.rs
+@@ -8,6 +8,9 @@ impl Agent {
+     /// customization can therefore still change the foreground tool snapshot;
+     /// the provider is responsible for discarding an incompatible warmup.
+     pub(crate) async fn prewarm_provider_idle(&self) {
++        if self.ensure_agent_loop_allowed().is_err() {
++            return;
++        }
+         self.provider.set_session_id(&self.session.id);
+         self.bind_provider_workspace();
+         if self.provider.owns_agent_loop() {
 diff --git a/crates/jcode-app-core/src/agent/response_recovery.rs b/crates/jcode-app-core/src/agent/response_recovery.rs
 index 556d16544..a846bcc01 100644
 --- a/crates/jcode-app-core/src/agent/response_recovery.rs
@@ -1071,10 +1248,18 @@ index 556d16544..a846bcc01 100644
          agent
              .session
 diff --git a/crates/jcode-app-core/src/agent/session_restore.rs b/crates/jcode-app-core/src/agent/session_restore.rs
-index 39ac64072..b27462ee8 100644
+index 39ac64072..861d548f6 100644
 --- a/crates/jcode-app-core/src/agent/session_restore.rs
 +++ b/crates/jcode-app-core/src/agent/session_restore.rs
-@@ -76,8 +76,7 @@ impl Agent {
+@@ -55,6 +55,7 @@ impl Agent {
+         let load_start = Instant::now();
+         let mut session = Session::load_for_resume(session_id)?;
+         Self::ensure_session_route_allowed(&session)?;
++        Self::ensure_session_agent_loop_allowed(self.provider.as_ref(), &session, self.swarm_enabled)?;
+         if let Some(working_dir) = working_dir {
+             session.working_dir = Some(working_dir.to_string());
+             session.refresh_initial_session_context_message();
+@@ -76,8 +77,7 @@ impl Agent {
          let close_ms = assign_start.elapsed().as_millis();
          // Restore provider_session_id for Claude CLI session resume
          self.provider_session_id = session.provider_session_id.clone();
@@ -1084,7 +1269,7 @@ index 39ac64072..b27462ee8 100644
          let swap_ms = assign_start.elapsed().as_millis() - close_ms;
          let lap = Instant::now();
          self.provider.set_session_id(&self.session.id);
-@@ -86,11 +85,14 @@ impl Agent {
+@@ -86,11 +86,14 @@ impl Agent {
          self.refresh_agents_md_snapshot();
          let agents_md_ms = lap.elapsed().as_millis();
          let lap = Instant::now();
@@ -1105,7 +1290,7 @@ index 39ac64072..b27462ee8 100644
          let assign_ms = assign_start.elapsed().as_millis();
          if assign_ms >= 50 {
 diff --git a/crates/jcode-app-core/src/agent/status.rs b/crates/jcode-app-core/src/agent/status.rs
-index e0e9caf05..3cc0f2ad8 100644
+index e0e9caf05..18fdefb65 100644
 --- a/crates/jcode-app-core/src/agent/status.rs
 +++ b/crates/jcode-app-core/src/agent/status.rs
 @@ -22,6 +22,40 @@ fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -
@@ -1149,6 +1334,78 @@ index e0e9caf05..3cc0f2ad8 100644
      /// Read-only source for splitting a new session before its first persistence.
      pub(crate) fn session_for_split(&self) -> &Session {
          &self.session
+@@ -260,6 +294,10 @@ impl Agent {
+     /// session's route metadata is rewritten to match, so swarm workers and
+     /// later resumes inherit the route this session actually runs on.
+     pub(crate) fn restore_session_model_from_session(&mut self) {
++        if let Err(error) = self.ensure_agent_loop_allowed() {
++            logging::warn(&format!("Cannot restore session {}: {error}", self.session.id));
++            return;
++        }
+         // Do not replace a hosted route with the current provider when an old
+         // session has route metadata but no model. Turn admission rejects it.
+         if self.session.model.is_none() && self.ensure_hosted_session_route_allowed().is_err() {
+diff --git a/crates/jcode-app-core/src/agent/stream_request_preparation.rs b/crates/jcode-app-core/src/agent/stream_request_preparation.rs
+index a3e2c27c6..50cd5d3a7 100644
+--- a/crates/jcode-app-core/src/agent/stream_request_preparation.rs
++++ b/crates/jcode-app-core/src/agent/stream_request_preparation.rs
+@@ -3,6 +3,21 @@
+ use super::*;
+
+ impl Agent {
++    pub(in crate::agent) async fn complete_with_agent_policy(
++        provider: &dyn Provider,
++        local_agent_only: bool,
++        messages: &[Message],
++        tools: &[ToolDefinition],
++        prompt: &crate::prompt::SplitSystemPrompt,
++        resume_session_id: Option<&str>,
++    ) -> Result<crate::provider::EventStream> {
++        if local_agent_only {
++            provider.complete_split_local_agent(messages, tools, &prompt.static_part, &prompt.dynamic_part, resume_session_id).await
++        } else {
++            provider.complete_split(messages, tools, &prompt.static_part, &prompt.dynamic_part, resume_session_id).await
++        }
++    }
++
+     /// ACP owns conversation state and tool execution. Only forward the latest
+     /// visible user input, never harness reminders or a synthesized inference prompt.
+     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+@@ -29,21 +44,22 @@ impl Agent {
+     pub(super) async fn prepare_stream_request(
+         &mut self,
+         event_tx: &crate::stream_batching::BatchingSender,
+-    ) -> (
++    ) -> Result<(
+         Vec<ToolDefinition>,
+         crate::prompt::SplitSystemPrompt,
+         Vec<Message>,
+-    ) {
++    )> {
++        self.ensure_agent_loop_allowed()?;
+         self.bind_provider_workspace();
+         if self.provider.owns_agent_loop() {
+-            return (
++            return Ok((
+                 Vec::new(),
+                 crate::prompt::SplitSystemPrompt {
+                     static_part: String::new(),
+                     dynamic_part: String::new(),
+                 },
+                 self.native_agent_messages(),
+-            );
++            ));
+         }
+         // Start provider transport setup before deriving and potentially
+         // compacting the request history. This is the first point where the
+@@ -84,6 +100,6 @@ impl Agent {
+             split_prompt = self.build_system_prompt_split(None);
+         }
+
+-        (tools, split_prompt, messages)
++        Ok((tools, split_prompt, messages))
+     }
+ }
 diff --git a/crates/jcode-app-core/src/agent/tool_handoff.rs b/crates/jcode-app-core/src/agent/tool_handoff.rs
 index a3c5907ee..939efa126 100644
 --- a/crates/jcode-app-core/src/agent/tool_handoff.rs
@@ -1172,10 +1429,10 @@ index a3c5907ee..939efa126 100644
      .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
      tokio::select! {
 diff --git a/crates/jcode-app-core/src/agent/turn_execution.rs b/crates/jcode-app-core/src/agent/turn_execution.rs
-index ebc701f71..f94b0f6cf 100644
+index bde283375..792e0331d 100644
 --- a/crates/jcode-app-core/src/agent/turn_execution.rs
 +++ b/crates/jcode-app-core/src/agent/turn_execution.rs
-@@ -17,15 +17,55 @@ impl Agent {
+@@ -20,15 +20,56 @@ impl Agent {
          }
          Ok(())
      }
@@ -1190,9 +1447,7 @@ index ebc701f71..f94b0f6cf 100644
 +    ) {
 +        self.dispatch_observer = observer;
 +    }
-
--    /// Refuse to run a model turn when this session moved to another machine
--    /// or this in-memory copy is older than the transcript on disk.
++
 +    pub(crate) fn observe_dispatch_frame(
 +        &self,
 +        frame: crate::server::dispatch_observer::ObserverFrame,
@@ -1222,10 +1477,13 @@ index ebc701f71..f94b0f6cf 100644
 +            });
 +        }
 +    }
-+
+
+-    /// Refuse to run a model turn when this session moved to another machine
+-    /// or this in-memory copy is older than the transcript on disk.
 +    /// Refuse to run when the route, extraction policy or session lease is invalid.
      pub(crate) fn ensure_session_lease(&self) -> Result<()> {
          self.ensure_hosted_session_route_allowed()?;
++        self.ensure_agent_loop_allowed()?;
 +        anyhow::ensure!(
 +            !crate::tool::extraction_restore_blocked(&self.session.id),
 +            "Extraction session policy could not be restored"
@@ -1233,7 +1491,7 @@ index ebc701f71..f94b0f6cf 100644
          let account_route = self
              .session
              .route_api_method
-@@ -58,6 +98,43 @@ impl Agent {
+@@ -61,6 +102,43 @@ impl Agent {
          )
      }
 
@@ -1277,7 +1535,7 @@ index ebc701f71..f94b0f6cf 100644
      /// Run a single turn with the given user message
      pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
          let _turn = self.claim_server_turn()?;
-@@ -68,10 +145,7 @@ impl Agent {
+@@ -71,10 +149,7 @@ impl Agent {
          let input_id = self.add_message(
              Role::User,
              vec![ContentBlock::Text {
@@ -1289,7 +1547,7 @@ index ebc701f71..f94b0f6cf 100644
                  cache_control: None,
              }],
          );
-@@ -110,10 +184,7 @@ impl Agent {
+@@ -113,10 +188,7 @@ impl Agent {
          let input_id = self.add_message_with_display_role(
              Role::User,
              vec![ContentBlock::Text {
@@ -1301,7 +1559,7 @@ index ebc701f71..f94b0f6cf 100644
                  cache_control: None,
              }],
              display_role,
-@@ -328,7 +399,7 @@ impl Agent {
+@@ -331,7 +403,7 @@ impl Agent {
 
      /// Persist a model-visible `<system-reminder>` message at the tail
      /// of the transcript so it does not disturb the cached prompt prefix.
@@ -1310,7 +1568,7 @@ index ebc701f71..f94b0f6cf 100644
          let reminder = reminder.trim();
          if reminder.is_empty() {
              return Ok(());
-@@ -369,10 +440,7 @@ impl Agent {
+@@ -372,10 +444,7 @@ impl Agent {
          let text = if continues_turn {
              user_message.to_string()
          } else {
@@ -1322,7 +1580,7 @@ index ebc701f71..f94b0f6cf 100644
          };
          blocks.push(ContentBlock::Text {
              text,
-@@ -529,6 +597,47 @@ impl Agent {
+@@ -505,6 +574,47 @@ impl Agent {
          }
      }
 
@@ -1370,7 +1628,17 @@ index ebc701f71..f94b0f6cf 100644
      /// Mark this session as an inline swarm worker. When enabled, the streaming
      /// loop publishes a throttled output tail to the global bus so a
      /// coordinator can render a live inline gallery viewport for it.
-@@ -758,21 +867,30 @@ impl Agent {
+@@ -550,6 +660,9 @@ impl Agent {
+     /// `tool_definitions`, this does not pin the tool snapshot or consume the
+     /// one-shot late-MCP-discovery check before the first real turn.
+     pub(crate) async fn prewarm_provider(&self) {
++        if self.ensure_agent_loop_allowed().is_err() {
++            return;
++        }
+         self.provider.set_session_id(&self.session.id);
+         self.bind_provider_workspace();
+         if self.provider.owns_agent_loop() {
+@@ -738,21 +851,30 @@ impl Agent {
              .as_ref()
              .and_then(|c| c.enabled.as_ref())
              .map(|names| names.iter().cloned().collect());
@@ -1405,7 +1673,7 @@ index ebc701f71..f94b0f6cf 100644
              tools.retain(|tool| {
                  !self
                      .registry
-@@ -788,13 +906,44 @@ impl Agent {
+@@ -768,13 +890,44 @@ impl Agent {
              self.apply_mcp_tool_exposure(&mut tools);
          }
          let mut tools = crate::tool::sdk::apply_definitions(&self.session.id, tools);
@@ -1453,7 +1721,7 @@ index ebc701f71..f94b0f6cf 100644
          let loader = crate::tool::load_tools::LOAD_TOOLS_NAME;
          let sdk_disabled: HashSet<String> = sdk
              .iter()
-@@ -1090,6 +1239,7 @@ impl Agent {
+@@ -1070,6 +1223,7 @@ impl Agent {
          let allowed = self.allowed_tools.as_ref();
          registry_names.iter().any(|name| {
              name.starts_with("mcp__")
@@ -1461,7 +1729,7 @@ index ebc701f71..f94b0f6cf 100644
                  && allowed
                      .map(|set| self.registry.tool_is_allowed(set, name))
                      .unwrap_or(true)
-@@ -1157,6 +1307,7 @@ impl Agent {
+@@ -1137,6 +1291,7 @@ impl Agent {
              .await
              .into_iter()
              .filter(|name| name.starts_with("mcp__"))
@@ -1469,7 +1737,7 @@ index ebc701f71..f94b0f6cf 100644
              .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
              .filter(|name| {
                  enabled.is_some()
-@@ -1199,7 +1350,11 @@ impl Agent {
+@@ -1179,7 +1334,11 @@ impl Agent {
              graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
              execution_mode: ToolExecutionMode::Direct,
          };
@@ -1482,7 +1750,7 @@ index ebc701f71..f94b0f6cf 100644
      }
 
      pub fn add_manual_tool_use(
-@@ -1259,6 +1414,18 @@ impl Agent {
+@@ -1239,6 +1398,18 @@ impl Agent {
          } else {
              Registry::resolve_tool_name(unqualified_name)
          };
@@ -1501,7 +1769,7 @@ index ebc701f71..f94b0f6cf 100644
          let mut sdk_enabled = false;
          if let Some(config) = crate::tool::sdk::config(&self.session.id) {
              let disabled = config.disabled.into_iter().collect();
-@@ -1297,6 +1464,38 @@ impl Agent {
+@@ -1277,6 +1448,38 @@ impl Agent {
                  "Tool 'jcode_docs' is disabled in self-development mode. Read the working tree documentation instead."
              ));
          }
@@ -1540,7 +1808,7 @@ index ebc701f71..f94b0f6cf 100644
          if sdk_enabled {
              return Ok(());
          }
-@@ -1478,6 +1677,46 @@ impl Agent {
+@@ -1458,6 +1661,46 @@ impl Agent {
      }
  }
 
@@ -1588,10 +1856,10 @@ index ebc701f71..f94b0f6cf 100644
  mod turn_usage;
  use turn_usage::turn_token_usage_after;
 diff --git a/crates/jcode-app-core/src/agent/turn_loops.rs b/crates/jcode-app-core/src/agent/turn_loops.rs
-index c5c960f40..58f19cf78 100644
+index f0d5343f4..f9b1839c0 100644
 --- a/crates/jcode-app-core/src/agent/turn_loops.rs
 +++ b/crates/jcode-app-core/src/agent/turn_loops.rs
-@@ -155,6 +155,8 @@ impl Agent {
+@@ -43,6 +43,8 @@ impl Agent {
          let mut todo_nudge_sent = false;
          let mut consecutive_malformed_tool_rounds = 0u32;
          let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
@@ -1600,7 +1868,7 @@ index c5c960f40..58f19cf78 100644
 
          'turn_loop: loop {
              // Do not start another provider request once a cancel has been
-@@ -164,6 +166,17 @@ impl Agent {
+@@ -52,6 +54,17 @@ impl Agent {
                  logging::info("Cancel observed at turn-loop head - not starting another request");
                  break;
              }
@@ -1618,7 +1886,48 @@ index c5c960f40..58f19cf78 100644
              if let Some(block) = self.session.migration_lease_block() {
                  logging::info(&format!(
                      "Session migrated mid-turn - stopping local turn loop: {block}"
-@@ -489,6 +502,9 @@ impl Agent {
+@@ -65,6 +78,7 @@ impl Agent {
+                     repaired
+                 ));
+             }
++            self.ensure_agent_loop_allowed()?;
+             self.bind_provider_workspace();
+             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
+                 (
+@@ -197,21 +211,21 @@ impl Agent {
+             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
+             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
+             self.last_status_detail = None;
++            self.ensure_agent_loop_allowed()?;
+             self.provider.set_session_id(&self.session.id);
+-            let completion = self
+-                .provider
+-                .complete_split(
+-                    send_messages,
+-                    &tools,
+-                    &split_prompt.static_part,
+-                    &split_prompt.dynamic_part,
+-                    self.provider_session_id.as_deref(),
+-                )
+-                .await;
++            let completion = Self::complete_with_agent_policy(
++                self.provider.as_ref(),
++                self.uses_local_agent_policy(),
++                send_messages,
++                &tools,
++                &split_prompt,
++                self.provider_session_id.as_deref(),
++            )
++            .await;
+             self.sync_bound_account_route();
+             let mut stream = match completion {
+                 Ok(stream) => stream,
+-                Err(e) if self.provider.owns_agent_loop() => return Err(e),
++                Err(e) if e.is::<jcode_provider_core::ExternalAgentLoopDenied>() || self.provider.owns_agent_loop() => return Err(e),
+                 Err(e) => {
+                     let err_chain = crate::util::format_error_chain(&e);
+                     if self.try_auto_compact_after_context_limit(&err_chain) {
+@@ -397,6 +411,9 @@ impl Agent {
                          _thinking_start = Some(Instant::now());
                      }
                      StreamEvent::ThinkingDelta(thinking_text) => {
@@ -1628,7 +1937,7 @@ index c5c960f40..58f19cf78 100644
                          // Display reasoning content only if enabled
                          if print_output && crate::config::config().display.show_thinking {
                              crate::terminal_println!("💭 {}", thinking_text);
-@@ -507,12 +523,16 @@ impl Agent {
+@@ -415,12 +432,16 @@ impl Agent {
                          _thinking_start = None;
                      }
                      StreamEvent::ThinkingDone { duration_secs } => {
@@ -1645,7 +1954,7 @@ index c5c960f40..58f19cf78 100644
                          if print_output {
                              crate::terminal_print!("{}", text);
                              io::stdout().flush()?;
-@@ -520,6 +540,10 @@ impl Agent {
+@@ -428,6 +449,10 @@ impl Agent {
                          text_content.push_str(&text);
                      }
                      StreamEvent::TextSuffixReplace { old_text, new_text } => {
@@ -1656,7 +1965,7 @@ index c5c960f40..58f19cf78 100644
                          if provider_native_items.replace_text_suffix(
                              &mut text_content,
                              &old_text,
-@@ -538,6 +562,10 @@ impl Agent {
+@@ -446,6 +471,10 @@ impl Agent {
                          {
                              continue;
                          }
@@ -1667,7 +1976,7 @@ index c5c960f40..58f19cf78 100644
                          if trace {
                              eprintln!("\n[trace] tool_use_start name={} id={}", name, id);
                          }
-@@ -561,6 +589,10 @@ impl Agent {
+@@ -469,6 +498,10 @@ impl Agent {
                      }
                      StreamEvent::ToolInputDelta(delta)
                      | StreamEvent::ToolInputDeltaFor { delta, .. } => {
@@ -1678,7 +1987,7 @@ index c5c960f40..58f19cf78 100644
                          if let Some((_, input)) = input_tool_id
                              .as_ref()
                              .and_then(|id| streaming_tools.get_mut(id))
-@@ -599,6 +631,10 @@ impl Agent {
+@@ -507,6 +540,10 @@ impl Agent {
                                  print_tool_summary(&tool);
                              }
 
@@ -1689,7 +1998,7 @@ index c5c960f40..58f19cf78 100644
                              tool_calls.push(tool);
                              if current_tool == input_tool_id {
                                  current_tool = None;
-@@ -914,11 +950,14 @@ impl Agent {
+@@ -822,11 +859,14 @@ impl Agent {
                              execution_mode: ToolExecutionMode::AgentTurn,
                          };
                          crate::telemetry::record_tool_call();
@@ -1709,7 +2018,7 @@ index c5c960f40..58f19cf78 100644
                          )
                          .await;
                          if tool_result.is_err() {
-@@ -1236,6 +1275,11 @@ impl Agent {
+@@ -1149,6 +1189,11 @@ impl Agent {
 
              // If no tool calls, we're done
              if tool_calls.is_empty() {
@@ -1721,7 +2030,7 @@ index c5c960f40..58f19cf78 100644
                  if self.maybe_reconsider_fable_guardrail(
                      stop_reason.as_deref(),
                      &mut fable_guardrail_reconsiderations,
-@@ -1290,7 +1334,8 @@ impl Agent {
+@@ -1203,7 +1248,8 @@ impl Agent {
 
              // If provider handles tools internally (like Claude Code CLI), only run native tools locally
              if self.provider.handles_tools_internally() {
@@ -1731,7 +2040,7 @@ index c5c960f40..58f19cf78 100644
                  if tool_calls.is_empty() {
                      if !generated_image_contexts.is_empty() {
                          for blocks in generated_image_contexts.drain(..) {
-@@ -1329,6 +1374,12 @@ impl Agent {
+@@ -1242,6 +1288,12 @@ impl Agent {
                      .unwrap_or_else(|| self.session.id.clone());
 
                  if let Some(error_msg) = tc.validation_error() {
@@ -1744,7 +2053,7 @@ index c5c960f40..58f19cf78 100644
                      malformed_calls.push(MalformedToolCallInfo {
                          name: tc.name.clone(),
                          error: error_msg.clone(),
-@@ -1364,7 +1415,8 @@ impl Agent {
+@@ -1277,7 +1329,8 @@ impl Agent {
                  executed_valid_call = true;
                  self.validate_tool_allowed(&tc.name)?;
 
@@ -1754,7 +2063,7 @@ index c5c960f40..58f19cf78 100644
 
                  // Check if SDK already executed this tool
                  if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-@@ -1378,6 +1430,12 @@ impl Agent {
+@@ -1291,6 +1344,12 @@ impl Agent {
                          }
                          // Fall through to local execution below
                      } else {
@@ -1767,7 +2076,7 @@ index c5c960f40..58f19cf78 100644
                          if trace {
                              eprintln!(
                                  "[trace] using_sdk_result name={} id={} is_error={}",
-@@ -1460,11 +1518,14 @@ impl Agent {
+@@ -1373,11 +1432,14 @@ impl Agent {
                      model: Some(self.provider.model()),
                  }));
 
@@ -1787,7 +2096,7 @@ index c5c960f40..58f19cf78 100644
                  )
                  .await;
                  crate::telemetry::record_tool_call();
-@@ -1479,6 +1540,12 @@ impl Agent {
+@@ -1392,6 +1454,12 @@ impl Agent {
                  match result {
                      Ok(output) => {
                          let output = cap_tool_output_for_history(&tc.name, output);
@@ -1800,7 +2109,7 @@ index c5c960f40..58f19cf78 100644
                          Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                              session_id: self.session.id.clone(),
                              message_id: message_id.clone(),
-@@ -1525,6 +1592,12 @@ impl Agent {
+@@ -1438,6 +1506,12 @@ impl Agent {
                          }));
 
                          let error_msg = format!("Error: {}", e);
@@ -1813,7 +2122,7 @@ index c5c960f40..58f19cf78 100644
                          if trace {
                              eprintln!(
                                  "[trace] tool_exec_error name={} id={} {}",
-@@ -1586,6 +1659,8 @@ impl Agent {
+@@ -1499,6 +1573,8 @@ impl Agent {
              }
          }
 
@@ -1823,10 +2132,10 @@ index c5c960f40..58f19cf78 100644
      }
  }
 diff --git a/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs b/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
-index eca914044..6b4d15a21 100644
+index 793279711..894cff7d4 100644
 --- a/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
 +++ b/crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs
-@@ -169,6 +169,8 @@ impl Agent {
+@@ -54,6 +54,8 @@ impl Agent {
          let mut fable_guardrail_reconsiderations = 0u32;
          let mut consecutive_malformed_tool_rounds = 0u32;
          let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
@@ -1835,7 +2144,7 @@ index eca914044..6b4d15a21 100644
 
          'turn_loop: loop {
              // Never open a new provider request after a cancel. Several paths
-@@ -181,6 +183,17 @@ impl Agent {
+@@ -66,6 +68,17 @@ impl Agent {
                  logging::info("Cancel observed at turn-loop head - not starting another request");
                  break;
              }
@@ -1853,7 +2162,34 @@ index eca914044..6b4d15a21 100644
              if let Some(block) = self.session.migration_lease_block() {
                  logging::info(&format!(
                      "Session migrated mid-turn - stopping local turn loop: {block}"
-@@ -342,6 +355,8 @@ impl Agent {
+@@ -79,7 +92,7 @@ impl Agent {
+                     repaired
+                 ));
+             }
+-            let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await;
++            let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await?;
+             if self.provider.owns_agent_loop() && messages.is_empty() {
+                 break;
+             }
+@@ -215,12 +228,14 @@ impl Agent {
+             drop(ephemeral_signature_messages);
+             let mut keepalive = stream_keepalive_ticker();
+             let mut stream = {
++                self.ensure_agent_loop_allowed()?;
+                 provider.set_session_id(&self.session.id);
+-                let mut complete_future = std::pin::pin!(provider.complete_split(
++                let mut complete_future = std::pin::pin!(Self::complete_with_agent_policy(
++                    provider.as_ref(),
++                    self.uses_local_agent_policy(),
+                     send_messages,
+                     &tools,
+-                    &split_prompt.static_part,
+-                    &split_prompt.dynamic_part,
++                    &split_prompt,
+                     resume_session_id.as_deref(),
+                 ));
+                 loop {
+@@ -232,13 +247,15 @@ impl Agent {
                              logging::info(
                                  "Graceful shutdown/cancel before API stream opened - stopping turn",
                              );
@@ -1862,7 +2198,15 @@ index eca914044..6b4d15a21 100644
                              return Ok(());
                          }
                          result = &mut complete_future => {
-@@ -1199,11 +1214,14 @@ impl Agent {
+                             self.sync_bound_account_route();
+                             match result {
+                                 Ok(stream) => break stream,
+-                                Err(e) if self.provider.owns_agent_loop() => return Err(e),
++                                Err(e) if e.is::<jcode_provider_core::ExternalAgentLoopDenied>() || self.provider.owns_agent_loop() => return Err(e),
+                                 Err(e) => {
+                                     let err_chain = crate::util::format_error_chain(&e);
+                                     if self.try_auto_compact_after_context_limit(&err_chain) {
+@@ -1094,11 +1111,14 @@ impl Agent {
                              execution_mode: ToolExecutionMode::AgentTurn,
                          };
                          crate::telemetry::record_tool_call();
@@ -1882,7 +2226,7 @@ index eca914044..6b4d15a21 100644
                          )
                          .await;
                          if tool_result.is_err() {
-@@ -1596,6 +1614,13 @@ impl Agent {
+@@ -1497,6 +1517,13 @@ impl Agent {
              // Injecting before tool_results would break the API requirement that
              // tool_use must be immediately followed by tool_result.
              if tool_calls.is_empty() {
@@ -1896,7 +2240,7 @@ index eca914044..6b4d15a21 100644
                  if saw_message_end
                      && !self.is_graceful_shutdown()
                      && self.maybe_reconsider_fable_guardrail(
-@@ -1695,7 +1720,8 @@ impl Agent {
+@@ -1596,7 +1623,8 @@ impl Agent {
              ));
 
              if self.provider.handles_tools_internally() {
@@ -1906,7 +2250,7 @@ index eca914044..6b4d15a21 100644
                  if tool_calls.is_empty() {
                      // === INJECTION POINT D: After provider-handled tools, before next API call ===
                      let injected = self.inject_soft_interrupts();
-@@ -1789,7 +1815,8 @@ impl Agent {
+@@ -1690,7 +1718,8 @@ impl Agent {
                  executed_valid_call = true;
                  self.validate_tool_allowed(&tc.name)?;
 
@@ -1916,7 +2260,7 @@ index eca914044..6b4d15a21 100644
 
                  if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
                      // For native tools, ignore SDK errors and execute locally
-@@ -1839,13 +1866,19 @@ impl Agent {
+@@ -1740,13 +1769,19 @@ impl Agent {
 
                  // Spawn independently so automatic and Alt+B handoffs keep it running.
                  let registry_clone = self.registry.clone();
@@ -1939,7 +2283,7 @@ index eca914044..6b4d15a21 100644
                      })
                      .ok_or_else(|| {
                          anyhow::anyhow!("Session transfer in progress; tool not accepted")
-@@ -2016,6 +2049,8 @@ impl Agent {
+@@ -1917,6 +1952,8 @@ impl Agent {
                          );
                      }
                      self.session.save()?;
@@ -1948,7 +2292,7 @@ index eca914044..6b4d15a21 100644
                      return Ok(());
                  } else {
                      // Foreground budget expired or user pressed Alt+B.
-@@ -2110,6 +2145,8 @@ impl Agent {
+@@ -2011,6 +2048,8 @@ impl Agent {
              }
          }
 
@@ -2007,10 +2351,10 @@ index 1ad8b692b..c1856d601 100644
 +    assert!(result.output.contains("probe-terminal"));
 +}
 diff --git a/crates/jcode-app-core/src/agent_tests.rs b/crates/jcode-app-core/src/agent_tests.rs
-index cbab33d44..0375da7f8 100644
+index 29df1948f..3706eee90 100644
 --- a/crates/jcode-app-core/src/agent_tests.rs
 +++ b/crates/jcode-app-core/src/agent_tests.rs
-@@ -29,6 +29,9 @@ mod compile_remote;
+@@ -32,6 +32,9 @@ mod compile_remote;
  #[path = "agent_tests/mcp_remote_cache.rs"]
  mod mcp_remote_cache;
 
@@ -2020,7 +2364,7 @@ index cbab33d44..0375da7f8 100644
  struct DelayedProvider {
      open_delay: Duration,
      first_event_delay: Duration,
-@@ -334,10 +337,540 @@ fn content_text(content: &[ContentBlock]) -> &str {
+@@ -337,10 +340,540 @@ fn content_text(content: &[ContentBlock]) -> &str {
      }
  }
 
@@ -2561,7 +2905,7 @@ index cbab33d44..0375da7f8 100644
  #[test]
  fn agent_drop_removes_its_configured_session_tool_policy() {
      let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
-@@ -1557,6 +2090,205 @@ async fn gmail_is_exposed_by_default_and_can_be_explicitly_disabled() {
+@@ -1560,6 +2093,205 @@ async fn gmail_is_exposed_by_default_and_can_be_explicitly_disabled() {
      crate::config::Config::invalidate_cache();
  }
 
@@ -2767,7 +3111,7 @@ index cbab33d44..0375da7f8 100644
  fn seed_transient_session_state(agent: &mut Agent) {
      agent.push_alert("pending alert".to_string());
      agent.queue_soft_interrupt(
-@@ -2938,14 +3670,29 @@ fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
+@@ -2941,14 +3673,29 @@ fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
                  Some(home) => crate::env::set_var("JCODE_HOME", home),
                  None => crate::env::remove_var("JCODE_HOME"),
              }
@@ -3632,6 +3976,111 @@ index 000000000..099f68a48
 +        "Unsubmitted answer"
 +    );
 +}
+diff --git a/crates/jcode-app-core/src/agent_tests/native_agent_route.rs b/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
+index 82aa28d9d..426e4a7f5 100644
+--- a/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
++++ b/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
+@@ -70,6 +70,7 @@ async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
+     for streaming in [false, true] {
+         let provider = Arc::new(NativeAgentProvider::default());
+         let mut agent = Agent::new(provider.clone(), Registry::empty());
++        agent.set_swarm_enabled(false);
+         agent.set_working_dir(workspace.path().to_str().unwrap());
+         agent.add_message(Role::User, user_text("old task"));
+         agent.add_message(Role::Assistant, user_text("old answer"));
+@@ -120,6 +121,7 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
+             ..Default::default()
+         });
+         let mut agent = Agent::new(provider.clone(), Registry::empty());
++        agent.set_swarm_enabled(false);
+         agent.add_message(Role::User, user_text("actual user task"));
+         let result = if streaming {
+             let (tx, _rx) = tokio_mpsc::unbounded_channel();
+@@ -131,3 +133,84 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
+         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+     }
+ }
++
++#[tokio::test]
++async fn owns_agent_loop_rejected_for_coordinator_before_binding_or_prompt() {
++    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    let provider = Arc::new(NativeAgentProvider::default());
++    let mut agent = Agent::new(provider.clone(), Registry::empty());
++    agent.set_swarm_enabled(true);
++    agent.add_message(Role::User, user_text("actual user task"));
++    let (tx, _rx) = tokio_mpsc::unbounded_channel();
++    for error in [
++        agent.run_turn(false).await.unwrap_err(),
++        agent.run_turn_streaming_mpsc(tx).await.unwrap_err(),
++    ] {
++        assert!(error.is::<jcode_provider_core::ExternalAgentLoopDenied>());
++        assert!(error.to_string().contains("local tool and policy enforcement"));
++    }
++    agent.prewarm_provider_idle().await;
++    agent.prewarm_provider().await;
++    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
++    assert!(provider.cwd.lock().unwrap().is_none());
++}
++
++#[test]
++fn owns_agent_loop_rejected_at_worker_and_extractor_admission() {
++    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    for name in ["worker", "extractor"] {
++        let policy = crate::session::WorkerBlueprintPolicy {
++            name: name.into(),
++            enabled_tools: None,
++            disabled_tools: None,
++            output_schema: None,
++            communication_policy: None,
++            allowed_child_blueprints: vec![],
++            delegation: Default::default(),
++            dispatch_extractor: None,
++            extraction_purpose: (name == "extractor").then_some(crate::session::ExtractionPurpose {
++                input_paths: vec![],
++                input_identities: None,
++            }),
++        };
++        let provider = Arc::new(NativeAgentProvider::default());
++        let result = Agent::new_with_parent_and_initial_working_dir_and_blueprint_policy(
++            provider.clone(), Registry::empty(), None, Some("parent".into()), Some(policy.clone()),
++        );
++        assert!(result.err().unwrap().is::<jcode_provider_core::ExternalAgentLoopDenied>(), "{name}");
++        let mut saved = crate::session::Session::create(Some("parent".into()), None);
++        saved.worker_blueprint_policy = Some(policy);
++        assert!(Agent::ensure_session_agent_loop_allowed(provider.as_ref(), &saved, false)
++            .unwrap_err().is::<jcode_provider_core::ExternalAgentLoopDenied>(), "restored {name}");
++        assert!(provider.cwd.lock().unwrap().is_none());
++        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
++    }
++}
++
++#[tokio::test]
++async fn owns_agent_loop_restored_and_auth_routes_do_not_replace_local_route() {
++    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    let provider = Arc::new(super::BoundSavedAccountProvider);
++    let mut agent = Agent::new(provider.clone(), Registry::empty());
++    agent.set_swarm_enabled(true);
++    agent.ensure_agent_loop_allowed().unwrap();
++    let route = crate::provider::RouteSelection {
++        model: "test-model".into(),
++        runtime_key: jcode_provider_core::RuntimeKey::Antigravity,
++        api_method: "antigravity-acp".into(),
++        provider_label: "Antigravity".into(),
++        detail: String::new(),
++    };
++    for result in [agent.set_route_selection_from_auth(&route), agent.set_model_from_auth("antigravity:test-model")] {
++        assert!(result.unwrap_err().is::<jcode_provider_core::ExternalAgentLoopDenied>());
++    }
++    let current_session = agent.session_id().to_string();
++    let mut saved = crate::session::Session::create(None, None);
++    saved.model = Some(route.model.clone());
++    saved.route_api_method = Some(route.api_method);
++    saved.save_prepared().unwrap();
++    let error = agent.restore_session(&saved.id).unwrap_err();
++    assert!(error.is::<jcode_provider_core::ExternalAgentLoopDenied>(), "{error:#}");
++    assert_eq!(agent.session_id(), current_session);
++    agent.ensure_agent_loop_allowed().unwrap();
++}
 diff --git a/crates/jcode-app-core/src/protocol_tests/comm_requests.rs b/crates/jcode-app-core/src/protocol_tests/comm_requests.rs
 index c55973044..8794f85d3 100644
 --- a/crates/jcode-app-core/src/protocol_tests/comm_requests.rs
@@ -3653,7 +4102,7 @@ index c55973044..8794f85d3 100644
      let json = serde_json::to_string(&req)?;
      assert!(json.contains("\"type\":\"comm_spawn\""));
 diff --git a/crates/jcode-app-core/src/server.rs b/crates/jcode-app-core/src/server.rs
-index 4f1f14084..03a5d8a7f 100644
+index 8d9d67259..083d2d14c 100644
 --- a/crates/jcode-app-core/src/server.rs
 +++ b/crates/jcode-app-core/src/server.rs
 @@ -26,7 +26,8 @@ mod client_writer;
@@ -3710,7 +4159,7 @@ index 4f1f14084..03a5d8a7f 100644
      send_swarm_plan_to_session, set_member_task_label, swarm_is_self_or_ancestor, truncate_detail,
      update_member_status, update_member_status_with_report, update_member_status_with_report_tldr,
  };
-@@ -608,6 +616,12 @@ pub struct Server {
+@@ -595,6 +603,12 @@ pub struct Server {
      await_members_runtime: AwaitMembersRuntime,
      /// Persisted dedupe registry for mutating swarm coordinator operations.
      swarm_mutation_runtime: SwarmMutationRuntime,
@@ -3723,7 +4172,7 @@ index 4f1f14084..03a5d8a7f 100644
  }
 
  #[path = "server_headless_recovery.rs"]
-@@ -662,6 +676,7 @@ impl Server {
+@@ -649,6 +663,7 @@ impl Server {
              members: restored_swarm_members,
              swarms_by_id: restored_swarms_by_id,
          } = load_persisted_swarm_runtime_state();
@@ -3731,7 +4180,7 @@ index 4f1f14084..03a5d8a7f 100644
 
          Self {
              provider,
-@@ -670,7 +685,7 @@ impl Server {
+@@ -657,7 +672,7 @@ impl Server {
              gateway_config_override: None,
              identity,
              event_tx,
@@ -3740,7 +4189,7 @@ index 4f1f14084..03a5d8a7f 100644
              is_processing: Arc::new(RwLock::new(false)),
              session_id: Arc::new(RwLock::new(String::new())),
              client_count: Arc::new(RwLock::new(0)),
-@@ -697,6 +712,8 @@ impl Server {
+@@ -684,6 +699,8 @@ impl Server {
              soft_interrupt_queues: Arc::new(RwLock::new(HashMap::new())),
              await_members_runtime: AwaitMembersRuntime::default(),
              swarm_mutation_runtime: SwarmMutationRuntime::default(),
@@ -3749,7 +4198,7 @@ index 4f1f14084..03a5d8a7f 100644
          }
      }
 
-@@ -911,6 +928,7 @@ impl Server {
+@@ -898,6 +915,7 @@ impl Server {
          let monitor_event_history = Arc::clone(&self.event_history);
          let monitor_event_counter = Arc::clone(&self.event_counter);
          let monitor_swarm_event_tx = self.swarm_event_tx.clone();
@@ -3757,7 +4206,7 @@ index 4f1f14084..03a5d8a7f 100644
          tokio::spawn(async move {
              Self::monitor_bus(
                  monitor_receiver,
-@@ -925,6 +943,7 @@ impl Server {
+@@ -912,6 +930,7 @@ impl Server {
                  monitor_event_history,
                  monitor_event_counter,
                  monitor_swarm_event_tx,
@@ -3765,7 +4214,7 @@ index 4f1f14084..03a5d8a7f 100644
              )
              .await;
          });
-@@ -1618,6 +1637,7 @@ impl Server {
+@@ -1605,6 +1624,7 @@ impl Server {
          event_history: Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
          event_counter: Arc<std::sync::atomic::AtomicU64>,
          swarm_event_tx: broadcast::Sender<SwarmEvent>,
@@ -3773,7 +4222,7 @@ index 4f1f14084..03a5d8a7f 100644
      ) {
          let mut last_cleanup = Instant::now();
          // Per-recipient notice still waiting for injection, so bursts of peer
-@@ -1898,7 +1918,7 @@ impl Server {
+@@ -1885,7 +1905,7 @@ impl Server {
                      }
                  }
                  BusEvent::BackgroundTaskCompleted(task) => {
@@ -3782,7 +4231,7 @@ index 4f1f14084..03a5d8a7f 100644
                          &task,
                          &sessions,
                          &soft_interrupt_queues,
-@@ -1907,6 +1927,7 @@ impl Server {
+@@ -1894,6 +1914,7 @@ impl Server {
                          &event_history,
                          &event_counter,
                          &swarm_event_tx,
@@ -3790,7 +4239,7 @@ index 4f1f14084..03a5d8a7f 100644
                      )
                      .await;
                  }
-@@ -1914,7 +1935,7 @@ impl Server {
+@@ -1901,7 +1922,7 @@ impl Server {
                      dispatch_background_task_progress(&task, &swarm_members).await;
                  }
                  BusEvent::BackgroundTaskStalled(task) => {
@@ -3799,7 +4248,7 @@ index 4f1f14084..03a5d8a7f 100644
                          &task,
                          &sessions,
                          &soft_interrupt_queues,
-@@ -1923,11 +1944,12 @@ impl Server {
+@@ -1910,11 +1931,12 @@ impl Server {
                          &event_history,
                          &event_counter,
                          &swarm_event_tx,
@@ -3813,7 +4262,7 @@ index 4f1f14084..03a5d8a7f 100644
                          &event,
                          &sessions,
                          &soft_interrupt_queues,
-@@ -1936,6 +1958,7 @@ impl Server {
+@@ -1923,6 +1945,7 @@ impl Server {
                          &event_history,
                          &event_counter,
                          &swarm_event_tx,
@@ -3821,7 +4270,7 @@ index 4f1f14084..03a5d8a7f 100644
                      )
                      .await;
                  }
-@@ -1950,7 +1973,8 @@ impl Server {
+@@ -1937,7 +1960,8 @@ impl Server {
                              &event_history,
                              &event_counter,
                              &swarm_event_tx,
@@ -3831,7 +4280,7 @@ index 4f1f14084..03a5d8a7f 100644
                      )
                      .await;
                  }
-@@ -2012,8 +2036,51 @@ impl Server {
+@@ -1999,8 +2023,51 @@ impl Server {
          }
      }
 
@@ -3883,7 +4332,7 @@ index 4f1f14084..03a5d8a7f 100644
          // Pin the binary this server runs before a later install can repoint
          // the channel link it was started through (see running_server_binary).
          if let Some(binary) = self::util::running_server_binary() {
-@@ -2161,6 +2228,7 @@ impl Server {
+@@ -2148,6 +2215,7 @@ impl Server {
                  let _ = main_handle.await;
              }
          }
@@ -4125,7 +4574,7 @@ index 952c9792c..0e34e515b 100644
              last_status_change: std::time::Instant::now(),
              is_headless: true,
 diff --git a/crates/jcode-app-core/src/server/client_actions.rs b/crates/jcode-app-core/src/server/client_actions.rs
-index 6de1bd838..0623c4b33 100644
+index 4fa8b6259..49464a81a 100644
 --- a/crates/jcode-app-core/src/server/client_actions.rs
 +++ b/crates/jcode-app-core/src/server/client_actions.rs
 @@ -72,7 +72,8 @@ pub(super) async fn handle_notify_session(
@@ -4150,7 +4599,7 @@ index 6de1bd838..0623c4b33 100644
                  let _ = client_event_tx.send(ServerEvent::Done { id });
                  return;
 diff --git a/crates/jcode-app-core/src/server/client_actions_tests.rs b/crates/jcode-app-core/src/server/client_actions_tests.rs
-index 05ec5fadd..fb8d8646e 100644
+index 75a8d467e..2c7c3bcc4 100644
 --- a/crates/jcode-app-core/src/server/client_actions_tests.rs
 +++ b/crates/jcode-app-core/src/server/client_actions_tests.rs
 @@ -127,6 +127,16 @@ fn clone_split_session_uses_persisted_session_state() {
@@ -4181,7 +4630,7 @@ index 05ec5fadd..fb8d8646e 100644
      assert_eq!(
          child.messages.len(),
          parent.messages.len() + 1,
-@@ -531,6 +545,31 @@ fn transfer_preserves_system_prompt_including_empty_override() {
+@@ -534,6 +548,31 @@ fn transfer_preserves_system_prompt_including_empty_override() {
      }
  }
 
@@ -4213,7 +4662,7 @@ index 05ec5fadd..fb8d8646e 100644
  #[test]
  fn split_corrupt_persisted_parent_is_not_hidden_by_live_fallback() {
      let _guard = crate::storage::lock_test_env();
-@@ -597,6 +636,7 @@ async fn enabling_swarm_does_not_auto_elect_coordinator() {
+@@ -600,6 +639,7 @@ async fn enabling_swarm_does_not_auto_elect_coordinator() {
              todo_progress: None,
              todo_items: Vec::new(),
              runtime: crate::protocol::SwarmMemberRuntime::default(),
@@ -4221,7 +4670,7 @@ index 05ec5fadd..fb8d8646e 100644
          },
      )])));
      let swarms_by_id = Arc::new(RwLock::new(HashMap::<String, HashSet<String>>::new()));
-@@ -707,6 +747,7 @@ async fn rename_session_event_uses_agent_session_id_even_when_client_id_is_stale
+@@ -710,6 +750,7 @@ async fn rename_session_event_uses_agent_session_id_even_when_client_id_is_stale
              todo_progress: None,
              todo_items: Vec::new(),
              runtime: crate::protocol::SwarmMemberRuntime::default(),
@@ -4229,7 +4678,7 @@ index 05ec5fadd..fb8d8646e 100644
          },
      )])));
      let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
-@@ -783,6 +824,7 @@ async fn notify_session_runs_scheduled_task_immediately_for_idle_live_session()
+@@ -786,6 +827,7 @@ async fn notify_session_runs_scheduled_task_immediately_for_idle_live_session()
              is_processing: false,
              current_tool_name: None,
              terminal_env: Vec::new(),
@@ -4237,7 +4686,7 @@ index 05ec5fadd..fb8d8646e 100644
              disconnect_tx: mpsc::unbounded_channel().0,
          },
      )])));
-@@ -810,6 +852,7 @@ async fn notify_session_runs_scheduled_task_immediately_for_idle_live_session()
+@@ -813,6 +855,7 @@ async fn notify_session_runs_scheduled_task_immediately_for_idle_live_session()
              todo_progress: None,
              todo_items: Vec::new(),
              runtime: crate::protocol::SwarmMemberRuntime::default(),
@@ -4245,7 +4694,7 @@ index 05ec5fadd..fb8d8646e 100644
          },
      )])));
      let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
-@@ -902,6 +945,7 @@ async fn notify_session_queues_soft_interrupt_when_live_session_is_busy() {
+@@ -905,6 +948,7 @@ async fn notify_session_queues_soft_interrupt_when_live_session_is_busy() {
              is_processing: false,
              current_tool_name: None,
              terminal_env: Vec::new(),
@@ -4253,7 +4702,7 @@ index 05ec5fadd..fb8d8646e 100644
              disconnect_tx: mpsc::unbounded_channel().0,
          },
      )])));
-@@ -929,6 +973,7 @@ async fn notify_session_queues_soft_interrupt_when_live_session_is_busy() {
+@@ -932,6 +976,7 @@ async fn notify_session_queues_soft_interrupt_when_live_session_is_busy() {
              todo_progress: None,
              todo_items: Vec::new(),
              runtime: crate::protocol::SwarmMemberRuntime::default(),
@@ -4261,7 +4710,7 @@ index 05ec5fadd..fb8d8646e 100644
          },
      )])));
      let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
-@@ -1017,6 +1062,7 @@ fn live_member(session_id: &str) -> (SwarmMember, mpsc::UnboundedReceiver<Server
+@@ -1020,6 +1065,7 @@ fn live_member(session_id: &str) -> (SwarmMember, mpsc::UnboundedReceiver<Server
          todo_progress: None,
          todo_items: Vec::new(),
          runtime: crate::protocol::SwarmMemberRuntime::default(),
@@ -4622,10 +5071,10 @@ index 583a24f10..b0f755a1b 100644
 +    ));
 +}
 diff --git a/crates/jcode-app-core/src/server/client_lifecycle.rs b/crates/jcode-app-core/src/server/client_lifecycle.rs
-index 6d2f0b87b..6fc6705dc 100644
+index fe35f6688..64585a0a5 100644
 --- a/crates/jcode-app-core/src/server/client_lifecycle.rs
 +++ b/crates/jcode-app-core/src/server/client_lifecycle.rs
-@@ -176,6 +176,7 @@ pub(super) async fn handle_client(
+@@ -164,6 +164,7 @@ pub(super) async fn handle_client(
      soft_interrupt_queues: SessionInterruptQueues,
      await_members_runtime: AwaitMembersRuntime,
      swarm_mutation_runtime: SwarmMutationRuntime,
@@ -4633,7 +5082,7 @@ index 6d2f0b87b..6fc6705dc 100644
  ) -> Result<()> {
      let handler_start = Instant::now();
      let (reader, writer) = stream.into_split();
-@@ -352,6 +353,9 @@ pub(super) async fn handle_client(
+@@ -340,6 +341,9 @@ pub(super) async fn handle_client(
              })
          })
          .await;
@@ -4643,7 +5092,7 @@ index 6d2f0b87b..6fc6705dc 100644
      let agent_new_ms = t0.elapsed().as_millis();
 
      new_agent.set_memory_enabled(crate::config::config().features.memory);
-@@ -395,6 +399,7 @@ pub(super) async fn handle_client(
+@@ -383,6 +387,7 @@ pub(super) async fn handle_client(
                  is_processing: false,
                  current_tool_name: None,
                  terminal_env: active_terminal_env.clone(),
@@ -4651,7 +5100,7 @@ index 6d2f0b87b..6fc6705dc 100644
                  disconnect_tx: disconnect_tx.clone(),
              },
          );
-@@ -576,7 +581,7 @@ pub(super) async fn handle_client(
+@@ -564,7 +569,7 @@ pub(super) async fn handle_client(
              }
              done = processing_done_rx.recv() => {
                  if let Some(done) = done {
@@ -4660,7 +5109,7 @@ index 6d2f0b87b..6fc6705dc 100644
                          Some(done), &mut processing_done_rx,
                          &mut ProcessingState {
                              client_is_processing: &mut client_is_processing,
-@@ -593,6 +598,23 @@ pub(super) async fn handle_client(
+@@ -581,6 +586,23 @@ pub(super) async fn handle_client(
                              event_tx: &swarm_event_tx,
                          },
                      ).await;
@@ -4684,7 +5133,7 @@ index 6d2f0b87b..6fc6705dc 100644
                  } else {
                      break;
                  }
-@@ -765,7 +787,7 @@ pub(super) async fn handle_client(
+@@ -755,7 +777,7 @@ pub(super) async fn handle_client(
          // state. Completion is enqueued before the terminal event, so drain it
          // before any request (especially Message/SoftInterrupt) inspects that
          // state. Keep streaming terminal events on their ordered fanout channel.
@@ -4693,7 +5142,7 @@ index 6d2f0b87b..6fc6705dc 100644
              None, &mut processing_done_rx,
              &mut ProcessingState {
                  client_is_processing: &mut client_is_processing,
-@@ -782,6 +804,23 @@ pub(super) async fn handle_client(
+@@ -772,6 +794,23 @@ pub(super) async fn handle_client(
                  event_tx: &swarm_event_tx,
              },
          ).await;
@@ -4717,7 +5166,7 @@ index 6d2f0b87b..6fc6705dc 100644
          // Reserve before Ack or any session mutation, not just when the turn
          // eventually polls. Upgrade requests themselves must not reserve work.
          let _request_activity = if matches!(&request, Request::UpgradeRuntime { .. }) {
-@@ -2849,6 +2888,7 @@ pub(super) async fn handle_client(
+@@ -2839,6 +2878,7 @@ pub(super) async fn handle_client(
                  model,
                  effort,
                  label,
@@ -4725,7 +5174,7 @@ index 6d2f0b87b..6fc6705dc 100644
              } => {
                  let spawn_mode = match parse_swarm_spawn_mode(id, spawn_mode, &client_event_tx) {
                      Some(spawn_mode) => spawn_mode,
-@@ -2865,6 +2905,7 @@ pub(super) async fn handle_client(
+@@ -2855,6 +2895,7 @@ pub(super) async fn handle_client(
                      model,
                      effort,
                      label,
@@ -4733,7 +5182,7 @@ index 6d2f0b87b..6fc6705dc 100644
                      &client_event_tx,
                      &sessions,
                      &global_session_id,
-@@ -2886,6 +2927,9 @@ pub(super) async fn handle_client(
+@@ -2876,6 +2917,9 @@ pub(super) async fn handle_client(
                  .await;
              }
 
@@ -4743,7 +5192,7 @@ index 6d2f0b87b..6fc6705dc 100644
              Request::CommListModels {
                  id,
                  session_id: req_session_id,
-@@ -3166,6 +3210,7 @@ pub(super) async fn handle_client(
+@@ -3156,6 +3200,7 @@ pub(super) async fn handle_client(
                  task_id,
                  target_session,
                  message,
@@ -4751,7 +5200,7 @@ index 6d2f0b87b..6fc6705dc 100644
              } => {
                  handle_comm_task_control(
                      id,
-@@ -3174,6 +3219,7 @@ pub(super) async fn handle_client(
+@@ -3164,6 +3209,7 @@ pub(super) async fn handle_client(
                      task_id,
                      target_session,
                      message,
@@ -4759,7 +5208,7 @@ index 6d2f0b87b..6fc6705dc 100644
                      &client_event_tx,
                      &sessions,
                      &soft_interrupt_queues,
-@@ -3402,6 +3448,23 @@ pub(super) async fn handle_client(
+@@ -3392,6 +3438,23 @@ pub(super) async fn handle_client(
                          },
                      )
                      .await;
@@ -5121,7 +5570,7 @@ index 9183e3b62..7b8f2b384 100644
          assert!(
              swarms
 diff --git a/crates/jcode-app-core/src/server/client_processing.rs b/crates/jcode-app-core/src/server/client_processing.rs
-index 48161c4d3..7bb433df4 100644
+index f88dfa658..9ba3402b3 100644
 --- a/crates/jcode-app-core/src/server/client_processing.rs
 +++ b/crates/jcode-app-core/src/server/client_processing.rs
 @@ -11,7 +11,8 @@ pub(super) async fn reconcile_processing_completions(
@@ -12121,10 +12570,10 @@ index 000000000..1c68f2ee7
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..5cb244fcc
+index 000000000..07d12ee72
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
-@@ -0,0 +1,564 @@
+@@ -0,0 +1,565 @@
 +//! Server adapter for dispatcher owners and bounded blocker consultations.
 +
 +use super::runtime_store::{DispatchOperation, Phase, RuntimeStore, TaskInput, WorkerSnapshot};
@@ -12247,8 +12696,9 @@ index 000000000..5cb244fcc
 +            &self.swarm_members,
 +        )
 +        .await;
++        // Keep the orchestration future off callers' stacks, including replay callers.
 +        let result = crate::hooks::with_client_terminal_env(client_terminal_env.clone(),
-+            self.run_dispatch(principal, operation_id, input, root, owns_turn.clone(), client_terminal_env, observer_stops, observer_cancelled),
++            Box::pin(self.run_dispatch(principal, operation_id, input, root, owns_turn.clone(), client_terminal_env, observer_stops, observer_cancelled)),
 +        ).await;
 +        if owns_turn.load(std::sync::atomic::Ordering::Acquire) {
 +            if let Ok(Some(operation)) = self.store.lookup(principal, operation_id) {
@@ -17772,7 +18222,7 @@ index 06b8b80c7..e87544f19 100644
          state.members.read().await["worker"].working_dir.as_deref(),
          Some(std::path::Path::new("/destination/project"))
 diff --git a/crates/jcode-app-core/src/server/headless.rs b/crates/jcode-app-core/src/server/headless.rs
-index e1a5830ad..d3aee41ad 100644
+index e1a5830ad..9654f68cf 100644
 --- a/crates/jcode-app-core/src/server/headless.rs
 +++ b/crates/jcode-app-core/src/server/headless.rs
 @@ -14,6 +14,72 @@ use tokio::sync::{Mutex, RwLock};
@@ -17868,7 +18318,7 @@ index e1a5830ad..d3aee41ad 100644
 
      let provider = provider_template.fork();
      let registry = Registry::new(provider.clone()).await;
-@@ -100,12 +169,36 @@ pub(super) async fn create_headless_session(
+@@ -100,12 +169,41 @@ pub(super) async fn create_headless_session(
      let working_dir_string = working_dir
          .as_ref()
          .map(|dir| dir.to_string_lossy().into_owned());
@@ -17884,6 +18334,11 @@ index e1a5830ad..d3aee41ad 100644
 +    let mut new_agent = if let Some(session) = prepared_session {
 +        anyhow::ensure!(session.parent_id == report_back_to_session_id, "prepared session parent mismatch");
 +        anyhow::ensure!(session.worker_blueprint_policy == worker_blueprint_policy, "prepared session policy mismatch");
++        Agent::ensure_session_agent_loop_allowed(
++            provider.as_ref(),
++            &session,
++            crate::config::config().features.swarm,
++        )?;
 +        Agent::new_with_session(Arc::clone(&provider), registry, session, None)
 +    } else {
 +        Agent::new_with_parent_and_initial_working_dir_and_blueprint_policy(
@@ -17910,7 +18365,19 @@ index e1a5830ad..d3aee41ad 100644
      new_agent.set_memory_enabled(memory_enabled);
      // Inline swarm mode renders a live gallery of worker viewports in the
      // coordinator TUI; enable the per-agent output tap so this worker streams a
-@@ -297,6 +390,7 @@ pub(super) async fn create_headless_session(
+@@ -137,7 +235,10 @@ pub(super) async fn create_headless_session(
+         // the *outcome*, not whether `set_model` returned Ok: a provider that
+         // cannot switch is fine as long as it already serves the requested model,
+         // and a switch that "succeeds" onto a different model is not.
+-        let mut switch_error = new_agent.set_model(&model_request).err();
++        let mut switch_error = match new_agent.set_model(&model_request) {
++            Err(error) if error.is::<jcode_provider_core::ExternalAgentLoopDenied>() => return Err(error),
++            result => result.err(),
++        };
+         // The inherited route can name a credential this process no longer
+         // has (the coordinator's session predates a credential-type change).
+         // Keep the requested model on the credential that does exist instead
+@@ -297,6 +398,7 @@ pub(super) async fn create_headless_session(
                      activity_age_secs: None,
                      ..Default::default()
                  },
@@ -19809,7 +20276,7 @@ index a6a23bb52..8c4fc9503 100644
 +}
 +
 diff --git a/crates/jcode-app-core/src/server/swarm.rs b/crates/jcode-app-core/src/server/swarm.rs
-index 324aa2c03..d28cf93b9 100644
+index 324aa2c03..31c73b237 100644
 --- a/crates/jcode-app-core/src/server/swarm.rs
 +++ b/crates/jcode-app-core/src/server/swarm.rs
 @@ -100,6 +100,31 @@ pub(super) fn cancel_active_turns(session_id: &str) -> usize {
@@ -20094,15 +20561,18 @@ index 324aa2c03..d28cf93b9 100644
          let agent = agent.lock().await;
          (
              agent.provider_fork(),
-@@ -1852,6 +2062,7 @@ pub(super) async fn run_swarm_task(
+@@ -1852,8 +2062,10 @@ pub(super) async fn run_swarm_task(
              agent.provider_model(),
              agent.session_provider_key(),
              agent.session_route_api_method(),
 +            super::internal_command::hub_of(&agent),
          )
      };
++    Agent::ensure_provider_uses_local_agent_loop(provider.as_ref())?;
      let parent_session_id = session_id.clone();
-@@ -1893,7 +2104,62 @@ pub(super) async fn run_swarm_task(
+     let mut session = Session::create(
+         Some(session_id),
+@@ -1893,7 +2105,62 @@ pub(super) async fn run_swarm_task(
      let mut worker = Agent::new_with_session(provider, registry, session, Some(allowed));
      crate::session_env::inherit_session_env(&parent_session_id, &child_session_id);
      let _environment_cleanup = InlineWorkerEnv(child_session_id.clone());
@@ -20166,11 +20636,6 @@ index 324aa2c03..d28cf93b9 100644
          Ok(output) => {
              log_swarm_lifecycle(
                  "task_done",
-@@ -2038,3 +2304,4 @@ fn parse_swarm_tasks(text: &str) -> Vec<SwarmTaskSpec> {
- #[cfg(test)]
- #[path = "swarm_tests.rs"]
- mod tests;
-+
 diff --git a/crates/jcode-app-core/src/server/swarm_persistence_tests.rs b/crates/jcode-app-core/src/server/swarm_persistence_tests.rs
 index 904153189..1dbb241ba 100644
 --- a/crates/jcode-app-core/src/server/swarm_persistence_tests.rs
@@ -20492,7 +20957,7 @@ index ee60d644c..2a8fb3e30 100644
      }
  }
 diff --git a/crates/jcode-app-core/src/server/worker_revive.rs b/crates/jcode-app-core/src/server/worker_revive.rs
-index 9b42423d6..abc1e39ba 100644
+index 9b42423d6..e4aafffeb 100644
 --- a/crates/jcode-app-core/src/server/worker_revive.rs
 +++ b/crates/jcode-app-core/src/server/worker_revive.rs
 @@ -36,6 +36,42 @@ pub(super) fn register_context(context: WorkerReviveContext) {
@@ -20555,7 +21020,19 @@ index 9b42423d6..abc1e39ba 100644
      let context = CONTEXT.get()?;
      // A server has one authority. Publishing into two unrelated registries
      // would reintroduce competing owners and split cancellation metadata.
-@@ -87,6 +133,9 @@ pub(super) async fn live_or_revived_agent(
+@@ -73,6 +119,11 @@ pub(super) async fn live_or_revived_agent(
+                 anyhow::bail!("session migration is still in progress");
+             }
+             let provider = context.provider.fork();
++            Agent::ensure_session_agent_loop_allowed(
++                provider.as_ref(),
++                &session,
++                crate::config::config().features.swarm,
++            )?;
+             let registry = crate::tool::Registry::new(provider.clone()).await;
+             if session.is_canary {
+                 registry.register_selfdev_tools().await;
+@@ -87,6 +138,9 @@ pub(super) async fn live_or_revived_agent(
                  )
                  .await;
              let mut agent = Agent::new_with_session(provider, registry, session, None);
@@ -20718,7 +21195,7 @@ index 1964fb78c..d405fdcb9 100644
                      (i, tool_name, result)
 diff --git a/crates/jcode-app-core/src/tool/blueprint.rs b/crates/jcode-app-core/src/tool/blueprint.rs
 new file mode 100644
-index 000000000..cac5300ea
+index 000000000..52c6eddd1
 --- /dev/null
 +++ b/crates/jcode-app-core/src/tool/blueprint.rs
 @@ -0,0 +1,1277 @@
@@ -20878,9 +21355,9 @@ index 000000000..cac5300ea
 +    fn description(&self) -> &str { "Dispatch a bounded task under coordinator policy." }
 +    fn parameters_schema(&self) -> Value {
 +        json!({"type":"object","additionalProperties":false,"required":["intent","task_id","worker","objective","mode","inputs","allowed_paths","non_goals","acceptance","time_budget_minutes","attempt_cap"],"properties":{
-+            "intent":super::intent_schema_property(),"task_id":{"type":"string"},"worker":{"type":"string","description":"Exact case-sensitive worker ID from coordinator routing, or \"auto\" to select a configured tier via the Decisions API."},"objective":{"type":"string"},"mode":{"enum":["edit","read-only"]},
-+            "inputs":{"type":"array","items":{"type":"string"}},"allowed_paths":{"type":"array","items":{"type":"string"},"description":"Writable task paths (specific files or subdirectories, not \".\"), relative to the working directory or absolute, not read inputs. Use [] for read-only tasks."},"non_goals":{"type":"array","items":{"type":"string"}},
-+            "acceptance":{"type":"string"},"checks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","command"],"properties":{"id":{"type":"string","minLength":1},"command":{"type":"string","minLength":1,"description":"Executable shell text, not a description. Use the prescribed test runner when declaring a test; put inspection-only criteria in acceptance."},"timeout_seconds":{"type":"integer","minimum":1,"description":"Optional check timeout in seconds, at most the task time budget. Defaults to 120 seconds."}}}},"assistance_checks":{"type":"array","items":{"type":"string"},"description":"IDs of declared checks explicitly authorized for bounded assistance."},"time_budget_minutes":{"type":"integer","minimum":1},"attempt_cap":{"type":"integer","minimum":1,"maximum":2,"description":"Maximum failed authorized checks per worker. The dispatcher stops at the cap, including expected failures; allow room for a retry within the limit."},"context":{"type":"string"}
++            "intent":super::intent_schema_property(),"task_id":{"type":"string"},"worker":{"type":"string","description":"Case-sensitive routed worker ID, or \"auto\" to select a configured tier via the Decisions API."},"objective":{"type":"string"},"mode":{"enum":["edit","read-only"]},
++            "inputs":{"type":"array","items":{"type":"string"}},"allowed_paths":{"type":"array","items":{"type":"string"},"description":"Writable files/subdirs, cwd-relative or absolute; no '.' or read inputs. Use [] for read-only tasks."},"non_goals":{"type":"array","items":{"type":"string"}},
++            "acceptance":{"type":"string"},"checks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","command"],"properties":{"id":{"type":"string","minLength":1},"command":{"type":"string","minLength":1,"description":"Shell command; use the prescribed test runner. Put inspection-only criteria in acceptance."},"timeout_seconds":{"type":"integer","minimum":1,"description":"Optional check timeout in seconds, at most the task time budget. Defaults to 120 seconds."}}}},"assistance_checks":{"type":"array","items":{"type":"string"},"description":"IDs of declared checks explicitly authorized for bounded assistance."},"time_budget_minutes":{"type":"integer","minimum":1},"attempt_cap":{"type":"integer","minimum":1,"maximum":2,"description":"Stops after this many failed authorized checks per worker, even expected ones. Leave room for retry."},"context":{"type":"string"}
 +        }})
 +    }
 +    async fn execute(&self, mut input: Value, ctx: ToolContext) -> Result<ToolOutput> {
@@ -20898,13 +21375,13 @@ index 000000000..cac5300ea
 +#[async_trait]
 +impl Tool for ExtractTool {
 +    fn name(&self) -> &str { "extract" }
-+    fn description(&self) -> &str { "Read-only extraction from exact canonical input files: pass prose `question` for an open-ended extractor, or typed `questions` (noul/choice/score) for direct decision-model evaluation." }
++    fn description(&self) -> &str { "Read-only extraction for factual or typed decision questions." }
 +    fn parameters_schema(&self) -> Value {
 +        json!({"type":"object", "additionalProperties":false, "required":["intent", "input_paths"], "properties":{
 +            "intent":super::intent_schema_property(),
-+            "input_paths":{"type":"array","items":{"type":"string"},"description":"Exact canonical absolute file paths to inspect (not relative paths; resolve against the workspace root first)."},
++            "input_paths":{"type":"array","items":{"type":"string"},"description":"Exact canonical absolute file paths. Resolve relative paths against the workspace root first."},
 +            "question":{"type":"string","description":"Open-ended factual question for a read-only extractor worker (mutually exclusive with `questions`)."},
-+            "questions":{"type":"object","description":"Typed decision questions map (`{ id: { type: \"noul\"|\"choice\"|\"score\", instructions, criteria? } }`) evaluated directly via the Decisions API without spawning a worker (mutually exclusive with `question`).","additionalProperties":{"type":"object","required":["type","instructions"],"properties":{"type":{"enum":["noul","choice","score"]},"instructions":{"type":"string","minLength":1},"criteria":{}}}}
++            "questions":{"type":"object","description":"Decision questions keyed by ID. Uses the Decisions API without a worker. Use instead of `question`.","additionalProperties":{"type":"object","required":["type","instructions"],"properties":{"type":{"enum":["noul","choice","score"]},"instructions":{"type":"string","minLength":1},"criteria":{"description":"Noul: optional string map. Choice: required string map. Score: required string array.","anyOf":[{"type":"object","additionalProperties":{"type":"string"}},{"type":"array","items":{"type":"string"}},{"type":"null"}]}}}}
 +        }})
 +    }
 +    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
@@ -25730,7 +26207,7 @@ index 432efec07..520ea5e50 100644
      }
  }
 diff --git a/crates/jcode-app-core/src/tool/tests.rs b/crates/jcode-app-core/src/tool/tests.rs
-index 9fbcfecd1..35865a913 100644
+index 87c0273f5..0996b9217 100644
 --- a/crates/jcode-app-core/src/tool/tests.rs
 +++ b/crates/jcode-app-core/src/tool/tests.rs
 @@ -30,7 +30,7 @@ impl Drop for TestHomeGuard {
@@ -25742,6 +26219,24 @@ index 9fbcfecd1..35865a913 100644
 
  #[async_trait]
  impl Provider for MockProvider {
+@@ -1815,14 +1815,14 @@ fn the_dialect_sweep_catches_the_issue_754_schema() {
+ /// name disappearing means a tool became strict-eligible and the list is stale.
+ #[tokio::test]
+ async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode() {
+-    /// Built-ins that legitimately cannot be strict. Verified against master
+-    /// before the #711/#713 eligibility changes, so this is pre-existing.
++    // Built-ins that legitimately cannot be strict.
++    // extract accepts a map keyed by caller-supplied question IDs.
+     // applet and swarm used to be ineligible only because of a root combiner;
+     // root combiners are now flattened (OpenAI rejects them outright).
+     // todo's update items are open on purpose: repeating every item field a
+     // third time cost ~230 tokens per request. apply_todo_patch rejects
+     // unknown fields instead.
+-    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["batch", "browser", "todo"];
++    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["batch", "browser", "extract", "todo"];
+
+     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+     let registry = Registry::new(provider).await;
 diff --git a/crates/jcode-app-core/src/tool/tests/sdk.rs b/crates/jcode-app-core/src/tool/tests/sdk.rs
 index 838cbb8dd..2b74790fd 100644
 --- a/crates/jcode-app-core/src/tool/tests/sdk.rs
@@ -26358,7 +26853,7 @@ index e9da422f5..1e58df72d 100644
  tokio = { version = "1", features = ["test-util"] }
 -
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index 9beb5ecd2..9b014e287 100644
+index f075971f0..f18ffa30d 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
 @@ -3,6 +3,7 @@
@@ -26369,7 +26864,7 @@ index 9beb5ecd2..9b014e287 100644
  pub use jcode_config_types::{
      AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
      CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
-@@ -711,6 +712,13 @@ mod cloud_config_tests {
+@@ -623,6 +624,13 @@ mod cloud_config_tests {
      }
  }
 
@@ -26383,7 +26878,7 @@ index 9beb5ecd2..9b014e287 100644
  /// Main configuration struct
  #[derive(Debug, Clone, Serialize, Deserialize, Default)]
  #[serde(default)]
-@@ -762,6 +770,10 @@ pub struct Config {
+@@ -674,6 +682,10 @@ pub struct Config {
      /// api_key_env = "MY_GATEWAY_API_KEY"
      pub providers: BTreeMap<String, NamedProviderConfig>,
 
@@ -26431,7 +26926,7 @@ index baaa76bd9..97b50def1 100644
          let before_doc = parse_document(before)?;
          let after_doc = parse_document(after)?;
 diff --git a/crates/jcode-base/src/config/default_file.rs b/crates/jcode-base/src/config/default_file.rs
-index a1bc594f1..1986dd69f 100644
+index 718b3d993..d0b5daf7e 100644
 --- a/crates/jcode-base/src/config/default_file.rs
 +++ b/crates/jcode-base/src/config/default_file.rs
 @@ -723,6 +723,8 @@ swarm_stall_after_secs = 600
@@ -26926,8 +27421,122 @@ index ab0cd989a..57415acd4 100644
  #[cfg(not(feature = "embeddings"))]
  pub use embedding_stub as embedding;
  pub use jcode_core::{terminal_eprint, terminal_eprintln, terminal_print, terminal_println};
+diff --git a/crates/jcode-base/src/provider/mod.rs b/crates/jcode-base/src/provider/mod.rs
+index df784ec4e..ff3777b8f 100644
+--- a/crates/jcode-base/src/provider/mod.rs
++++ b/crates/jcode-base/src/provider/mod.rs
+@@ -674,6 +674,7 @@ impl MultiProvider {
+         tools: &[ToolDefinition],
+         mode: CompletionMode<'_>,
+         resume_session_id: Option<&str>,
++        local_agent_only: bool,
+     ) -> Result<EventStream> {
+         if self.hosted_startup_denied() {
+             anyhow::bail!("jcode subscription is disabled in this build");
+@@ -686,14 +687,21 @@ impl MultiProvider {
+         {
+             anyhow::bail!("jcode subscription is disabled in this build");
+         }
+-        let Some(runtime) = self.runtime_key_for_provider(self.active_provider()) else {
++        let active = self.active_provider();
++        if local_agent_only && active == ActiveProvider::Antigravity {
++            return Err(jcode_provider_core::ExternalAgentLoopDenied.into());
++        }
++        let Some(runtime) = self.runtime_key_for_provider(active) else {
+             anyhow::bail!("active provider is not configured; use /login to authenticate");
+         };
+-        let policy = Self::configured_provider_policy();
++        let mut policy = Self::configured_provider_policy();
++        if local_agent_only {
++            policy = policy.without_antigravity();
++        }
+         if !policy.allows_runtime(&runtime) {
+             anyhow::bail!("active provider route is disabled by provider policy");
+         }
+-        self.bind_auto_account_for_request(self.active_provider())?;
++        self.bind_auto_account_for_request(active)?;
+         self.spawn_anthropic_catalog_refresh_if_needed();
+         self.spawn_openai_catalog_refresh_if_needed();
+
+@@ -723,7 +731,6 @@ impl MultiProvider {
+                 tools
+             };
+
+-        let active = self.active_provider();
+         // Saved account requests remain session-local. Only configured pool
+         // members may propose another exact account after a startup failure.
+         if let Some(bound_label) = self.selected_account_for_provider(active) {
+@@ -2035,6 +2042,7 @@ impl Provider for MultiProvider {
+             tools,
+             CompletionMode::Unified { system },
+             resume_session_id,
++            false,
+         )
+         .await
+     }
+@@ -2065,6 +2073,28 @@ impl Provider for MultiProvider {
+                 system_dynamic,
+             },
+             resume_session_id,
++            false,
++        )
++        .await
++    }
++
++    async fn complete_split_local_agent(
++        &self,
++        messages: &[Message],
++        tools: &[ToolDefinition],
++        system_static: &str,
++        system_dynamic: &str,
++        resume_session_id: Option<&str>,
++    ) -> Result<EventStream> {
++        self.complete_with_failover(
++            messages,
++            tools,
++            CompletionMode::Split {
++                system_static,
++                system_dynamic,
++            },
++            resume_session_id,
++            true,
+         )
+         .await
+     }
+diff --git a/crates/jcode-base/src/provider/policy_tests.rs b/crates/jcode-base/src/provider/policy_tests.rs
+index 190471902..85b8239ac 100644
+--- a/crates/jcode-base/src/provider/policy_tests.rs
++++ b/crates/jcode-base/src/provider/policy_tests.rs
+@@ -42,6 +42,27 @@ fn provider_policy_antigravity_requires_explicit_opt_in() {
+     });
+ }
+
++#[test]
++fn owns_agent_loop_on_allowlisted_antigravity_is_excluded_from_local_fallback() {
++    with_clean_provider_test_env(|| {
++        let config_path = crate::config::Config::path().unwrap();
++        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
++        std::fs::write(config_path, "[provider]\nallowed_providers = ['cursor', 'antigravity']\n").unwrap();
++        crate::config::invalidate_config_cache();
++        let provider = test_multi_provider_with_cursor();
++        *provider.antigravity.write().unwrap() = Some(test_antigravity_runtime());
++        let policy = MultiProvider::configured_provider_policy();
++        let eligible = |policy: &ProviderFamilyPolicy| {
++            MultiProvider::fallback_sequence(ActiveProvider::Cursor)
++                .into_iter()
++                .filter(|&candidate| provider.route_allowed_for_provider(candidate, policy))
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(eligible(&policy), vec![ActiveProvider::Cursor, ActiveProvider::Antigravity]);
++        assert_eq!(eligible(&policy.without_antigravity()), vec![ActiveProvider::Cursor]);
++    });
++}
++
+ #[test]
+ fn gate_hosted_family_denied_even_when_listed() {
+     for policy in [
 diff --git a/crates/jcode-base/src/session.rs b/crates/jcode-base/src/session.rs
-index 79851fb34..738231584 100644
+index 13bff3ac4..80d4c59a7 100644
 --- a/crates/jcode-base/src/session.rs
 +++ b/crates/jcode-base/src/session.rs
 @@ -116,6 +116,9 @@ pub struct Session {
@@ -27100,15 +27709,6 @@ index 79851fb34..738231584 100644
              agent_model_overrides: AgentModelOverrides::new(),
              improve_mode: None,
              autoreview_enabled: None,
-@@ -1738,6 +1845,8 @@ struct RemoteStartupSessionSnapshot {
-     #[serde(default)]
-     subagent_model: Option<String>,
-     #[serde(default)]
-+    worker_blueprint_policy: Option<WorkerBlueprintPolicy>,
-+    #[serde(default)]
-     agent_model_overrides: AgentModelOverrides,
-     #[serde(default)]
-     improve_mode: Option<SessionImproveMode>,
 diff --git a/crates/jcode-base/src/session/journal.rs b/crates/jcode-base/src/session/journal.rs
 index 9384ac91d..a4e0884bf 100644
 --- a/crates/jcode-base/src/session/journal.rs
@@ -27139,8 +27739,21 @@ index 9384ac91d..a4e0884bf 100644
          || prev.agent_model_overrides != current.agent_model_overrides
          || prev.improve_mode != current.improve_mode
          || prev.autoreview_enabled != current.autoreview_enabled
+diff --git a/crates/jcode-base/src/session/remote_startup_snapshot.rs b/crates/jcode-base/src/session/remote_startup_snapshot.rs
+index 75ef50487..e13c1857c 100644
+--- a/crates/jcode-base/src/session/remote_startup_snapshot.rs
++++ b/crates/jcode-base/src/session/remote_startup_snapshot.rs
+@@ -11,6 +11,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
+     pub(super) custom_title: Option<String>,
+     #[serde(default)]
+     pub(super) system_prompt: Option<String>,
++    #[serde(default)]
++    pub(super) worker_blueprint_policy: Option<WorkerBlueprintPolicy>,
+     pub(super) created_at: DateTime<Utc>,
+     pub(super) updated_at: DateTime<Utc>,
+     #[serde(default, deserialize_with = "parallel_messages::deserialize")]
 diff --git a/crates/jcode-base/src/session_tests/cases.rs b/crates/jcode-base/src/session_tests/cases.rs
-index 121fc4a72..3458966b8 100644
+index 5c93820c4..73b41ba26 100644
 --- a/crates/jcode-base/src/session_tests/cases.rs
 +++ b/crates/jcode-base/src/session_tests/cases.rs
 @@ -428,6 +428,296 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
@@ -30326,7 +30939,7 @@ index 000000000..16cb93ac2
 +    }
 +}
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index ebbe44389..4cb59ac94 100644
+index 868c2aae1..50badc374 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
 @@ -1,6 +1,19 @@
@@ -30617,6 +31230,66 @@ index 0dba3c55c..664d36c67 100644
      },
 
      /// Subscribe to a named channel in the swarm
+diff --git a/crates/jcode-provider-core/src/lib.rs b/crates/jcode-provider-core/src/lib.rs
+index 6a4f244e9..86253dbe3 100644
+--- a/crates/jcode-provider-core/src/lib.rs
++++ b/crates/jcode-provider-core/src/lib.rs
+@@ -128,6 +128,23 @@ pub trait Provider: Send + Sync {
+             .await
+     }
+
++    /// Complete a request whose tools and policy must stay in the local loop.
++    /// Multiplexing providers must also exclude external agent loops from fallback.
++    async fn complete_split_local_agent(
++        &self,
++        messages: &[Message],
++        tools: &[ToolDefinition],
++        system_static: &str,
++        system_dynamic: &str,
++        resume_session_id: Option<&str>,
++    ) -> Result<EventStream> {
++        if self.owns_agent_loop() {
++            return Err(ExternalAgentLoopDenied.into());
++        }
++        self.complete_split(messages, tools, system_static, system_dynamic, resume_session_id)
++            .await
++    }
++
+     /// Get the provider name.
+     ///
+     /// This is the stable, machine-facing identifier (e.g. `"openrouter"`,
+@@ -972,6 +989,17 @@ impl fmt::Display for ProviderFamily {
+     }
+ }
+
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ExternalAgentLoopDenied;
++
++impl fmt::Display for ExternalAgentLoopDenied {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.write_str("External agent-loop (ACP) providers bypass local tool and policy enforcement and cannot be used for policy-bound coordinator, worker, or extractor roles. Select a provider that uses the local agent loop.")
++    }
++}
++
++impl std::error::Error for ExternalAgentLoopDenied {}
++
+ /// A policy denial must not trigger credential refresh or retry side effects.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub struct ProviderPolicyDenied;
+@@ -1035,6 +1063,13 @@ impl ProviderFamilyPolicy {
+         self.allowed.is_some()
+     }
+     pub fn unknown_values(&self) -> &[String] { &self.unknown }
++    pub fn without_antigravity(mut self) -> Self {
++        if let Some(allowed) = &mut self.allowed {
++            allowed.remove(&ProviderFamily::Antigravity);
++        }
++        self
++    }
++
+     pub fn allows_family(&self, family: ProviderFamily) -> bool {
+         family != ProviderFamily::Jcode
+             && self
 diff --git a/crates/jcode-swarm-core/src/lib.rs b/crates/jcode-swarm-core/src/lib.rs
 index ba28fdfd6..dbd44ce52 100644
 --- a/crates/jcode-swarm-core/src/lib.rs
@@ -31409,10 +32082,10 @@ index 94a3751a7..c731a3e31 100644
      fn tool_duration_tracks_execution_not_input_and_clears_state() {
          let mut tracker = RemoteDiffTracker::default();
 diff --git a/crates/jcode-tui/src/tui/ui_input.rs b/crates/jcode-tui/src/tui/ui_input.rs
-index 9e9e3b394..20547a4e9 100644
+index 267e09129..9c36e5183 100644
 --- a/crates/jcode-tui/src/tui/ui_input.rs
 +++ b/crates/jcode-tui/src/tui/ui_input.rs
-@@ -900,7 +900,7 @@ fn running_tool_header_spans(
+@@ -845,7 +845,7 @@ fn running_tool_header_spans(
      let mut spans = vec![
          Span::styled(spinner, Style::default().fg(anim_color)),
          Span::styled(
@@ -31422,10 +32095,10 @@ index 9e9e3b394..20547a4e9 100644
          ),
      ];
 diff --git a/crates/jcode-tui/src/tui/ui_messages.rs b/crates/jcode-tui/src/tui/ui_messages.rs
-index 961aa8f88..fded96627 100644
+index bc45bb15c..ce9f2d30f 100644
 --- a/crates/jcode-tui/src/tui/ui_messages.rs
 +++ b/crates/jcode-tui/src/tui/ui_messages.rs
-@@ -4402,6 +4402,59 @@ fn inline_diff_header(
+@@ -4245,6 +4245,59 @@ fn inline_diff_header(
          .alignment(ratatui::layout::Alignment::Left)
  }
 
@@ -31486,7 +32159,7 @@ index 961aa8f88..fded96627 100644
  /// the gutter, so continuation rows cannot masquerade as another changed line.
  fn expanded_diff_row(
 diff --git a/crates/jcode-tui/src/tui/ui_messages_tool_rendering.rs b/crates/jcode-tui/src/tui/ui_messages_tool_rendering.rs
-index f36b051aa..939160d25 100644
+index 776834641..7036eeb72 100644
 --- a/crates/jcode-tui/src/tui/ui_messages_tool_rendering.rs
 +++ b/crates/jcode-tui/src/tui/ui_messages_tool_rendering.rs
 @@ -10,6 +10,9 @@ pub(crate) fn render_tool_message(
@@ -31500,10 +32173,10 @@ index f36b051aa..939160d25 100644
      let centered = markdown::center_code_blocks();
      let mut token_badge = tool_output_token_badge(&msg.content);
 diff --git a/crates/jcode-tui/src/tui/ui_prepare.rs b/crates/jcode-tui/src/tui/ui_prepare.rs
-index 7b21730b1..58aa0b070 100644
+index e3f4c9ae8..0b12e6482 100644
 --- a/crates/jcode-tui/src/tui/ui_prepare.rs
 +++ b/crates/jcode-tui/src/tui/ui_prepare.rs
-@@ -382,6 +382,18 @@ fn spawned_member_for_tool<'a>(
+@@ -336,6 +336,18 @@ fn spawned_member_for_tool<'a>(
      members: &'a [crate::protocol::SwarmMemberStatus],
  ) -> Option<&'a crate::protocol::SwarmMemberStatus> {
      let tool = msg.tool_data.as_ref()?;
@@ -31731,10 +32404,10 @@ index c6db4506e..418412f8c 100644
      // Record termination before the terminal cleanup runs. The cleanup may
      // skip its restore while an editor owns the terminal and then release the
 diff --git a/src/cli/tui_launch.rs b/src/cli/tui_launch.rs
-index d02d02558..b7387c415 100644
+index 380efe350..d3911efb9 100644
 --- a/src/cli/tui_launch.rs
 +++ b/src/cli/tui_launch.rs
-@@ -552,6 +552,24 @@ pub async fn run_replay_command(
+@@ -565,6 +565,24 @@ pub async fn run_replay_command(
      Ok(())
  }
 

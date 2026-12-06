@@ -147,6 +147,18 @@ describe("disposable environment", () => {
       HOME: oldHome,
       JCODE_HOME: oldJcodeHome,
       GIT_CONFIG_GLOBAL: oldGitConfig,
+      GIT_CONFIG_PARAMETERS: "'core.fsmonitor=true'",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "core.fsmonitor",
+      GIT_CONFIG_VALUE_0: "true",
+      GIT_CONFIG_KEY_1: "core.fsmonitor",
+      GIT_CONFIG_VALUE_1: "true",
+      HERDR_ENV: "1",
+      HERDR_PANE_ID: "caller-pane",
+      TMUX: "/tmp/caller-tmux,123,0",
+      TERM_PROGRAM: "ghostty",
+      GHOSTTY_RESOURCES_DIR: "/tmp/caller-ghostty",
+      NO_COLOR: "1",
       XDG_CONFIG_HOME: join(fixture, "config"),
       XDG_CACHE_HOME: join(fixture, "cache"),
       XDG_DATA_HOME: join(fixture, "data"),
@@ -181,13 +193,13 @@ describe("disposable environment", () => {
       await withInheritedEnv(changes, async () => {
         const result = await withIsolatedEnv(async (env) => {
           root = dirname(env.HOME);
-          for (const key of ["HOME", "JCODE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "JCODE_RUNTIME_DIR", "JCODE_SOCKET", "TMPDIR", "TMP", "TEMP"]) {
+          for (const key of ["HOME", "JCODE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "JCODE_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]) {
             expect(env[key]).not.toBe(changes[key]);
           }
           expect(env.JCODE_HOME).toBe(join(env.HOME, ".jcode"));
           expect(existsSync(join(env.JCODE_HOME, "config.toml"))).toBe(false);
           expect(env.JCODE_RUNTIME_DIR).toBe(env.XDG_RUNTIME_DIR);
-          expect(env.JCODE_SOCKET).toBe(join(env.JCODE_RUNTIME_DIR, "jcode.sock"));
+          expect(env.JCODE_SOCKET).toBeUndefined();
           expect(env.TMPDIR).toBe(env.TMP);
           expect(env.TMPDIR).toBe(env.TEMP);
           expect(dirname(root)).toBe(shortTempRoot());
@@ -195,7 +207,10 @@ describe("disposable environment", () => {
             expect(statSync(path).isDirectory()).toBe(true);
             if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o700);
           }
-          for (const key of Object.keys(changes).filter((key) => key.startsWith("JCODE_") && !["JCODE_HOME", "JCODE_RUNTIME_DIR", "JCODE_SOCKET"].includes(key))) {
+          for (const key of Object.keys(changes).filter((key) => key.startsWith("JCODE_") && !["JCODE_HOME", "JCODE_RUNTIME_DIR"].includes(key))) {
+            expect(env[key]).toBeUndefined();
+          }
+          for (const key of ["HERDR_ENV", "HERDR_PANE_ID", "TMUX", "TERM_PROGRAM", "GHOSTTY_RESOURCES_DIR", "NO_COLOR"]) {
             expect(env[key]).toBeUndefined();
           }
           expect(env.ISOLATION_TEST_PRESERVED).toBe("yes");
@@ -207,6 +222,13 @@ describe("disposable environment", () => {
           expect(existsSync(env.GIT_CONFIG_GLOBAL)).toBe(true);
           expect(readFileSync(env.GIT_CONFIG_GLOBAL, "utf8")).toBe("");
           expect(git(fixture, ["config", "--global", "--list"], { env })).toBe("");
+          expect(env.GIT_CONFIG_COUNT).toBe("1");
+          expect(env.GIT_CONFIG_KEY_0).toBe("core.fsmonitor");
+          expect(env.GIT_CONFIG_VALUE_0).toBe("false");
+          expect(env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+          expect(env.GIT_CONFIG_KEY_1).toBeUndefined();
+          expect(env.GIT_CONFIG_VALUE_1).toBeUndefined();
+          expect(git(fixture, ["config", "--get", "core.fsmonitor"], { env })).toBe("false");
           expect(env.GIT_AUTHOR_NAME).toBe("jcode validation");
           expect(env.GIT_AUTHOR_EMAIL).toBe("jcode-validation@example.invalid");
           expect(env.GIT_COMMITTER_NAME).toBe("jcode validation");
@@ -296,6 +318,7 @@ describe("command wrapper", () => {
         JCODE_HOME: join(fixture, "caller-jcode"),
         JCODE_RUNTIME_DIR: join(fixture, "runtime"),
         XDG_RUNTIME_DIR: join(fixture, "xdg-runtime"),
+        JCODE_SOCKET: join(fixture, "caller.sock"),
         JCODE_DEBUG_CONTROL: join(fixture, "debug"),
         JCODE_ACTIVE_PROVIDER: "provider",
         CARGO_HOME: join(fixture, "cargo"),
@@ -313,7 +336,7 @@ describe("command wrapper", () => {
         expect(env.JCODE_HOME).not.toBe(inherited.JCODE_HOME);
         expect(env.JCODE_RUNTIME_DIR).toBe(env.XDG_RUNTIME_DIR);
         expect(env.JCODE_RUNTIME_DIR).not.toBe(inherited.JCODE_RUNTIME_DIR);
-        expect(env.JCODE_SOCKET).toBe(join(env.JCODE_RUNTIME_DIR, "jcode.sock"));
+        expect(env.JCODE_SOCKET).toBeUndefined();
         expect(env.JCODE_DEBUG_CONTROL).toBeUndefined();
         expect(env.JCODE_ACTIVE_PROVIDER).toBeUndefined();
         expect(env.CARGO_HOME).toBe(inherited.CARGO_HOME);

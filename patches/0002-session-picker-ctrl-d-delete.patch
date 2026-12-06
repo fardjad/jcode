@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Fardjad Davari <fardjad.davari2@jumbo.com>
-Date: Sat, 26 Sep 2026 19:15:47 +0200
+From: Fardjad Davari <public@fardjad.com>
+Date: Sun, 6 Dec 2026 02:16:20 +0100
 Subject: [PATCH] feat: delete sessions from picker with Ctrl+D
 
 X-Jcode-Patch-Intent: Delete supported selected sessions directly from the session picker
-X-Jcode-Patch-Depends-On: none
+X-Jcode-Patch-Depends-On: 0000-fix-upstream-serverless-test-build.patch
 X-Jcode-Patch-File: 0002-session-picker-ctrl-d-delete.patch
 
 Patch intent:
@@ -47,10 +47,10 @@ cargo test -p jcode-tui ctrl_d_deletes_partially_then_reports_a_local_storage_er
  4 files changed, 623 insertions(+), 8 deletions(-)
 
 diff --git a/crates/jcode-tui/src/tui/session_picker.rs b/crates/jcode-tui/src/tui/session_picker.rs
-index 70744295e..d0e935ca9 100644
+index 612ab6195..1e076fa1c 100644
 --- a/crates/jcode-tui/src/tui/session_picker.rs
 +++ b/crates/jcode-tui/src/tui/session_picker.rs
-@@ -280,6 +280,8 @@ pub struct SessionPicker {
+@@ -284,6 +284,8 @@ pub struct SessionPicker {
      all_server_groups: Vec<ServerGroup>,
      /// All orphan sessions (unfiltered, for rebuilding)
      all_orphan_sessions: Vec<SessionInfo>,
@@ -59,7 +59,7 @@ index 70744295e..d0e935ca9 100644
      /// Map from items index to sessions index (only for Session items)
      item_to_session: Vec<Option<usize>>,
      list_state: ListState,
-@@ -307,6 +309,8 @@ pub struct SessionPicker {
+@@ -311,6 +313,8 @@ pub struct SessionPicker {
      pub(crate) search_active: bool,
      /// Feedback from the most recent clipboard action, cleared on the next key.
      copy_notice: Option<&'static str>,
@@ -68,7 +68,7 @@ index 70744295e..d0e935ca9 100644
      /// Hidden test session count (debug + canary)
      hidden_test_count: usize,
      /// Which pane has keyboard focus
-@@ -401,6 +405,7 @@ impl SessionPicker {
+@@ -405,6 +409,7 @@ impl SessionPicker {
              all_sessions: sessions,
              all_server_groups: Vec::new(),
              all_orphan_sessions: Vec::new(),
@@ -76,7 +76,7 @@ index 70744295e..d0e935ca9 100644
              item_to_session: Vec::new(),
              list_state: ListState::default(),
              scroll_offset: 0,
-@@ -416,6 +421,7 @@ impl SessionPicker {
+@@ -420,6 +425,7 @@ impl SessionPicker {
              search_query: String::new(),
              search_active: false,
              copy_notice: None,
@@ -84,7 +84,7 @@ index 70744295e..d0e935ca9 100644
              hidden_test_count,
              focus: PaneFocus::Sessions,
              selected_session_ids: HashSet::new(),
-@@ -466,6 +472,7 @@ impl SessionPicker {
+@@ -470,6 +476,7 @@ impl SessionPicker {
              all_sessions: Vec::new(),
              all_server_groups: Vec::new(),
              all_orphan_sessions: Vec::new(),
@@ -92,7 +92,7 @@ index 70744295e..d0e935ca9 100644
              item_to_session: Vec::new(),
              list_state: ListState::default(),
              scroll_offset: 0,
-@@ -481,6 +488,7 @@ impl SessionPicker {
+@@ -485,6 +492,7 @@ impl SessionPicker {
              search_query: String::new(),
              search_active: false,
              copy_notice: None,
@@ -100,7 +100,7 @@ index 70744295e..d0e935ca9 100644
              hidden_test_count: 0,
              focus: PaneFocus::Sessions,
              selected_session_ids: HashSet::new(),
-@@ -563,6 +571,7 @@ impl SessionPicker {
+@@ -567,6 +575,7 @@ impl SessionPicker {
              all_sessions,
              all_server_groups: server_groups,
              all_orphan_sessions,
@@ -108,7 +108,7 @@ index 70744295e..d0e935ca9 100644
              item_to_session: Vec::new(),
              list_state: ListState::default(),
              scroll_offset: 0,
-@@ -578,6 +587,7 @@ impl SessionPicker {
+@@ -582,6 +591,7 @@ impl SessionPicker {
              search_query: String::new(),
              search_active: false,
              copy_notice: None,
@@ -116,7 +116,7 @@ index 70744295e..d0e935ca9 100644
              hidden_test_count,
              focus: PaneFocus::Sessions,
              selected_session_ids: HashSet::new(),
-@@ -765,6 +775,15 @@ impl SessionPicker {
+@@ -769,6 +779,15 @@ impl SessionPicker {
          mut server_groups: Vec<ServerGroup>,
          mut orphan_sessions: Vec<SessionInfo>,
      ) {
@@ -132,7 +132,7 @@ index 70744295e..d0e935ca9 100644
          // Remember what the user was looking at so we can restore it after the
          // data swap + item rebuild.
          let selected_id = self.selected_session().map(|session| session.id.clone());
-@@ -961,6 +980,105 @@ impl SessionPicker {
+@@ -965,6 +984,105 @@ impl SessionPicker {
          self.selected_session_ids.len()
      }
 
@@ -238,7 +238,7 @@ index 70744295e..d0e935ca9 100644
      fn toggle_selected_session(&mut self) {
          self.search_selection.stop();
          let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
-@@ -1517,6 +1635,7 @@ impl SessionPicker {
+@@ -1521,6 +1639,7 @@ impl SessionPicker {
          modifiers: KeyModifiers,
      ) -> Result<OverlayAction> {
          self.copy_notice = None;
@@ -246,7 +246,7 @@ index 70744295e..d0e935ca9 100644
          if let Some(action) = self.handle_claude_takeover_confirmation_key(code, modifiers) {
              return Ok(action);
          }
-@@ -1535,6 +1654,17 @@ impl SessionPicker {
+@@ -1539,6 +1658,17 @@ impl SessionPicker {
                  _ => {}
              }
          }
@@ -264,7 +264,7 @@ index 70744295e..d0e935ca9 100644
          // Search editing must work even before the first cached list arrives.
          // Keep the query in picker state so reseeding applies it to new entries.
          if self.search_active {
-@@ -2463,7 +2593,8 @@ impl SessionPicker {
+@@ -2467,7 +2597,8 @@ impl SessionPicker {
                          Ok(finished) => {
                              if finished {
                                  updates = None;
@@ -375,7 +375,7 @@ index 1c3aa6302..086e2b68b 100644
      Ok((groups, orphan_sessions))
  }
 diff --git a/crates/jcode-tui/src/tui/session_picker/render.rs b/crates/jcode-tui/src/tui/session_picker/render.rs
-index 48a3543b4..859cdd5e2 100644
+index fa0122636..902434626 100644
 --- a/crates/jcode-tui/src/tui/session_picker/render.rs
 +++ b/crates/jcode-tui/src/tui/session_picker/render.rs
 @@ -795,7 +795,9 @@ impl SessionPicker {

@@ -5,6 +5,8 @@ import { delimiter, extname, join } from "node:path";
 const MAX_SOCKET_PATH_BYTES = 104;
 const SOCKET_NAMES = ["jcode.sock", "jcode-debug.sock"];
 const PROVIDER_ROUTING = /^(?:JCODE_(?:PROVIDER|MODEL|ANTHROPIC_|BEDROCK_|COPILOT_|GEMINI_|OPENAI_|OPENROUTER_)|JCODE_(?:RUNTIME_PROVIDER|ACTIVE_PROVIDER|INITIAL_PROVIDER_EXPLICIT|NAMED_PROVIDER_PROFILE))/;
+// A caller's terminal session must not override the context set by a test.
+const TERMINAL_SESSION = /^(?:(?:HERDR|ZELLIJ|TMUX|KITTY|WEZTERM|ALACRITTY|GHOSTTY|ITERM|HANDTERM)_|(?:ZELLIJ|TMUX|STY|TERM_PROGRAM(?:_VERSION)?|WINDOWID|WT_SESSION|WT_PROFILE_ID)$)/;
 const TOOL_NAMES = ["bun", "node", "just", "git", "rg", "python", "python3", "cargo", "rustc", "rustup", "cc", "c++", "make", "cmake", "ninja", "pkg-config", "rtk", "multipass"] as const;
 
 /** Prefer a short, non-inherited temp parent so nested runs can bind sockets. */
@@ -72,7 +74,10 @@ export async function withIsolatedEnv<T>(
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(inherited)) {
       const name = process.platform === "win32" ? key.toUpperCase() : key;
-      if (value !== undefined && name !== "PATH" && !name.startsWith("XDG_") && name !== "JCODE_DEBUG_CONTROL" && !PROVIDER_ROUTING.test(name)) {
+      if (/^GIT_CONFIG_(?:PARAMETERS|COUNT|(?:KEY|VALUE)_\d+)$/.test(name)) continue;
+      if (name === "NO_COLOR" || TERMINAL_SESSION.test(name)) continue;
+      // Let jcode resolve its socket from the runtime dir, including per-test overrides.
+      if (value !== undefined && name !== "PATH" && !name.startsWith("XDG_") && name !== "JCODE_SOCKET" && name !== "JCODE_DEBUG_CONTROL" && !PROVIDER_ROUTING.test(name)) {
         env[key] = value;
       }
     }
@@ -86,13 +91,16 @@ export async function withIsolatedEnv<T>(
       XDG_STATE_HOME: state,
       XDG_RUNTIME_DIR: runtime,
       JCODE_RUNTIME_DIR: runtime,
-      JCODE_SOCKET: join(runtime, "jcode.sock"),
       TMPDIR: temp,
       TMP: temp,
       TEMP: temp,
       JCODE_WORKFLOW_CONFIG_ISOLATED: "1",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: gitConfig,
+      // A persistent fsmonitor daemon can inherit a catalog lock descriptor.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.fsmonitor",
+      GIT_CONFIG_VALUE_0: "false",
       GIT_AUTHOR_NAME: "jcode validation",
       GIT_AUTHOR_EMAIL: "jcode-validation@example.invalid",
       GIT_COMMITTER_NAME: "jcode validation",

@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fardjad Davari <public@fardjad.com>
+Date: Sun, 6 Dec 2026 02:12:06 +0100
+Subject: [PATCH] fix: compile the upstream test fixtures
+
+X-Jcode-Patch-Intent: Build serverless and harness tests on the pinned upstream release
+X-Jcode-Patch-Depends-On: none
+X-Jcode-Patch-File: 0000-fix-upstream-serverless-test-build.patch
+
+Patch intent:
+Pass the serverless fixture endpoint directly and expose the harness recovery
+helper to the tests that call it.
+
+Why it exists:
+Upstream test-only compile errors stop workspace validation before unrelated
+patch closures can run.
+
+Upstream integration points:
+The serverless fixture calls TenantContext::remote. Harness translation tests
+share recovery_attach with their attachment recovery submodule.
+
+Update guidance:
+Drop each fix once the corresponding upstream test target compiles.
+
+Validation:
+cargo test -p jcode-serverless recovery_clears_checkpoint_only_after_appending_the_result --lib
+cargo test -p jcode-harness-api-server side_panel_state_hydration_requires_correlated_attachment --lib
+---
+ .../src/translate_attachment_recovery_tests.rs                  | 2 +-
+ crates/jcode-harness-api-server/src/translate_tests.rs          | 1 +
+ crates/jcode-serverless/src/gateway/turns_tests.rs              | 2 +-
+ 3 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/crates/jcode-harness-api-server/src/translate_attachment_recovery_tests.rs b/crates/jcode-harness-api-server/src/translate_attachment_recovery_tests.rs
+index 417f305d7..00dfcc878 100644
+--- a/crates/jcode-harness-api-server/src/translate_attachment_recovery_tests.rs
++++ b/crates/jcode-harness-api-server/src/translate_attachment_recovery_tests.rs
+@@ -2,7 +2,7 @@
+
+ use super::*;
+
+-fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
++pub(super) fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
+     let request = match target {
+         Some(target) => json!({"req":"attach_session", "id":71, "session_id":target}),
+         None => json!({"req":"create_session", "id":71}),
+diff --git a/crates/jcode-harness-api-server/src/translate_tests.rs b/crates/jcode-harness-api-server/src/translate_tests.rs
+index 762a44092..69a6bcd3a 100644
+--- a/crates/jcode-harness-api-server/src/translate_tests.rs
++++ b/crates/jcode-harness-api-server/src/translate_tests.rs
+@@ -3361,6 +3361,7 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
+
+ #[path = "translate_attachment_recovery_tests.rs"]
+ mod attachment_recovery_tests;
++use attachment_recovery_tests::recovery_attach;
+
+ #[test]
+ fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
+diff --git a/crates/jcode-serverless/src/gateway/turns_tests.rs b/crates/jcode-serverless/src/gateway/turns_tests.rs
+index 382c9fddb..3965a2a1b 100644
+--- a/crates/jcode-serverless/src/gateway/turns_tests.rs
++++ b/crates/jcode-serverless/src/gateway/turns_tests.rs
+@@ -7,7 +7,7 @@ fn context(root: &std::path::Path) -> TenantContext {
+     TenantContext::remote(
+         TenantId::remote("test-tenant").unwrap(),
+         root,
+-        "http://127.0.0.1:1".into(),
++        "http://127.0.0.1:1",
+         SecretString::new("test-grant"),
+     )
+     .unwrap()

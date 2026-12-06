@@ -29,7 +29,10 @@ Every worker listed in `routing.workers` must have a concrete `model` (not
 `inherit` or empty) in front matter or `[agents.worker_blueprints.<id>]`.
 `dispatch_task` validates all routed workers at admission and does not fall
 back to `agents.swarm_model`. A missing model on any routed tier rejects the
-dispatch even if the task targets another tier.
+dispatch even if the task targets another tier. Providers that own the agent
+loop (such as Antigravity ACP) are also rejected for planning-only
+coordinators, policy-bound workers, and extractors because local tool policy
+and bounded-output enforcement cannot govern their external loop.
 
 Worker IDs match routing entries exactly and are case-sensitive. A rejected ID
 reports the configured eligible IDs.

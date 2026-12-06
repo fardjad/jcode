@@ -180,7 +180,7 @@ describe("catalog patch operations", () => {
     expect(existsSync(state)).toBe(true);
   });
 
-  test("passes held descriptors through Git while applying patches", async () => {
+  test("passes held descriptors to patch hooks without enabling fsmonitor", async () => {
     if (process.platform === "win32") return;
     const { root, base } = fixture();
     const fd = openSync(join(root, "lock"), "w");
@@ -188,9 +188,10 @@ describe("catalog patch operations", () => {
       const hooks = join(root, "hooks");
       mkdirSync(hooks);
       const hook = join(hooks, "pre-applypatch");
-      writeFileSync(hook, `#!/bin/sh\ntest -e /dev/fd/${fd}\n`);
+      writeFileSync(hook, `#!/bin/sh\ntest -e /dev/fd/${fd} && test "$(git config --get core.fsmonitor)" = false\n`);
       chmodSync(hook, 0o755);
       run(root, "config", "core.hooksPath", hooks);
+      run(root, "config", "core.fsmonitor", "true");
       await prepareWorktree(root, "locked", base, await discoverPatches(root), undefined, [fd]);
     } finally {
       closeSync(fd);

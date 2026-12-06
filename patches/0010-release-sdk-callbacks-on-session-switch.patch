@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: jcode validation <jcode-validation@example.invalid>
-Date: Mon, 30 Nov 2026 16:33:48 +0100
+From: Fardjad Davari <public@fardjad.com>
+Date: Sun, 6 Dec 2026 02:16:30 +0100
 Subject: [PATCH] fix: release SDK callbacks before switching sessions
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
 X-Jcode-Patch-Intent: Prevent SDK callbacks reaching a client after it switches sessions
-X-Jcode-Patch-Depends-On: none
+X-Jcode-Patch-Depends-On: 0000-fix-upstream-serverless-test-build.patch
 X-Jcode-Patch-File: 0010-release-sdk-callbacks-on-session-switch.patch
 
 Patch intent:
@@ -27,7 +27,7 @@ Preserve callback release before publishing a successful session switch, while
 keeping ownership when a connection remains attached to the same session.
 
 Validation:
-cargo test -p jcode-app-core sdk_socket_configure_list_callback_and_busy_rejection --lib
+cargo test -p jcode-app-core server::client_lifecycle::tests::socket_workflows::sdk_socket_configure_list_callback_and_busy_rejection --lib -- --exact
 ---
  crates/jcode-app-core/src/server/client_session.rs | 11 +++++++++++
  1 file changed, 11 insertions(+)

@@ -214,7 +214,8 @@ Patch `0011-runtime-artifact-cleanup.patch` runs non-blocking TTL pruning on
 jcode server startup: spilled output-guard payloads (24h, plus a 6h periodic
 sweep), terminal dispatch/extraction ledgers (7d), closed `dispatch-*` /
 `extract-*` worker transcripts (7d; user sessions are never touched), and
-completed background task outputs (24h).
+completed background task outputs (24h; the durable
+`reload-pending-completions.json` reload handoff is never pruned).
 
 - `just clean [--dry-run] [--all] [--guest GUEST]`: removes catalog evaluation
   results, temporary staging/test directories, and stale preserved worktrees

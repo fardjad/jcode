@@ -56,8 +56,8 @@ export function parseMetadata(text: string): PatchMetadata {
   return { intent: values.get("Intent")![0]!, dependencies, filename: values.get("File")![0]!, commands };
 }
 
-/** Recognize the supported direct cargo launchers, including shell quoting. */
-export function isRustTest(command: string): boolean {
+/** Read words from a direct validation command, including shell quoting. */
+export function validationWords(command: string): string[] {
   const words: string[] = [];
   let word = "", quote = "", started = false;
   for (let i = 0; i < command.length; i++) {
@@ -71,7 +71,7 @@ export function isRustTest(command: string): boolean {
     } else if (char === "'" || char === '"') {
       quote = char; started = true;
     } else if (char === "\\") {
-      if (++i >= command.length) return false;
+      if (++i >= command.length) return [];
       word += command[i]; started = true;
     } else if (/\s/.test(char)) {
       if (started) { words.push(word); word = ""; started = false; }
@@ -79,7 +79,13 @@ export function isRustTest(command: string): boolean {
       word += char; started = true;
     }
   }
-  if (quote) return false;
+  if (quote) return [];
   if (started) words.push(word);
+  return words;
+}
+
+/** Recognize the supported direct cargo test launchers. */
+export function isRustTest(command: string): boolean {
+  const words = validationWords(command);
   return (words[0] === "cargo" || words[0] === "scripts/cargo_exec.sh") && words[1] === "test";
 }

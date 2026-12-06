@@ -15,7 +15,8 @@ export function git(cwd: string, args: string[], options: { env?: Record<string,
   }
   const result = (() => {
     try {
-      return Bun.spawnSync([gitExecutable(cwd, options.env ?? process.env), ...args], { cwd, env: options.env ?? process.env, stdio });
+      // A detached fsmonitor daemon would keep any inherited workflow locks held.
+      return Bun.spawnSync([gitExecutable(cwd, options.env ?? process.env), "-c", "core.fsmonitor=false", ...args], { cwd, env: options.env ?? process.env, stdio });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       const code = error instanceof Error && "code" in error && typeof error.code === "string" ? ` (${error.code})` : "";

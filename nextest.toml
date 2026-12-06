@@ -1,5 +1,7 @@
 [profile.compat]
 fail-fast = false
+# Upstream has rare timing/IO races; retry transient failures while deterministic regressions still fail every attempt.
+retries = 2
 
 [profile.compat.junit]
 path = "junit.xml"

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fardjad Davari <public@fardjad.com>
-Date: Sat, 5 Dec 2026 12:10:14 +0100
+Date: Sun, 6 Dec 2026 02:16:32 +0100
 Subject: [PATCH] feat: add TTL cleanup for runtime worker artifacts and
  background tasks
 
@@ -31,6 +31,9 @@ Upstream integration points:
 - Patch 0008 `dispatch-operations/`, `extraction-operations/`, and `jcode-tool-payloads/` layouts
 
 Update guidance:
+Keep reload-pending-completions.json outside background output expiry. Session
+resume drains it, so cleanup can run before recovery without losing notices.
+
 Preserve the fail-safe invariants: never follow symlinks, skip active in-memory
 sessions and locked or non-terminal operation records, never touch session files
 outside the `dispatch-` and `extract-` prefixes, and log errors as warnings
@@ -40,14 +43,18 @@ artifact sweep.
 
 Validation:
 cargo test -p jcode-app-core server::runtime_gc:: --lib
+cargo test -p jcode-base background_cleanup_preserves_aged_reload_handoff --lib
 ---
  crates/jcode-app-core/src/server.rs           |   2 +
  .../jcode-app-core/src/server/runtime_gc.rs   | 586 ++++++++++++++++++
- 2 files changed, 588 insertions(+)
+ crates/jcode-base/src/background/cleanup.rs   |   3 +
+ crates/jcode-base/src/background/reload.rs    |   7 +-
+ .../jcode-base/src/background/reload/tests.rs |  25 +
+ 5 files changed, 621 insertions(+), 2 deletions(-)
  create mode 100644 crates/jcode-app-core/src/server/runtime_gc.rs
 
 diff --git a/crates/jcode-app-core/src/server.rs b/crates/jcode-app-core/src/server.rs
-index 03a5d8a7f..a73127421 100644
+index 083d2d14c..70d8f0cab 100644
 --- a/crates/jcode-app-core/src/server.rs
 +++ b/crates/jcode-app-core/src/server.rs
 @@ -65,6 +65,7 @@ mod reload_state;
@@ -58,7 +65,7 @@ index 03a5d8a7f..a73127421 100644
  mod runtime_special_commands;
  mod runtime_ssh_accounts;
  mod runtime_ssh_host;
-@@ -2153,6 +2154,7 @@ impl Server {
+@@ -2140,6 +2141,7 @@ impl Server {
                  "Reload recovery GC failed during startup: {error}"
              )),
          }
@@ -658,3 +665,85 @@ index 000000000..018060906
 +        assert!(recent_output.exists());
 +    }
 +}
+diff --git a/crates/jcode-base/src/background/cleanup.rs b/crates/jcode-base/src/background/cleanup.rs
+index 7d2ab5905..caf2e0381 100644
+--- a/crates/jcode-base/src/background/cleanup.rs
++++ b/crates/jcode-base/src/background/cleanup.rs
+@@ -26,6 +26,9 @@ impl BackgroundTaskManager {
+
+         if let Ok(mut entries) = fs::read_dir(&self.output_dir).await {
+             while let Ok(Some(entry)) = entries.next_entry().await {
++                if entry.file_name() == super::reload::PENDING_COMPLETIONS_FILENAME {
++                    continue; // Session resume owns consumption of the reload handoff.
++                }
+                 let path = entry.path();
+                 let Ok(metadata) = fs::metadata(&path).await else {
+                     continue;
+diff --git a/crates/jcode-base/src/background/reload.rs b/crates/jcode-base/src/background/reload.rs
+index a538d0419..b5ed6fbbd 100644
+--- a/crates/jcode-base/src/background/reload.rs
++++ b/crates/jcode-base/src/background/reload.rs
+@@ -1,6 +1,9 @@
+ use super::*;
+
++pub(super) const PENDING_COMPLETIONS_FILENAME: &str = "reload-pending-completions.json";
++
+ #[cfg(test)]
++#[path = "reload/tests.rs"]
+ mod tests;
+
+ impl BackgroundTaskManager {
+@@ -109,7 +112,7 @@ impl BackgroundTaskManager {
+         }
+
+         if !pending_completions.is_empty() {
+-            let pending_path = self.output_dir.join("reload-pending-completions.json");
++            let pending_path = self.output_dir.join(PENDING_COMPLETIONS_FILENAME);
+             let persist = async {
+                 let mut existing = read_pending_completions(&pending_path).await?;
+                 existing.extend(pending_completions);
+@@ -130,7 +133,7 @@ impl BackgroundTaskManager {
+         &self,
+         session_id: &str,
+     ) -> Vec<BackgroundTaskCompleted> {
+-        let pending_path = self.output_dir.join("reload-pending-completions.json");
++        let pending_path = self.output_dir.join(PENDING_COMPLETIONS_FILENAME);
+         let entries = match read_pending_completions(&pending_path).await {
+             Ok(entries) => entries,
+             Err(error) => {
+diff --git a/crates/jcode-base/src/background/reload/tests.rs b/crates/jcode-base/src/background/reload/tests.rs
+index 62e99b0b5..e1b08f79a 100644
+--- a/crates/jcode-base/src/background/reload/tests.rs
++++ b/crates/jcode-base/src/background/reload/tests.rs
+@@ -16,6 +16,31 @@ fn completion(session_id: &str) -> BackgroundTaskCompleted {
+     }
+ }
+
++#[tokio::test]
++async fn background_cleanup_preserves_aged_reload_handoff() -> Result<()> {
++    use std::fs::{File, FileTimes};
++    use std::time::{Duration, SystemTime};
++
++    let dir = tempfile::tempdir()?;
++    let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
++    let handoff = dir.path().join(PENDING_COMPLETIONS_FILENAME);
++    let output = dir.path().join("task.output");
++    crate::storage::write_json(&handoff, &vec![completion("one")])?;
++    tokio::fs::write(&output, b"done").await?;
++    let old = FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(30 * 3600));
++    for path in [&handoff, &output] {
++        File::options().write(true).open(path)?.set_times(old)?;
++    }
++
++    assert_eq!(manager.cleanup(24).await?, 1);
++    assert!(!output.exists());
++    let drained = manager.take_reload_pending_completions("one").await;
++    assert_eq!(drained.len(), 1);
++    assert_eq!(drained[0].task_id, "task-one");
++    assert!(!handoff.exists());
++    Ok(())
++}
++
+ #[tokio::test]
+ async fn corrupt_reload_completions_are_preserved_for_recovery() -> Result<()> {
+     let dir = tempfile::tempdir()?;

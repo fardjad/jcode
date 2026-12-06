@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fardjad Davari <public@fardjad.com>
-Date: Thu, 12 Nov 2026 17:59:05 +0100
+Date: Sun, 6 Dec 2026 02:16:24 +0100
 Subject: [PATCH] feat: support local private configuration overrides
 
 X-Jcode-Patch-Intent: separate local private settings from portable main config
@@ -102,7 +102,7 @@ cargo test -p jcode-app-core config_edit_notice --lib
  create mode 100644 docs/CONFIGURATION.md
 
 diff --git a/crates/jcode-app-core/src/server/client_actions.rs b/crates/jcode-app-core/src/server/client_actions.rs
-index d99f1b559..6de1bd838 100644
+index dd146e07e..4fa8b6259 100644
 --- a/crates/jcode-app-core/src/server/client_actions.rs
 +++ b/crates/jcode-app-core/src/server/client_actions.rs
 @@ -272,20 +272,29 @@ pub(super) async fn set_session_agent_model(
@@ -142,10 +142,10 @@ index d99f1b559..6de1bd838 100644
 
  pub(super) async fn handle_set_subagent_model(
 diff --git a/crates/jcode-app-core/src/server/client_lifecycle.rs b/crates/jcode-app-core/src/server/client_lifecycle.rs
-index 4edfdb83a..6d2f0b87b 100644
+index 2281d20ec..fe35f6688 100644
 --- a/crates/jcode-app-core/src/server/client_lifecycle.rs
 +++ b/crates/jcode-app-core/src/server/client_lifecycle.rs
-@@ -1997,17 +1997,31 @@ pub(super) async fn handle_client(
+@@ -1987,17 +1987,31 @@ pub(super) async fn handle_client(
              }
 
              Request::SetAgentModel { id, target, model, global } => {
@@ -716,10 +716,10 @@ index 8202519d1..5db5fbc5f 100644
  }
 
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index 32e397012..9beb5ecd2 100644
+index cca07f04a..f075971f0 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
-@@ -326,19 +326,71 @@ struct ConfigCacheFingerprint {
+@@ -238,19 +238,71 @@ struct ConfigCacheFingerprint {
      path: Option<PathBuf>,
      modified: Option<SystemTime>,
      len: Option<u64>,
@@ -796,7 +796,7 @@ index 32e397012..9beb5ecd2 100644
              env: config_env_fingerprint(),
          }
      }
-@@ -490,6 +542,19 @@ fn describe_config_reload(
+@@ -402,6 +454,19 @@ fn describe_config_reload(
      if previous.len != next.len {
          parts.push(format!("len={:?}->{:?}", previous.len, next.len));
      }
@@ -816,7 +816,7 @@ index 32e397012..9beb5ecd2 100644
      let env_changes = describe_env_changes(&previous.env, &next.env);
      if !env_changes.is_empty() {
          parts.push(format!("env=[{}]", env_changes.join(", ")));
-@@ -754,6 +819,15 @@ pub struct Config {
+@@ -666,6 +731,15 @@ pub struct Config {
      /// them verbatim so a CLI settings save never wipes Desktop preferences.
      #[serde(skip_serializing_if = "Option::is_none")]
      pub desktop: Option<toml::Table>,
@@ -832,7 +832,7 @@ index 32e397012..9beb5ecd2 100644
  }
 
  /// Self-development mode configuration (`[selfdev]`).
-@@ -1182,11 +1256,18 @@ mod config_file;
+@@ -1094,11 +1168,18 @@ mod config_file;
  mod default_file;
  mod display_summary;
  mod env_overrides;
@@ -5449,10 +5449,10 @@ index e66535ed6..51d98b100 100644
                  PremiumMode::Normal => "normal",
                  PremiumMode::OnePerSession => "one premium per session",
 diff --git a/crates/jcode-tui/src/tui/app/commands.rs b/crates/jcode-tui/src/tui/app/commands.rs
-index 7ef721da8..1be0206d9 100644
+index aadbf999a..5f00a3355 100644
 --- a/crates/jcode-tui/src/tui/app/commands.rs
 +++ b/crates/jcode-tui/src/tui/app/commands.rs
-@@ -2780,6 +2780,50 @@ fn parse_on_off_value(raw: &str) -> Option<bool> {
+@@ -2698,6 +2698,50 @@ fn parse_on_off_value(raw: &str) -> Option<bool> {
      }
  }
 
@@ -5503,7 +5503,7 @@ index 7ef721da8..1be0206d9 100644
  fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
      if trimmed != "/compact-notifications" && !trimmed.starts_with("/compact-notifications ") {
          return false;
-@@ -2810,16 +2854,23 @@ fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
+@@ -2728,16 +2772,23 @@ fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
          "Compact notifications: {}",
          if enabled { "on" } else { "off" }
      ));
@@ -5537,7 +5537,7 @@ index 7ef721da8..1be0206d9 100644
      }
 
      true
-@@ -2856,16 +2907,23 @@ fn handle_tool_call_details_command(app: &mut App, trimmed: &str) -> bool {
+@@ -2774,16 +2825,23 @@ fn handle_tool_call_details_command(app: &mut App, trimmed: &str) -> bool {
          "Tool call details: {}",
          if enabled { "on" } else { "off" }
      ));
@@ -5571,7 +5571,7 @@ index 7ef721da8..1be0206d9 100644
      }
 
      true
-@@ -2901,16 +2959,23 @@ fn handle_show_agentgrep_output_command(app: &mut App, trimmed: &str) -> bool {
+@@ -2819,16 +2877,23 @@ fn handle_show_agentgrep_output_command(app: &mut App, trimmed: &str) -> bool {
          "Show agentgrep output: {}",
          if enabled { "on" } else { "off" }
      ));
@@ -5605,7 +5605,7 @@ index 7ef721da8..1be0206d9 100644
      }
 
      true
-@@ -2943,8 +3008,13 @@ pub(super) fn handle_latex_command(app: &mut App, trimmed: &str) -> bool {
+@@ -2861,8 +2926,13 @@ pub(super) fn handle_latex_command(app: &mut App, trimmed: &str) -> bool {
          return true;
      };
 
@@ -5621,7 +5621,7 @@ index 7ef721da8..1be0206d9 100644
              let effective = crate::config::config().display.latex_rendering;
              app.set_status_notice(format!("LaTeX rendering: {}", effective.as_str()));
              let override_note = if effective != mode {
-@@ -2952,12 +3022,13 @@ pub(super) fn handle_latex_command(app: &mut App, trimmed: &str) -> bool {
+@@ -2870,12 +2940,13 @@ pub(super) fn handle_latex_command(app: &mut App, trimmed: &str) -> bool {
              } else {
                  ""
              };
@@ -5637,7 +5637,7 @@ index 7ef721da8..1be0206d9 100644
          }
          Err(error) => app.push_display_message(DisplayMessage::error(format!(
              "Failed to set LaTeX rendering to {}: {}. Nothing changed; the session keeps {}.",
-@@ -3249,8 +3320,18 @@ fn handle_alignment_command(app: &mut App, trimmed: &str) -> bool {
+@@ -3167,8 +3238,18 @@ fn handle_alignment_command(app: &mut App, trimmed: &str) -> bool {
      app.set_status_notice(alignment_status_notice(centered));
      app.record_keybinding_slow(super::shortcut_hints::LearnableAction::Alignment);
 
@@ -5658,7 +5658,7 @@ index 7ef721da8..1be0206d9 100644
              "Saved default alignment: {}. Applied to this session immediately.",
              alignment_label(centered)
          ))),
-@@ -3304,18 +3385,32 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
+@@ -3222,18 +3303,32 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
      };
 
      app.set_status_notice(format!("Thinking display: {}", mode.label()));
@@ -6508,10 +6508,10 @@ index caba5707f..ca60b64e1 100644
 +    }
 +}
 diff --git a/crates/jcode-tui/src/tui/app/inline_interactive.rs b/crates/jcode-tui/src/tui/app/inline_interactive.rs
-index b94561b36..2ada8a8c0 100644
+index 801e1ca95..975ee2435 100644
 --- a/crates/jcode-tui/src/tui/app/inline_interactive.rs
 +++ b/crates/jcode-tui/src/tui/app/inline_interactive.rs
-@@ -3627,51 +3627,93 @@ impl App {
+@@ -3570,51 +3570,93 @@ impl App {
                          provider_key.as_deref().unwrap_or("auto")
                      );
 
@@ -6627,7 +6627,7 @@ index b94561b36..2ada8a8c0 100644
                          }
                          Err(e) => self.set_status_notice(format!("Failed to save default: {}", e)),
                      }
-@@ -3816,9 +3858,26 @@ impl App {
+@@ -3759,9 +3801,26 @@ impl App {
                              self.session
                                  .set_agent_model_override(agent_model_target_slug(target), spec)
                                  .and_then(|()| self.session.save_prepared())
@@ -6748,10 +6748,10 @@ index 8eaf2ffdb..aba6cab08 100644
              return Ok(());
          }
 diff --git a/crates/jcode-tui/src/tui/app/remote/server_events.rs b/crates/jcode-tui/src/tui/app/remote/server_events.rs
-index ca00e58ed..05ff96865 100644
+index 0f1ec8a4f..ddb23999d 100644
 --- a/crates/jcode-tui/src/tui/app/remote/server_events.rs
 +++ b/crates/jcode-tui/src/tui/app/remote/server_events.rs
-@@ -844,6 +844,7 @@ fn handle_server_event_inner(
+@@ -828,6 +828,7 @@ fn handle_server_event_inner(
              id,
              session_id,
              overrides,
@@ -6759,7 +6759,7 @@ index ca00e58ed..05ff96865 100644
          } => {
              if app.remote_session_id.as_deref().unwrap_or(&app.session.id) != session_id {
                  return false;
-@@ -851,11 +852,23 @@ fn handle_server_event_inner(
+@@ -835,11 +836,23 @@ fn handle_server_event_inner(
              app.session.agent_model_overrides = overrides;
              if app.pending_agent_model_request_id == Some(id) {
                  app.pending_agent_model_request_id = None;
@@ -6788,10 +6788,10 @@ index ca00e58ed..05ff96865 100644
              true
          }
 diff --git a/crates/jcode-tui/src/tui/app/state_ui.rs b/crates/jcode-tui/src/tui/app/state_ui.rs
-index 2fd435582..d6a1e0dfe 100644
+index 6217b2c5c..e825a60ad 100644
 --- a/crates/jcode-tui/src/tui/app/state_ui.rs
 +++ b/crates/jcode-tui/src/tui/app/state_ui.rs
-@@ -1837,16 +1837,28 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
+@@ -1747,16 +1747,28 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
              }
              "extend" | "1h" | "1hour" | "extended" | "5m" | "5min" | "default" | "reset" => {
                  let enabled = !matches!(arg, "5m" | "5min" | "default" | "reset");
@@ -6885,7 +6885,7 @@ index d6e9925c6..5e309cd86 100644
          self.start_background_client_maintenance_with_channel(
              crate::bus::ClientMaintenanceAction::Update,
 diff --git a/crates/jcode-tui/src/tui/app/todos_view.rs b/crates/jcode-tui/src/tui/app/todos_view.rs
-index 548befe11..e78ebe510 100644
+index 7d8677e46..3f282b0df 100644
 --- a/crates/jcode-tui/src/tui/app/todos_view.rs
 +++ b/crates/jcode-tui/src/tui/app/todos_view.rs
 @@ -530,18 +530,31 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
@@ -7713,7 +7713,7 @@ index 6070211a3..e1479a566 100644
 +    }
 +}
 diff --git a/src/cli/login.rs b/src/cli/login.rs
-index 983d6d785..02c429789 100644
+index b57e032df..f2967f222 100644
 --- a/src/cli/login.rs
 +++ b/src/cli/login.rs
 @@ -588,7 +588,17 @@ fn maybe_persist_default_provider_after_login(
@@ -7764,7 +7764,7 @@ index 983d6d785..02c429789 100644
  }
 
 diff --git a/src/cli/login/tests.rs b/src/cli/login/tests.rs
-index 7ac66f6ff..72910f7c5 100644
+index 6b955f1ee..ac84517a3 100644
 --- a/src/cli/login/tests.rs
 +++ b/src/cli/login/tests.rs
 @@ -62,6 +62,29 @@ fn novita_login_saves_private_key_and_rejects_empty_replacement() {

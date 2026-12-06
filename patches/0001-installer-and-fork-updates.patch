@@ -1,17 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fardjad Davari <public@fardjad.com>
-Date: Thu, 12 Nov 2026 17:30:32 +0100
+Date: Sun, 6 Dec 2026 02:16:18 +0100
 Subject: [PATCH] feat: isolate installer PATH opt-in and fork updates
 
 X-Jcode-Patch-Intent: Keep PATH changes opt-in, route fork updates to the selected repository, and preserve fork prompt guidance
-X-Jcode-Patch-Depends-On: none
+X-Jcode-Patch-Depends-On: 0000-fix-upstream-serverless-test-build.patch
 X-Jcode-Patch-File: 0001-installer-and-fork-updates.patch
 
 Patch intent:
 Keep release installation from editing shell startup files unless requested by
 --configure-path or JCODE_CONFIGURE_PATH. Route self-updates to the fork by
 default, with a validated JCODE_UPDATE_REPO override. Identify the fork in the
-system prompt and restore user intent over literal wording.
+system prompt and restore user intent over literal wording. On Termux, use
+that repository's checksum-verified release binary even if cargo is installed.
 
 Why it exists:
 Users should control persistent PATH changes and get updates from their chosen
@@ -33,8 +34,11 @@ Keep one gate for shell startup mutation. Accept --fast and --configure-path
 in either order, reject unknown options, and recognize only 1, true, yes and on
 case-insensitively as environment opt-ins. Validate GitHub slugs before use,
 preserve checkout upstreams and captured repositories, and route all release
-pagination and fallback paths consistently. Preserve the prompt decisions
-alongside upstream guidance, including available worker tools.
+pagination and fallback paths consistently. Keep main-update preview and
+preparation on the binary fallback when main_source_build_allowed() is false.
+Retain the selected repository, injected checksum lookup, pagination and
+Termux binary fixup. Preserve the prompt decisions alongside upstream guidance,
+including available worker tools.
 
 Validation:
 bash scripts/test_install_release_policy.sh
@@ -45,27 +49,30 @@ cargo test -p jcode-app-core default_update_urls_never_target_upstream_repo --li
 cargo test -p jcode-base test_skill_prompt_integration --lib
 cargo test -p jcode-base built_in_prompt_preserves_fork_guidance_in_full_and_split_prompts --lib
 cargo test -p jcode-app-core update:: --lib
+cargo test -p jcode-app-core update_repository_termux_with_cargo_selects_checksummed_binary --lib
 cargo test -p jcode update_repository --lib
 ---
  README.md                                     |  19 +
+ .../src/server/runtime_upgrade.rs             |  21 +-
+ .../src/server/runtime_upgrade_tests.rs       |   2 +
  .../jcode-app-core/src/tool/selfdev/setup.rs  |  11 +-
- crates/jcode-app-core/src/update.rs           | 331 ++++++++++++------
+ crates/jcode-app-core/src/update.rs           | 364 +++++++++++++-----
  crates/jcode-app-core/src/update_dev_guard.rs |  35 +-
- crates/jcode-app-core/src/update_preview.rs   |  81 +++--
+ crates/jcode-app-core/src/update_preview.rs   |  81 ++--
  .../src/update_preview_tests.rs               |  53 +++
- crates/jcode-app-core/src/update_stable.rs    |  54 ++-
- .../jcode-app-core/src/update_stable_tests.rs |  88 +++++
- crates/jcode-app-core/src/update_tests.rs     | 249 +++++++++++++
+ crates/jcode-app-core/src/update_stable.rs    |  56 ++-
+ .../jcode-app-core/src/update_stable_tests.rs | 162 ++++++++
+ crates/jcode-app-core/src/update_tests.rs     | 254 ++++++++++++
  crates/jcode-base/src/prompt/system_prompt.md |   4 +-
  crates/jcode-base/src/prompt_tests.rs         |  37 ++
  crates/jcode-update-core/src/lib.rs           |   1 +
  scripts/install_release.sh                    |  23 +-
  scripts/lib/install_release_policy.sh         |  49 +++
  scripts/test_install_release_metadata.sh      |  37 +-
- scripts/test_install_release_policy.sh        |  79 +++++
+ scripts/test_install_release_policy.sh        |  79 ++++
  src/cli/selfdev.rs                            |  89 ++++-
  src/cli/startup.rs                            |  43 +++
- 18 files changed, 1104 insertions(+), 179 deletions(-)
+ 20 files changed, 1233 insertions(+), 187 deletions(-)
  create mode 100644 scripts/lib/install_release_policy.sh
  create mode 100755 scripts/test_install_release_policy.sh
 
@@ -106,6 +113,53 @@ index 4b7cb6d88..754b903a5 100644
  <div align="center">
 
  ## Benches
+diff --git a/crates/jcode-app-core/src/server/runtime_upgrade.rs b/crates/jcode-app-core/src/server/runtime_upgrade.rs
+index 219959ccd..9f4482820 100644
+--- a/crates/jcode-app-core/src/server/runtime_upgrade.rs
++++ b/crates/jcode-app-core/src/server/runtime_upgrade.rs
+@@ -350,7 +350,26 @@ fn replace_after_delivery_checkpoint(
+     // The shared replace_process helper logs on failure. Logging hooks may
+     // publish bus events, so use raw exec while holding the publication fence.
+     use std::os::unix::process::CommandExt;
+-    Ok(command.exec())
++    let sigpipe = sigpipe_action().context("save SIGPIPE disposition before runtime exec")?;
++    let error = command.exec();
++    // CommandExt::exec can reset SIGPIPE before attempting exec. If it returns,
++    // the old runtime is still serving and must keep its original disposition.
++    // SAFETY: sigpipe was initialized by sigaction for this same signal.
++    if unsafe { libc::sigaction(libc::SIGPIPE, &sigpipe, std::ptr::null_mut()) } == -1 {
++        return Err(std::io::Error::last_os_error()).context("restore SIGPIPE after failed exec");
++    }
++    Ok(error)
++}
++
++#[cfg(unix)]
++fn sigpipe_action() -> std::io::Result<libc::sigaction> {
++    let mut action = std::mem::MaybeUninit::uninit();
++    // SAFETY: A null action queries the disposition into writable storage.
++    if unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), action.as_mut_ptr()) } == -1 {
++        return Err(std::io::Error::last_os_error());
++    }
++    // SAFETY: sigaction initialized the result on success.
++    Ok(unsafe { action.assume_init() })
+ }
+
+ type SessionIndex = std::collections::HashMap<String, Arc<Mutex<crate::agent::Agent>>>;
+diff --git a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
+index 66b91a561..7a104282a 100644
+--- a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
++++ b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
+@@ -193,8 +193,10 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
+     // Never execute a fixture or a real runtime from this unit test. A missing
+     // command deterministically exercises exec's error return in this process.
+     let mut command = std::process::Command::new("/jcode-test-missing-runtime/no-exec");
++    let before = sigpipe_action().unwrap();
+     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
+     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
++    assert_eq!(sigpipe_action().unwrap().sa_sigaction, before.sa_sigaction);
+     assert!(bus.try_runtime_delivery_idle(checkpoint).is_some());
+     drop(prepared);
+     assert!(gate.try_enter().is_ok());
 diff --git a/crates/jcode-app-core/src/tool/selfdev/setup.rs b/crates/jcode-app-core/src/tool/selfdev/setup.rs
 index 47413b7bc..3d47f00b2 100644
 --- a/crates/jcode-app-core/src/tool/selfdev/setup.rs
@@ -141,7 +195,7 @@ index 47413b7bc..3d47f00b2 100644
              .status()
              .map_err(|e| anyhow::anyhow!("failed to run git clone: {e}"))?;
 diff --git a/crates/jcode-app-core/src/update.rs b/crates/jcode-app-core/src/update.rs
-index 994c8823d..ac4251c0f 100644
+index 830d68573..5ea2bfd2a 100644
 --- a/crates/jcode-app-core/src/update.rs
 +++ b/crates/jcode-app-core/src/update.rs
 @@ -1,6 +1,8 @@
@@ -287,7 +341,7 @@ index 994c8823d..ac4251c0f 100644
 
      let client = reqwest::blocking::Client::builder()
          .timeout(UPDATE_CHECK_TIMEOUT)
-@@ -268,8 +348,8 @@ fn github_api_request(
+@@ -271,8 +351,8 @@ fn github_api_request(
      }
  }
 
@@ -298,7 +352,7 @@ index 994c8823d..ac4251c0f 100644
      let client = reqwest::blocking::Client::builder()
          .timeout(UPDATE_CHECK_TIMEOUT)
          .user_agent("jcode-updater")
-@@ -286,12 +366,11 @@ fn latest_main_sha_blocking() -> Result<String> {
+@@ -289,12 +369,11 @@ fn latest_main_sha_blocking() -> Result<String> {
      }
 
      let commit: serde_json::Value = response.json().context("Failed to parse commit info")?;
@@ -315,7 +369,7 @@ index 994c8823d..ac4251c0f 100644
  }
 
  fn platform_asset(release: &GitHubRelease) -> Result<&GitHubAsset> {
-@@ -345,26 +424,29 @@ fn verify_asset_checksum_if_available(
+@@ -348,26 +427,29 @@ fn verify_asset_checksum_if_available(
      Ok(())
  }
 
@@ -352,7 +406,7 @@ index 994c8823d..ac4251c0f 100644
      build::install_binary_at_version(&path, &channel_version)
          .context("Failed to install built binary")?;
      // Carry the long-lived daemon's reload target forward too, but only when it
-@@ -418,7 +500,7 @@ fn prepare_release_update(release: GitHubRelease) -> Result<PreparedUpdate> {
+@@ -421,7 +503,7 @@ fn prepare_release_update(release: GitHubRelease) -> Result<PreparedUpdate> {
      })
  }
 
@@ -361,7 +415,7 @@ index 994c8823d..ac4251c0f 100644
      let current_hash = jcode_build_meta::git_hash();
      if current_hash.is_empty() || current_hash == "unknown" {
          crate::logging::info("Main channel: no git hash in binary, skipping update check");
-@@ -427,12 +509,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+@@ -430,12 +512,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
          });
      }
 
@@ -375,7 +429,7 @@ index 994c8823d..ac4251c0f 100644
 
      let current_short = if current_hash.len() >= 7 {
          &current_hash[..7]
-@@ -440,7 +517,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+@@ -443,7 +520,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
          current_hash
      };
 
@@ -384,7 +438,7 @@ index 994c8823d..ac4251c0f 100644
          crate::logging::info(&format!("Main channel: up to date ({})", current_short));
          return Ok(PreparedUpdate::None {
              current: format!("main-{}", current_short),
-@@ -449,7 +526,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+@@ -452,10 +529,26 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
 
      crate::logging::info(&format!(
          "Main channel: new commit {} -> {}",
@@ -392,8 +446,28 @@ index 994c8823d..ac4251c0f 100644
 +        current_short, &latest_sha[..7]
      ));
 
-     if has_cargo() {
-@@ -464,9 +541,9 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+-    if main_source_build_allowed() {
++    prepare_main_source_or_fallback(
++        repository,
++        current_short,
++        latest_sha,
++        main_source_build_allowed(running_on_termux(), has_cargo),
++        update_stable::find_stable_update_blocking,
++    )
++}
++
++fn prepare_main_source_or_fallback(
++    repository: &UpdateRepository,
++    current_short: &str,
++    latest_sha: String,
++    source_build_allowed: bool,
++    find_stable: impl FnOnce(&UpdateRepository) -> Result<Option<GitHubRelease>>,
++) -> Result<PreparedUpdate> {
++    if source_build_allowed {
+         let repo_dir = source_build_repo_dir()?;
+         let repo_exists = repo_dir.join(".git").exists();
+         let has_previous_build = build::release_binary_path(&repo_dir).exists();
+@@ -467,9 +560,9 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
          );
          let action = if repo_exists {
              if has_previous_build {
@@ -405,7 +479,7 @@ index 994c8823d..ac4251c0f 100644
              }
          } else {
              "initial clone + cargo build"
-@@ -474,18 +551,19 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
+@@ -477,18 +570,26 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
          let summary = format!(
              "Source update {} → main-{} requires {} ({}). Running in the background and will reload when it is ready.",
              current_short,
@@ -421,13 +495,21 @@ index 994c8823d..ac4251c0f 100644
          });
      }
 
-     crate::logging::info("Main channel: cargo not found, falling back to latest release");
+-    crate::logging::info("Main channel: cargo not found, falling back to latest release");
 -    prepare_stable_update_blocking(false)
-+    prepare_stable_update_blocking(repository, false)
++    crate::logging::info(
++        "Main channel: source build unavailable (no cargo or Termux), falling back to latest release",
++    );
++    match find_stable(repository)? {
++        Some(release) => prepare_release_update(release),
++        None => Ok(PreparedUpdate::None {
++            current: jcode_build_meta::version().to_string(),
++        }),
++    }
  }
 
  pub fn prepare_update_blocking() -> Result<PreparedUpdate> {
-@@ -495,15 +573,16 @@ pub fn prepare_update_blocking() -> Result<PreparedUpdate> {
+@@ -498,15 +599,16 @@ pub fn prepare_update_blocking() -> Result<PreparedUpdate> {
  pub fn prepare_update_with_channel_blocking(
      explicit_channel: Option<crate::config::UpdateChannel>,
  ) -> Result<PreparedUpdate> {
@@ -447,7 +529,7 @@ index 994c8823d..ac4251c0f 100644
          }
      }
  }
-@@ -581,6 +660,7 @@ pub fn spawn_background_session_update_with_channel(
+@@ -584,6 +686,7 @@ pub fn spawn_background_session_update_with_channel(
              }
              Ok(PreparedUpdate::MainSource {
                  latest_sha,
@@ -455,7 +537,7 @@ index 994c8823d..ac4251c0f 100644
                  estimate,
              }) => {
                  publish(SessionUpdateStatus::Status {
-@@ -593,15 +673,17 @@ pub fn spawn_background_session_update_with_channel(
+@@ -596,15 +699,17 @@ pub fn spawn_background_session_update_with_channel(
                      action,
                      message: format!(
                          "Building main-{} in the background (estimated {})...",
@@ -476,9 +558,12 @@ index 994c8823d..ac4251c0f 100644
                      }),
                      Err(error) => publish(SessionUpdateStatus::Error {
                          session_id,
-@@ -628,18 +710,14 @@ pub fn check_for_update_blocking() -> Result<Option<GitHubRelease>> {
+@@ -629,20 +734,16 @@ pub fn check_for_update_blocking() -> Result<Option<GitHubRelease>> {
+ /// Check for updates on the main branch (cutting edge channel).
+ /// Compares the current binary's git hash against the latest commit on main.
  /// If a new commit is found:
- ///   - Tries to build from source if cargo is available
+-///   - Tries to build from source if cargo is available
++///   - Tries to build from source if cargo is available and not on Termux
  ///   - Falls back to latest GitHub Release if not
 -fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
 +fn check_for_main_update_blocking(repository: &UpdateRepository) -> Result<Option<GitHubRelease>> {
@@ -497,7 +582,7 @@ index 994c8823d..ac4251c0f 100644
 
      // Compare short hashes
      let current_short = if current_hash.len() >= 7 {
-@@ -648,22 +726,37 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
+@@ -651,22 +752,37 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
          current_hash
      };
 
@@ -514,11 +599,11 @@ index 994c8823d..ac4251c0f 100644
      ));
 
 -    // Try to build from source
--    if has_cargo() {
+-    if main_source_build_allowed() {
 +    check_main_source_or_fallback(
 +        repository,
 +        &latest_sha,
-+        has_cargo(),
++        main_source_build_allowed(running_on_termux(), has_cargo),
 +        install_main_source_update_blocking,
 +        update_stable::find_stable_update_blocking,
 +    )
@@ -527,11 +612,11 @@ index 994c8823d..ac4251c0f 100644
 +fn check_main_source_or_fallback(
 +    repository: &UpdateRepository,
 +    latest_sha: &str,
-+    cargo_available: bool,
++    source_build_allowed: bool,
 +    install_source: impl FnOnce(&str, &UpdateRepository) -> Result<PathBuf>,
 +    find_stable: impl FnOnce(&UpdateRepository) -> Result<Option<GitHubRelease>>,
 +) -> Result<Option<GitHubRelease>> {
-+    if cargo_available {
++    if source_build_allowed {
          crate::logging::info("Main channel: cargo found, attempting build from source");
 -        match install_main_source_update_blocking(&latest_sha) {
 +        match install_source(latest_sha, repository) {
@@ -541,7 +626,7 @@ index 994c8823d..ac4251c0f 100644
              }
              Err(e) => {
                  crate::logging::error(&format!("Main channel: build failed: {}", e));
-@@ -675,7 +768,7 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
+@@ -680,7 +796,7 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
      }
 
      // Fallback: newest installable stable release, if any.
@@ -550,7 +635,18 @@ index 994c8823d..ac4251c0f 100644
          return Ok(Some(release));
      }
 
-@@ -691,54 +784,92 @@ fn has_cargo() -> bool {
+@@ -690,8 +806,8 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
+ /// Main-channel source builds need cargo and a machine that can reasonably
+ /// compile jcode. Termux phones have cargo but a full build takes far too
+ /// long, so they use the prebuilt linux-aarch64 release instead.
+-fn main_source_build_allowed() -> bool {
+-    !running_on_termux() && has_cargo()
++fn main_source_build_allowed(on_termux: bool, cargo_available: impl FnOnce() -> bool) -> bool {
++    !on_termux && cargo_available()
+ }
+
+ /// Check if cargo is available on the system
+@@ -703,54 +819,92 @@ fn has_cargo() -> bool {
          .unwrap_or(false)
  }
 
@@ -683,7 +779,7 @@ index 994c8823d..ac4251c0f 100644
          let output = std::process::Command::new("git")
              .args([
                  "clone", "--depth", "1", "--branch", "main", &clone_url, "jcode",
-@@ -754,7 +885,9 @@ fn build_from_source() -> Result<PathBuf> {
+@@ -766,7 +920,9 @@ fn build_from_source() -> Result<PathBuf> {
              );
          }
      }
@@ -986,7 +1082,7 @@ index 47deaf8a1..e43e7a7ff 100644
 +    ).unwrap());
 +}
 diff --git a/crates/jcode-app-core/src/update_stable.rs b/crates/jcode-app-core/src/update_stable.rs
-index 8dfb14f52..c7e77d3ee 100644
+index a5c68ba57..1f87b6aec 100644
 --- a/crates/jcode-app-core/src/update_stable.rs
 +++ b/crates/jcode-app-core/src/update_stable.rs
 @@ -96,12 +96,9 @@ const FALLBACK_PAGE_SIZE: usize = 100;
@@ -1076,20 +1172,22 @@ index 8dfb14f52..c7e77d3ee 100644
          clear_rate_limit_backoff();
          let page_len = releases.len();
          let reached_installed = releases.iter().any(|r| {
-@@ -154,7 +176,7 @@ pub(super) fn find_stable_update_with(
+@@ -154,9 +176,7 @@ pub(super) fn find_stable_update_with(
                  && matches!(is_update(&r.release), Ok(false))
          });
-         if let Some(found) = select_installable_stable(releases, &mut is_update, |release, asset| {
--            sums_list_asset(&client, release, asset)
-+            checksum_lists(release, asset)
-         })? {
+         if let Some(found) =
+-            select_installable_stable(releases, &mut is_update, |release, asset| {
+-                sums_list_asset(&client, release, asset)
+-            })?
++            select_installable_stable(releases, &mut is_update, &mut checksum_lists)?
+         {
              return Ok(Some(found));
          }
 diff --git a/crates/jcode-app-core/src/update_stable_tests.rs b/crates/jcode-app-core/src/update_stable_tests.rs
-index c61d8143f..f5efe3082 100644
+index c61d8143f..5afa5b7b5 100644
 --- a/crates/jcode-app-core/src/update_stable_tests.rs
 +++ b/crates/jcode-app-core/src/update_stable_tests.rs
-@@ -87,3 +87,91 @@ fn drafts_and_prereleases_are_ignored() {
+@@ -87,3 +87,165 @@ fn drafts_and_prereleases_are_ignored() {
      let picked = select_installable_stable(releases, newer_than("1.0.0"), |_, _| true).unwrap();
      assert_eq!(picked.unwrap().tag_name, "v1.1.0");
  }
@@ -1127,6 +1225,80 @@ index c61d8143f..f5efe3082 100644
 +            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=1"),
 +            format!("https://api.github.com/repos/{slug}/releases?per_page=100&page=2"),
 +        ]);
++    }
++}
++
++#[test]
++fn update_repository_termux_with_cargo_selects_checksummed_binary() {
++    use sha2::{Digest, Sha256};
++
++    let repository = UpdateRepository::parse("fork/jcode").unwrap();
++    let sha = "0123456789abcdef0123456789abcdef01234567";
++    let source_build_allowed = main_source_build_allowed(true, || true);
++    let binary = b"fork release binary";
++    let find_stable = |repo: &UpdateRepository| {
++        assert_eq!(repo, &repository);
++        let mut published = release("v1.2.0", true, true);
++        for asset in published["assets"].as_array_mut().unwrap() {
++            asset["browser_download_url"] = repo
++                .github_web_url(&format!(
++                    "releases/download/v1.2.0/{}",
++                    asset["name"].as_str().unwrap()
++                ))
++                .into();
++        }
++        find_stable_update_using(
++            repo,
++            newer_than("1.0.0"),
++            false,
++            |_| Ok(serde_json::from_value(release("v1.3.0", false, true)).unwrap()),
++            |url| {
++                assert_eq!(
++                    url,
++                    "https://api.github.com/repos/fork/jcode/releases?per_page=100&page=1"
++                );
++                Ok(parse(vec![published.clone()]))
++            },
++            |_, asset| {
++                let sums = format!("{:x}  {}\n", Sha256::digest(binary), asset.name);
++                verify_asset_checksum_text(&sums, &asset.name, binary).unwrap();
++                true
++            },
++        )
++    };
++    let checked = check_main_source_or_fallback(
++        &repository,
++        sha,
++        source_build_allowed,
++        |_, _| panic!("Termux must not start a source build even with cargo"),
++        find_stable,
++    )
++    .unwrap()
++    .unwrap();
++    let PreparedUpdate::Stable { release, .. } = prepare_main_source_or_fallback(
++        &repository,
++        "oldhash",
++        sha.to_owned(),
++        source_build_allowed,
++        find_stable,
++    )
++    .unwrap() else {
++        panic!("preparing a Termux update must select the binary")
++    };
++    for selected in [checked, release] {
++        assert_eq!(selected.tag_name, "v1.2.0");
++        let asset = platform_asset(&selected).unwrap();
++        assert_eq!(
++            asset.browser_download_url,
++            format!(
++                "https://github.com/fork/jcode/releases/download/v1.2.0/{}",
++                asset.name
++            )
++        );
++        assert_eq!(
++            checksum_asset(&selected).unwrap().browser_download_url,
++            "https://github.com/fork/jcode/releases/download/v1.2.0/SHA256SUMS"
++        );
 +    }
 +}
 +
@@ -1182,10 +1354,10 @@ index c61d8143f..f5efe3082 100644
 +    assert_eq!(pages, MAX_FALLBACK_PAGES);
 +}
 diff --git a/crates/jcode-app-core/src/update_tests.rs b/crates/jcode-app-core/src/update_tests.rs
-index bc281ed44..8fd832406 100644
+index bc281ed44..0a390988e 100644
 --- a/crates/jcode-app-core/src/update_tests.rs
 +++ b/crates/jcode-app-core/src/update_tests.rs
-@@ -2,6 +2,255 @@ use super::*;
+@@ -2,6 +2,260 @@ use super::*;
  use jcode_update_core::parse_sha256sums;
  use sha2::{Digest, Sha256};
 
@@ -1379,13 +1551,15 @@ index bc281ed44..8fd832406 100644
 +fn update_repository_main_fallback_keeps_selected_repository() {
 +    let repository = UpdateRepository::parse("fork/jcode").unwrap();
 +    let sha = "0123456789abcdef0123456789abcdef01234567";
-+    for cargo_available in [false, true] {
++    for (on_termux, cargo_available, expect_source) in
++        [(false, false, false), (false, true, true), (true, true, false)]
++    {
 +        let mut installed = false;
 +        let mut fallback = false;
 +        let result = check_main_source_or_fallback(
 +            &repository,
 +            sha,
-+            cargo_available,
++            main_source_build_allowed(on_termux, || cargo_available),
 +            |captured_sha, repo| {
 +                installed = true;
 +                assert_eq!(captured_sha, sha);
@@ -1399,7 +1573,10 @@ index bc281ed44..8fd832406 100644
 +                Ok(Some(synthetic_main_release(sha, repo)))
 +            },
 +        ).unwrap();
-+        assert_eq!(installed, cargo_available);
++        assert_eq!(
++            installed, expect_source,
++            "Termux: {on_termux}, cargo: {cargo_available}"
++        );
 +        assert!(fallback);
 +        assert_eq!(result.unwrap()._html_url, format!("https://github.com/fork/jcode/commit/{sha}"));
 +    }
@@ -1780,7 +1957,7 @@ index 000000000..3a094f852
 +
 +echo "install_release argument and PATH policy tests passed"
 diff --git a/src/cli/selfdev.rs b/src/cli/selfdev.rs
-index 5a8061b07..14d1d2d08 100644
+index 2ff71187c..961494fab 100644
 --- a/src/cli/selfdev.rs
 +++ b/src/cli/selfdev.rs
 @@ -4,7 +4,7 @@ use anyhow::Result;
@@ -1851,7 +2028,7 @@ index 5a8061b07..14d1d2d08 100644
              repo_dir.display()
          );
      }
-@@ -245,3 +248,73 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
+@@ -240,3 +243,73 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
  #[cfg(test)]
  #[path = "selfdev_tests.rs"]
  mod selfdev_tests;

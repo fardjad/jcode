@@ -21,6 +21,10 @@ export JCODE_UPDATE_REPO="OWNER/REPOSITORY"
 
 When `JCODE_UPDATE_REPO` is unset, `fardjad/jcode` is used.
 
+On Termux, self-updates always use a checksum-verified release binary from the
+selected repository rather than building from source, even when `cargo` is
+installed.
+
 For source updates, a reused managed checkout must be clean and its `origin`
 must match the selected repository. Otherwise the update stops without changing
 the checkout or rewriting its remote.

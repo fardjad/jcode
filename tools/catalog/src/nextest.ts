@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { validationWords } from "./metadata";
 import { atomicWrite, withFileLock } from "./primitives";
 
 export const NEXTEST_VERSION = "0.9.149";
+export const NEXTEST_NO_TESTS = 4;
+const BUILD_FAILED = 101; // nextest's exit code for a failed test build
 const RELEASES_URL = "https://get.nexte.st/releases.json";
 const USER_AGENT = "jcode-nextest-bootstrap/1.0";
 
@@ -122,10 +125,10 @@ export function exclusionsPath(root: string, base: string): string {
   return join(root, ".tools", "nextest", "exclusions", `${base}.json`);
 }
 
-type Exclusions = { base_commit: string; nextest_version: string; failed_tests: string[] };
-function validateNames(value: unknown): string[] {
+type Exclusions = { base_commit: string; nextest_version: string; failed_tests: string[]; uncompilable_packages?: string[] };
+function validateNames(value: unknown, field = "failed_tests"): string[] {
   if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !v || v.trim() !== v || /[\x00-\x1f]/.test(v)) || JSON.stringify(value) !== JSON.stringify([...new Set(value)].sort())) {
-    throw new Error("failed_tests must contain sorted unique non-empty test names");
+    throw new Error(`${field} must contain sorted unique non-empty names`);
   }
   return value;
 }
@@ -137,15 +140,17 @@ export async function loadExclusions(root: string, base: string): Promise<Exclus
     const data = JSON.parse(await readFile(path, "utf8"));
     if (!data || typeof data !== "object") throw new Error("expected object");
     if (data.base_commit !== base || data.nextest_version !== NEXTEST_VERSION) return null;
-    validateNames(data.failed_tests);
-    return { base_commit: data.base_commit, nextest_version: data.nextest_version, failed_tests: data.failed_tests };
+    const payload: Exclusions = { base_commit: data.base_commit, nextest_version: data.nextest_version, failed_tests: validateNames(data.failed_tests) };
+    if (data.uncompilable_packages !== undefined) payload.uncompilable_packages = validateNames(data.uncompilable_packages, "uncompilable_packages");
+    return payload;
   } catch (error) {
     throw new Error(`invalid nextest exclusions ${path}`, { cause: error });
   }
 }
 
-export async function saveExclusions(root: string, base: string, failedTests: string[]): Promise<void> {
+export async function saveExclusions(root: string, base: string, failedTests: string[], uncompilablePackages: string[] = []): Promise<void> {
   const payload: Exclusions = { base_commit: base, nextest_version: NEXTEST_VERSION, failed_tests: validateNames([...new Set(failedTests)].sort()) };
+  if (uncompilablePackages.length) payload.uncompilable_packages = validateNames([...new Set(uncompilablePackages)].sort(), "uncompilable_packages");
   await atomicWrite(exclusionsPath(root, base), `${JSON.stringify(payload, null, 2)}\n`);
 }
 
@@ -163,7 +168,7 @@ function decodeXml(value: string): string {
 export function parseJUnitFailures(xml: string): string[] {
   if (!/<testsuites?\b/.test(xml)) throw new Error("invalid JUnit XML document");
   const found = new Set<string>();
-  for (const match of xml.matchAll(/<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/g)) {
+  for (const match of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const [, attrs = "", body = ""] = match;
     if (!/<(?:failure|error)\b/.test(body)) continue;
     const nameMatch = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(attrs);
@@ -176,11 +181,76 @@ export function parseJUnitFailures(xml: string): string[] {
   return [...found].sort();
 }
 
-export async function runNextest(root: string, worktree: string, base: string, mode: "test" | "learn", env: Record<string, string>, output?: Output, lockFds?: number[]): Promise<string[]> {
+class NextestBuildError extends Error {}
+
+export type LearningPackage = { name: string; bins?: readonly string[]; lib?: boolean; tests?: boolean; features?: readonly string[] };
+
+export function nextestRunArgs(binary: string, root: string, worktree: string, options: { retries?: number } = {}): string[] {
+  const args = [binary, "nextest", "run", "--manifest-path", join(worktree, "Cargo.toml"), "--config-file", join(root, "nextest.toml"), "--profile", "compat"];
+  if (options.retries !== undefined) args.push("--retries", String(options.retries));
+  return args;
+}
+
+function testMatcher(name: string, exact: boolean): string {
+  // An explicit substring prefix keeps leading matcher sigils and spaces literal.
+  const prefix = exact ? "=" : /^[=~#\s]/.test(name) ? "~" : "";
+  return `test(${prefix}${name.replace(/[\\/),]/g, "\\$&")})`;
+}
+
+function union(matchers: string[]): string {
+  return matchers.length === 1 ? matchers[0]! : `(${matchers.join(" | ")})`;
+}
+
+export function validationNextestArgs(command: string, exclusions: readonly string[]): string[] {
+  const words = validationWords(command).slice(2);
+  const args: string[] = [], filters: string[] = [];
+  let exact = false, afterDelimiter = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--" && !afterDelimiter) { afterDelimiter = true; continue; }
+    if (word === "--exact") { exact = true; continue; }
+    if (!word.startsWith("-")) { filters.push(word); continue; }
+    if (!afterDelimiter) {
+      if (["--lib", "--bins", "--tests", "--all-targets"].includes(word)) { args.push(word); continue; }
+      const equals = word.indexOf("=");
+      const flag = equals < 0 ? word : word.slice(0, equals);
+      if (["-p", "--package", "--bin", "--features", "-F", "--test"].includes(flag)) {
+        const value = equals < 0 ? words[++i] : word.slice(equals + 1);
+        if (!value || value.startsWith("-")) throw new Error(`missing value for ${flag} in validation: ${command}`);
+        args.push(flag, value);
+        continue;
+      }
+    }
+    throw new Error(`unsupported cargo test validation flag ${word}: ${command}`);
+  }
+  const selected = filters.map(name => name ? testMatcher(name, exact) : exact ? "none()" : "all()");
+  const skipped = exclusions.filter(name => !exact || !filters.includes(name)).map(name => testMatcher(name, true));
+  const clauses = [];
+  if (selected.length) clauses.push(union(selected));
+  if (skipped.length) clauses.push(`not ${union(skipped)}`);
+  if (clauses.length) args.push("--filterset", clauses.join(" and "));
+  return [...args, "--no-tests=fail"];
+}
+
+export async function runNextest(root: string, worktree: string, base: string, mode: "test" | { learnPackages: readonly LearningPackage[] }, env: Record<string, string>, output?: Output, lockFds?: number[]): Promise<string[]> {
   const binary = await ensureNextest(root, env);
-  const exclusions = mode === "learn" ? [] : (await loadExclusions(root, base))?.failed_tests ?? [];
-  const args = [binary, "nextest", "run", "--manifest-path", join(worktree, "Cargo.toml"), "--config-file", join(root, "nextest.toml"), "--profile", "compat", "--lib", "--bin", "jcode"];
-  if (exclusions.length) args.push("--filterset", exclusions.map(name => `not test(=${name.replace(/[\\/),]/g, "\\$&")})`).join(" and "));
+  const exclusions = mode === "test" ? (await loadExclusions(root, base))?.failed_tests ?? [] : [];
+  // The compat profile retries transient validation flakes. Learning must see
+  // first-attempt failures, or a clean-upstream failure that passes a retry is
+  // silently absent from the learned exclusions.
+  const args = nextestRunArgs(binary, root, worktree, mode === "test" ? {} : { retries: 0 });
+  if (mode === "test") args.push("--lib", "--bin", "jcode");
+  else {
+    const packages = mode.learnPackages;
+    args.push(...packages.flatMap(pkg => ["-p", pkg.name]));
+    // Cargo --tests already includes library tests and works for binary-only packages.
+    if (packages.some(pkg => pkg.tests)) args.push("--tests");
+    else if (packages.some(pkg => pkg.lib)) args.push("--lib");
+    for (const bin of new Set(packages.flatMap(pkg => pkg.bins ?? []))) args.push("--bin", bin);
+    const features = new Set(packages.flatMap(pkg => (pkg.features ?? []).map(feature => feature.includes("/") ? feature : `${pkg.name}/${feature}`)));
+    if (features.size) args.push("--features", [...features].join(","));
+  }
+  if (exclusions.length) args.push("--filterset", exclusions.map(name => `not ${testMatcher(name, true)}`).join(" and "));
   const report = join(worktree, "target", "nextest", "compat", "junit.xml");
   const targetReport = join(env.CARGO_TARGET_DIR!, "nextest", "compat", "junit.xml");
   await rm(report, { force: true });
@@ -196,7 +266,49 @@ export async function runNextest(root: string, worktree: string, base: string, m
   }
   let learned: string[];
   try { learned = parseJUnitFailures(await readFile(report, "utf8")); }
-  catch (error) { throw new Error(`cannot read JUnit report ${report}`, { cause: error }); }
+  catch (error) {
+    if (result.code === BUILD_FAILED && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new NextestBuildError(`nextest could not build tests for ${mode.learnPackages.map(pkg => pkg.name).join(", ")}`, { cause: error });
+    }
+    throw new Error(`cannot read JUnit report ${report}`, { cause: error });
+  }
   if (result.code !== 0 && learned.length === 0) throw new Error("nextest failed but JUnit contains no failed tests");
   return learned;
+}
+
+export async function learnNextest(root: string, worktree: string, base: string, packages: readonly LearningPackage[], env: Record<string, string>, lockFds?: number[]): Promise<{ failedTests: string[]; uncompilablePackages: string[] }> {
+  const run = (learnPackages: readonly LearningPackage[]) => runNextest(root, worktree, base, { learnPackages }, env, undefined, lockFds);
+  try {
+    return { failedTests: await run(packages), uncompilablePackages: [] };
+  } catch (error) {
+    if (!(error instanceof NextestBuildError)) throw error;
+    if (packages.length < 2 && (!packages[0]?.tests || !packages[0].lib)) throw error;
+    if (packages.length > 1) console.warn("warning: combined upstream test build failed without JUnit; retrying each package separately");
+  }
+  const failedTests = new Set<string>();
+  const uncompilablePackages: string[] = [];
+  for (const pkg of packages) {
+    console.log(`learning upstream exclusions for ${pkg.name}`);
+    if (packages.length > 1) {
+      try {
+        for (const failure of await run([pkg])) failedTests.add(failure);
+        continue;
+      } catch (error) {
+        if (!(error instanceof NextestBuildError)) throw error;
+      }
+    }
+    if (pkg.tests && pkg.lib) {
+      console.warn(`warning: retrying upstream package ${pkg.name} without --tests`);
+      try {
+        for (const failure of await run([{ ...pkg, tests: false }])) failedTests.add(failure);
+        continue;
+      } catch (error) {
+        if (!(error instanceof NextestBuildError)) throw error;
+      }
+    }
+    console.warn(`warning: upstream package ${pkg.name} could not build tests; no JUnit report`);
+    uncompilablePackages.push(pkg.name);
+  }
+  if (uncompilablePackages.includes("jcode")) throw new Error("cannot learn upstream exclusions without a JUnit report for jcode");
+  return { failedTests: [...failedTests].sort(), uncompilablePackages };
 }

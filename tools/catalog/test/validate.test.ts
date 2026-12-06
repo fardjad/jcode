@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendSkips, executedTests, runValidations, testAll as runAll, validationIdentity } from "../src/validate";
+import { runValidations, testAll as runAll, validationIdentity } from "../src/validate";
 import { NEXTEST_VERSION, nextestTarget, saveExclusions } from "../src/nextest";
 import type { Patch } from "../src/patches";
 
@@ -16,35 +16,48 @@ function fixturePatch(command: string): Patch {
 }
 
 describe("validation accounting", () => {
-  test("detects executed tests and never masks an explicitly selected exact test", () => {
-    expect(executedTests("running 0 tests\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 10 filtered out\n")).toBe(false);
-    expect(executedTests("\u001b[32mtest result: ok. 1 passed; 0 failed; 0 ignored;\u001b[0m\n")).toBe(true);
-    const exclusions = ["module::selected", "module::other"];
-    expect(appendSkips("cargo test --lib module::selected -- --exact", exclusions)).toBe("cargo test --lib module::selected -- --exact --skip 'module::other'");
-    expect(appendSkips("cargo test --lib", exclusions)).toContain(" -- --skip 'module::selected' --skip 'module::other'");
-    expect(appendSkips("cargo test", ["name'; echo bad; '"])).toContain("'\\''");
-  });
-
-  test("runs fake cargo with live output, rejects zero tests and applies unified exclusions", async () => {
-    const root = temp(), bin = join(root, "bin"), tree = join(root, "tree"), argumentsFile = join(root, "args");
-    mkdirSync(bin); mkdirSync(tree);
-    const cargo = join(bin, "cargo");
-    writeFileSync(cargo, `#!/bin/sh\nprintf '%s\\n' "$@" > "$ARGUMENTS_FILE"\ncase "$FIXTURE" in\n zero) echo 'test result: ok. 0 passed; 0 failed; 1 ignored;';;\n fail) echo 'test module::bad ... FAILED'; exit 1;;\n *) echo 'test result: ok. 1 passed; 0 failed; 0 ignored;';;\nesac\n`);
-    chmodSync(cargo, 0o755);
-    const env = { ...environment(), PATH: `${bin}:${process.env.PATH ?? ""}`, ARGUMENTS_FILE: argumentsFile, FIXTURE: "zero" };
+  test("runs pinned nextest with live output and rejects zero tests", async () => {
+    const root = temp(), tree = join(root, "tree"), argumentsFile = join(root, "args"), target = join(root, "target");
+    mkdirSync(tree);
+    const binary = join(root, ".tools", "nextest", NEXTEST_VERSION, nextestTarget(), "cargo-nextest");
+    mkdirSync(join(binary, ".."), { recursive: true });
+    writeFileSync(binary, `#!/bin/sh
+if [ "$1" = --version ]; then echo 'cargo-nextest ${NEXTEST_VERSION}'; exit; fi
+printf '%s\\n' "$JCODE_DEV_FEATURE_PROFILE" "$CARGO_TARGET_DIR" "$@" > "$ARGUMENTS_FILE"
+case "$FIXTURE" in
+ zero) echo 'no tests to run'; exit 4;;
+ fail) echo 'test module::bad ... FAILED'; exit 1;;
+esac
+`, { mode: 0o755 });
+    const env = { ...environment(), ARGUMENTS_FILE: argumentsFile, CARGO_TARGET_DIR: target, FIXTURE: "zero" };
     await saveExclusions(root, "base", ["module::other", "module::selected"]);
     const patch = fixturePatch("cargo test --lib module::selected -- --exact");
     let streamed = "";
-    await expect(runValidations(root, tree, "base", [patch], env, text => { streamed += text; })).rejects.toThrow("no tests executed");
-    expect(streamed).toContain("0 passed");
+    await expect(runValidations(root, tree, "base", [patch], env, text => { streamed += text; })).rejects.toThrow("no tests executed; nextest exit 4");
+    expect(streamed).toContain("no tests to run");
     env.FIXTURE = "pass";
     await runValidations(root, tree, "base", [patch], env);
-    const args = readFileSync(argumentsFile, "utf8");
-    expect(args).toContain("module::selected\n");
-    expect(args).toContain("--skip\nmodule::other\n");
-    expect(args).not.toContain("--skip\nmodule::selected\n");
+    expect(readFileSync(argumentsFile, "utf8").trimEnd().split("\n")).toEqual([
+      "minimal", target, "nextest", "run", "--manifest-path", join(tree, "Cargo.toml"),
+      "--config-file", join(root, "nextest.toml"), "--profile", "compat", "--lib",
+      "--filterset", "test(=module::selected) and not test(=module::other)", "--no-tests=fail",
+    ]);
     env.FIXTURE = "fail";
     await expect(runValidations(root, tree, "base", [patch], env)).rejects.toThrow("validation failed in 0001-fixture.patch");
+  });
+
+  test("isolates JCODE_HOME across sequential validation commands", async () => {
+    const root = temp();
+    writeFileSync(join(root, "first.sh"), 'mkdir -p "$JCODE_HOME" && printf polluted > "$JCODE_HOME/state.json"\n');
+    writeFileSync(join(root, "second.sh"), 'test ! -e "$JCODE_HOME/state.json"\n');
+    await runValidations(root, root, "base", [fixturePatch("bash first.sh"), fixturePatch("bash second.sh")], environment());
+  });
+
+  test("runs non-Rust validations through bash without provisioning nextest", async () => {
+    const root = temp();
+    writeFileSync(join(root, "fixture.sh"), 'printf "%s\\n" "$1" > result\n');
+    await runValidations(root, root, "base", [fixturePatch('bash fixture.sh "$((20 + 22))"')], environment());
+    expect(readFileSync(join(root, "result"), "utf8")).toBe("42\n");
   });
 });
 
@@ -103,23 +116,29 @@ describe("closure cache", () => {
     writeFileSync(join(root, "patches", "0001-fixture.patch"), patch);
     git(["add", "patches/0001-fixture.patch"]);
     const cargo = join(bin, "cargo"), rustc = join(bin, "rustc");
-    writeFileSync(cargo, "#!/bin/sh\necho cargo:$* >> \"$CALLS\"\nif [ \"$FAIL_GATE\" = 1 ]; then exit 1; fi\nif [ \"$1\" = test ]; then echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; fi\n");
+    writeFileSync(cargo, "#!/bin/sh\necho cargo:$* >> \"$CALLS\"\nif [ \"$FAIL_GATE\" = 1 ]; then exit 1; fi\n");
     writeFileSync(rustc, "#!/bin/sh\necho 'rustc fixture'\n");
     chmodSync(cargo, 0o755); chmodSync(rustc, 0o755);
     const binary = join(root, ".tools", "nextest", NEXTEST_VERSION, nextestTarget(), "cargo-nextest");
     mkdirSync(join(binary, ".."), { recursive: true });
-    writeFileSync(binary, `#!/bin/sh\nif [ "$1" = --version ]; then echo 'cargo-nextest ${NEXTEST_VERSION}'; else echo nextest >> "$CALLS"; fi\n`);
+    writeFileSync(binary, `#!/bin/sh
+if [ "$1" = --version ]; then echo 'cargo-nextest ${NEXTEST_VERSION}'; exit; fi
+for arg; do
+  if [ "$arg" = --no-tests=fail ]; then echo validation >> "$CALLS"; exit; fi
+done
+echo compat >> "$CALLS"
+`);
     chmodSync(binary, 0o755);
     const oldPath = process.env.PATH, oldCalls = process.env.CALLS, oldFail = process.env.FAIL_GATE;
     process.env.PATH = `${bin}:${oldPath ?? ""}`; process.env.CALLS = calls; process.env.FAIL_GATE = "0";
     try {
       await runAll(root, {});
       const first = readFileSync(calls, "utf8").trim().split("\n");
-      expect(first).toEqual(["cargo:check --workspace --tests", "cargo:test --lib", "nextest", "cargo:check --workspace --tests", "cargo:test --lib"]);
+      expect(first).toEqual(["cargo:check --workspace --tests", "validation", "compat", "cargo:check --workspace --tests", "validation"]);
       await runAll(root, {});
       expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(first);
       await runAll(root, { compatEach: true });
-      expect(readFileSync(calls, "utf8").trim().split("\n").slice(first.length)).toEqual(["cargo:check --workspace --tests", "cargo:test --lib", "nextest"]);
+      expect(readFileSync(calls, "utf8").trim().split("\n").slice(first.length)).toEqual(["cargo:check --workspace --tests", "validation", "compat"]);
       const results = JSON.parse(readFileSync(join(root, ".tools", "patch-tests", base, "results.json"), "utf8"));
       expect(results.__full_stack__.status).toBe("pass");
       expect(results["0001-fixture.patch"].compat_each).toBe(true);

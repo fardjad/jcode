@@ -9,7 +9,9 @@ and own-host functionality.
 ## Telemetry inactive
 
 Telemetry code remains present but is forced off. No telemetry is collected,
-shown, or sent, including when `JCODE_NO_TELEMETRY=0` is set.
+shown, or sent, including when `JCODE_NO_TELEMETRY=0` is set. Account-email
+telemetry stays off even when the `telemetry_share_accounts_v1` opt-in marker is
+present.
 
 ## Hosted subscription and account surfaces
 
@@ -20,8 +22,12 @@ rejected:
   and rejected.
 - The jcode hosted provider is always denied, even when listed in
   `allowed_providers`.
+- Managed HTTPS serverless startup, hosted BYOK and grant bootstrap, direct
+  `SERVERLESS_GRANT_ENV` activation during `serve`, and raw gateway startup,
+  recovery, and dashboard polling are rejected.
 - Jev continues to work with the user's own providers and never routes through
-  the jcode gateway.
+  the jcode gateway. Direct user-provider vault imports and the stdio
+  exec-worker remain available.
 
 ## Mobile sync
 
