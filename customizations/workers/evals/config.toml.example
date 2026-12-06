@@ -11,10 +11,10 @@
 # Supported protocol/provider types:
 # openai-compatible, anthropic-compatible, openrouter
 # The URL is the API base, not a full chat/messages endpoint.
-type = "openai-compatible"
-url = "https://api.example.com/v1"
+type = "openrouter"
+url = "https://eu.openrouter.ai/api/v1"
 # Provider-native fallback model for any role omitted from [models].
-model = "openai/gpt-6-luna"
+model = "~deepseek/deepseek-flash-latest"
 api_key = "REPLACE_WITH_YOUR_API_KEY"
 auth = "bearer"
 # For header authentication (for example an Anthropic-compatible endpoint):
@@ -22,19 +22,19 @@ auth = "bearer"
 # auth_header = "x-api-key"
 
 [models]
-# Usual routing: Sol coordinates and judges; Luna runs the swarm.
+# Usual routing: DeepSeek Flash coordinates and runs the swarm, Sol judges.
 # This example uses OpenRouter-style vendor-qualified model IDs.
-coordinator = "openai/gpt-6-luna"
-swarm = "openai/gpt-6-luna"
-judge = "openai/gpt-6.2-sol"
+coordinator = "~deepseek/deepseek-flash-latest"
+swarm = "~deepseek/deepseek-flash-latest"
+judge = "~openai/gpt-sol-latest"
 # Accepted for compatibility; continuation is deterministic, not model-driven.
 # simulator = "openai/gpt-6.1-sol"
 
 # Optional per-blueprint overrides; keys must match discovered worker names.
 [worker_models]
-routine = "openai/gpt-6-luna"
-advanced = "openai/gpt-6-luna"
-expert = "openai/gpt-6-luna"
+routine = "~deepseek/deepseek-flash-latest"
+advanced = "~deepseek/deepseek-flash-latest"
+expert = "~deepseek/deepseek-flash-latest"
 
 [limits]
 # Usual budgets for scenarios without their own overrides.
@@ -46,10 +46,10 @@ swarm_timeout_minutes = 10
 acceptance_timeout_seconds = 300
 
 # Optional plain reasoning efforts (low, medium, high, xhigh) routed to each
-# provider's native request fields. The coordinator effort stays unspecified;
-# omitted values keep provider defaults.
-# [effort]
-# swarm = "xhigh"
+# provider's native request fields; omitted values keep provider defaults.
+[effort]
+coordinator = "medium"
+swarm = "xhigh"
 # judge = "medium"
 # simulator = "low" # Accepted for compatibility; no simulator model is called.
 
@@ -66,15 +66,18 @@ expert = "medium"
 # Optional Decisions API settings for native runtime decision gates
 # (blocker classification, typed extract, done-report gate, worker: "auto")
 # and the evaluator's full-trace rubric.
-# [decisions]
-# provider = "openrouter"
-# timeout_ms = 10000
-# rubric_timeout_ms = 120000
-# default_model = "microsoft/microsoft-decision-1.1"
-# rubric_model = "openai/gpt-6-luna-decisions"
-# [[decisions.length_ranges]]
-# max_input_tokens = 28000
-# model = "microsoft/microsoft-decision-1.1"
-# [[decisions.length_ranges]]
-# max_input_tokens = 1000000
-# model = "openai/gpt-6-luna-decisions"
+[decisions]
+provider = "openrouter"
+timeout_ms = 10000
+rubric_timeout_ms = 120000
+default_model = "microsoft/microsoft-decision-1.1"
+rubric_model = "openai/gpt-6-luna-decisions"
+blocker_classification_model = "microsoft/microsoft-decision-1.1"
+report_gate_model = "microsoft/microsoft-decision-1.1"
+tier_routing_model = "microsoft/microsoft-decision-1.1"
+[[decisions.length_ranges]]
+max_input_tokens = 28000
+model = "microsoft/microsoft-decision-1.1"
+[[decisions.length_ranges]]
+max_input_tokens = 1000000
+model = "openai/gpt-6-luna-decisions"

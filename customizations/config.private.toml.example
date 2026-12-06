@@ -1,0 +1,60 @@
+# [websearch]
+# engine = "searxng"
+# searxng_url = "https://search.example.com"
+# fallback_engines = []
+# prefer_native = true
+
+[provider]
+allowed_providers = ["openrouter"]
+openrouter_api_base = "https://eu.openrouter.ai/api/v1"
+default_model = "openrouter:~google/gemini-neon-latest"
+default_provider = "openrouter"
+openai_reasoning_effort = "medium"
+openai_service_tier = "flex"
+same_provider_account_failover = false
+retry_backoff_cap_secs = 300
+
+[agents]
+swarm_model = "openrouter:openai/gpt-6-luna"
+swarm_root_effort = "medium"
+swarm_effort = "xhigh"
+memory_model = "openrouter:openai/gpt-6-luna"
+
+[agents.worker_blueprints.routine]
+model = "openrouter:~deepseek/deepseek-flash-latest"
+effort = "xhigh"
+
+[agents.worker_blueprints.advanced]
+model = "openrouter:~openai/gpt-sol-latest"
+effort = "medium"
+
+[agents.worker_blueprints.expert]
+model = "openrouter:~google/gemini-neon-latest"
+effort = "medium"
+
+
+[decisions]
+provider = "openrouter"
+timeout_ms = 10000
+default_model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 28000
+model = "microsoft/microsoft-decision-1.1"
+
+[[decisions.length_ranges]]
+max_input_tokens = 1000000
+model = "openai/gpt-6-luna-decisions"
+
+[decisions.blocker_classification]
+model = "microsoft/microsoft-decision-1.1"
+override_threshold = 0.80
+
+[decisions.report_gate]
+model = "microsoft/microsoft-decision-1.1"
+reject_threshold = 0.80
+max_correction_turns = 1
+
+[decisions.tier_routing]
+model = "microsoft/microsoft-decision-1.1"
+min_confidence = 0.65
