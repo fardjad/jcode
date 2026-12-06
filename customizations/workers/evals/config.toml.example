@@ -69,6 +69,7 @@ expert = "medium"
 # [decisions]
 # provider = "openrouter"
 # timeout_ms = 10000
+# rubric_timeout_ms = 120000
 # default_model = "microsoft/microsoft-decision-1.1"
 # rubric_model = "openai/gpt-6-luna-decisions"
 # [[decisions.length_ranges]]

@@ -53,6 +53,10 @@ if ! command -v tar >/dev/null 2>&1; then
   echo "tar is required to install jcode." >&2
   exit 1
 fi
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "sha256sum or shasum is required to install jcode." >&2
+  exit 1
+fi
 
 if [[ -n "$requested_version" ]]; then
   tag="${requested_version#v}"

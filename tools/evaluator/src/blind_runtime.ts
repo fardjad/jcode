@@ -105,10 +105,41 @@ async function runSrt(
     cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+  let resolveTimeout!: () => void;
+  const timeoutSignal = new Promise<void>(resolve => { resolveTimeout = resolve; });
+  const drain = (stream: ReadableStream<Uint8Array>): Promise<string> => {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const readAll = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+        }
+        text += decoder.decode();
+      } catch {}
+      return text;
+    })();
+    return Promise.race([
+      readAll,
+      timeoutSignal.then(async () => {
+        try { await reader.cancel(); } catch {}
+        return text;
+      }),
+    ]);
+  };
+  const stdoutPromise = drain(child.stdout);
+  const stderrPromise = drain(child.stderr);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { child.kill("SIGKILL"); } catch {}
+    resolveTimeout();
+  }, timeoutMs);
   try {
     const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      child.exited, stdoutPromise, stderrPromise,
     ]);
     return { exitCode, stdout, stderr, timedOut };
   } finally {

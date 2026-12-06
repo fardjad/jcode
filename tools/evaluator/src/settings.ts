@@ -18,6 +18,7 @@ export interface DecisionLengthRange {
 export interface DecisionsSettings {
   provider?: string;
   timeoutMs?: number;
+  rubricTimeoutMs?: number;
   defaultModel?: string;
   rubricModel?: string;
   lengthRanges?: DecisionLengthRange[];
@@ -40,7 +41,8 @@ const efforts = ["low", "medium", "high", "xhigh"];
 const tableKeys: Record<string, string[] | null> = {
   provider: ["type", "url", "model", "api_key", "auth", "auth_header"], models: [...roles],
   worker_models: null, limits: ["turn_timeout_seconds", "execution_timeout_seconds", "swarm_timeout_minutes", "acceptance_timeout_seconds"], effort: [...roles], worker_effort: null,
-  decisions: ["provider", "timeout_ms", "default_model", "rubric_model", "length_ranges", "blocker_classification_model", "typed_extract_model", "report_gate_model", "tier_routing_model"],
+  decisions: ["provider", "timeout_ms", "rubric_timeout_ms", "default_model", "rubric_model", "length_ranges", "blocker_classification_model", "typed_extract_model", "report_gate_model", "tier_routing_model"],
+  "decisions.length_ranges": ["max_input_tokens", "model"],
 };
 const credentials: Record<string, true> = { api_key: true, apikey: true, password: true, passwd: true, token: true, secret: true, secrets: true, credential: true, credentials: true, private_key: true, client_secret: true };
 const dataFor = new WeakMap<EvaluationSettings, SettingsOverrides>();
@@ -78,13 +80,17 @@ function validatePartial(value: unknown, publicOverrides = false): SettingsOverr
         if (name === "worker_effort") workerKey(key);
         if (typeof v !== "string" || !efforts.includes(v)) throw new Error("effort must be low, medium, high or xhigh");
       } else if (name === "decisions") {
-        if (key === "timeout_ms") {
-          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) throw new Error("decisions timeout_ms must be a positive integer");
+        if (key === "timeout_ms" || key === "rubric_timeout_ms") {
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) throw new Error(`decisions ${key} must be a positive integer`);
         } else if (key === "length_ranges") {
           if (!Array.isArray(v)) throw new Error("decisions length_ranges must be an array");
+          const rangeKeys = tableKeys["decisions.length_ranges"]!;
           let prev = 0;
           for (const item of v) {
             if (!table(item)) throw new Error("decisions length_ranges entries must be tables");
+            for (const entryKey of Object.keys(item)) {
+              if (!rangeKeys.includes(entryKey)) throw new Error(`unsupported decisions.length_ranges field: ${entryKey}`);
+            }
             const maxTokens = item.max_input_tokens;
             const rangeModel = item.model;
             if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens <= prev) {
@@ -129,6 +135,7 @@ function build(data: SettingsOverrides): EvaluationSettings {
     ? {
         provider: d.provider as string | undefined,
         timeoutMs: d.timeout_ms as number | undefined,
+        rubricTimeoutMs: d.rubric_timeout_ms as number | undefined,
         defaultModel: d.default_model as string | undefined,
         rubricModel: d.rubric_model as string | undefined,
         lengthRanges: Array.isArray(d.length_ranges)

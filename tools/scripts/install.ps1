@@ -14,6 +14,51 @@ function Get-Sha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+function Install-Binary([string]$SourcePath, [string]$DestinationPath) {
+    $backupPath = "$DestinationPath.old"
+    if (Test-Path -LiteralPath $backupPath) {
+        try {
+            Remove-Item -LiteralPath $backupPath -Force
+        }
+        catch {
+            # Ignore if an older running process still locks the previous backup.
+        }
+    }
+
+    $movedBackup = $null
+    if (Test-Path -LiteralPath $DestinationPath) {
+        if (Test-Path -LiteralPath $backupPath) {
+            $backupPath = "$DestinationPath.old.$([guid]::NewGuid().ToString('N'))"
+        }
+        Move-Item -LiteralPath $DestinationPath -Destination $backupPath -Force
+        $movedBackup = $backupPath
+    }
+
+    try {
+        Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
+    }
+    catch {
+        if ($movedBackup -and (Test-Path -LiteralPath $movedBackup) -and -not (Test-Path -LiteralPath $DestinationPath)) {
+            try {
+                Move-Item -LiteralPath $movedBackup -Destination $DestinationPath -Force
+            }
+            catch {
+                # Best-effort rollback only.
+            }
+        }
+        throw
+    }
+
+    if ($movedBackup -and (Test-Path -LiteralPath $movedBackup)) {
+        try {
+            Remove-Item -LiteralPath $movedBackup -Force
+        }
+        catch {
+            # Best effort: a running process may still map the prior image until reload.
+        }
+    }
+}
+
 $architecture = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
     "X64" { "x86_64" }
     "Arm64" { "aarch64" }
@@ -79,14 +124,16 @@ try {
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
     }
     $binaryName = "jcode.exe"
-    Copy-Item -LiteralPath $source -Destination (Join-Path $versionDir $binaryName) -Force
+    $versionBinary = Join-Path $versionDir $binaryName
+    Install-Binary -SourcePath $source -DestinationPath $versionBinary
     foreach ($channel in @($stableDir, $currentDir, $sharedServerDir)) {
-        Copy-Item -LiteralPath (Join-Path $versionDir $binaryName) -Destination (Join-Path $channel $binaryName) -Force
+        Install-Binary -SourcePath $versionBinary -DestinationPath (Join-Path $channel $binaryName)
     }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     foreach ($marker in @("stable-version", "current-version", "shared-server-version")) {
-        Set-Content -LiteralPath (Join-Path $buildsDir $marker) -Value $version -NoNewline
+        [System.IO.File]::WriteAllText((Join-Path $buildsDir $marker), $version, $utf8NoBom)
     }
-    Copy-Item -LiteralPath (Join-Path $currentDir $binaryName) -Destination (Join-Path $InstallDir $binaryName) -Force
+    Install-Binary -SourcePath (Join-Path $currentDir $binaryName) -DestinationPath (Join-Path $InstallDir $binaryName)
     Write-Host "Installed jcode $tag to $(Join-Path $InstallDir 'jcode.exe')"
 
     # The daemon resolves its reload target through the shared-server channel,
@@ -109,12 +156,13 @@ finally {
     }
 }
 
+$escapedInstallDir = $InstallDir.Replace("'", "''")
 $pathEntries = $env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }
 if ($pathEntries -notcontains $InstallDir.TrimEnd('\')) {
     Write-Host ""
     Write-Host "To use jcode in a new PowerShell session, run:"
-    Write-Host "  `$env:Path = '$InstallDir;' + `$env:Path"
+    Write-Host "  `$env:Path = '$escapedInstallDir;' + `$env:Path"
     Write-Host ""
     Write-Host "To add it permanently for your user account, run:"
-    Write-Host "  [Environment]::SetEnvironmentVariable('Path', '$InstallDir;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
+    Write-Host "  `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); [Environment]::SetEnvironmentVariable('Path', ((@('$escapedInstallDir', `$p) | Where-Object { `$_ }) -join ';'), 'User')"
 }

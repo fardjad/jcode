@@ -99,7 +99,7 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
         if (!guest) throw new Error("--guest requires a Multipass guest name");
       } else throw new Error(`unknown clean option: ${arg}`);
     }
-    const report = await cleanCatalog(root, { dryRun, all, guest });
+    const report = await cleanCatalog(root, { dryRun, all, guest, clientHome: originalEnv.HOME });
     console.log(formatCleanReport(report));
     return;
   }
@@ -107,7 +107,7 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
   if (group === "push") {
     expectNoArgs(args.slice(1));
     if (git("branch", "--show-current") !== "personalized") throw new Error("push must run on personalized");
-    await run([gitExecutable(root), "push", "origin", "refs/heads/personalized:refs/heads/personalized"]);
+    await run([gitExecutable(root, originalEnv), "push", "origin", "refs/heads/personalized:refs/heads/personalized"], root, originalEnv);
     return;
   }
   if (group === "test") { expectNoArgs(args.slice(1)); await testCatalog(); return; }
@@ -117,6 +117,8 @@ async function dispatch(args: string[], originalEnv: NodeJS.ProcessEnv): Promise
     const home = originalEnv.HOME;
     if (!home && !originalEnv.JCODE_INSTALL_DIR) throw new Error("HOME or JCODE_INSTALL_DIR is required for install");
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, JCODE_INSTALL_DIR: originalEnv.JCODE_INSTALL_DIR ?? join(home!, ".local/bin") };
+    if (originalEnv.JCODE_HOME !== undefined) env.JCODE_HOME = originalEnv.JCODE_HOME;
+    else delete env.JCODE_HOME;
     if (process.platform === "darwin") env.CARGO_PROFILE_RELEASE_STRIP = "none";
     await run(["bash", "scripts/install_release.sh", "--fast"], join(root, ".patched-jcode"), env);
     return;

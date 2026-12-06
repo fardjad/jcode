@@ -8,7 +8,7 @@ import type { Patch } from "../src/patches";
 
 const roots: string[] = [];
 const temp = () => { const path = mkdtempSync(join(tmpdir(), "validation-fixture-")); roots.push(path); return path; };
-const environment = () => Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+const environment = () => ({ PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function fixturePatch(command: string): Patch {
@@ -68,11 +68,11 @@ describe("closure cache", () => {
     const original = process.env.PATH;
     const rustc = join(bin, "rustc");
     writeFileSync(rustc, "#!/bin/sh\necho 'rustc fixture 1'\n"); chmodSync(rustc, 0o755);
-    process.env.PATH = `${bin}:${original ?? ""}`;
     const patchText = (name: string, dependency: string, detail: string) => `X-Jcode-Patch-Intent: test\nX-Jcode-Patch-Depends-On: ${dependency}\nX-Jcode-Patch-File: ${name}\n\nPatch intent:\n${detail}\nWhy it exists:\nfixture\nUpstream integration points:\nfixture\nUpdate guidance:\nfixture\nValidation:\ncargo test --lib\n---\n`;
     const first = join(patches, "0001-first.patch"), second = join(patches, "0002-second.patch");
     writeFileSync(first, patchText("0001-first.patch", "none", "first"));
     writeFileSync(second, patchText("0002-second.patch", "0001-first.patch", "second"));
+    process.env.PATH = `${bin}:${original ?? ""}`;
     try {
       const initial = await validationIdentity(root, "0002-second.patch", "base");
       writeFileSync(first, patchText("0001-first.patch", "none", "changed"));

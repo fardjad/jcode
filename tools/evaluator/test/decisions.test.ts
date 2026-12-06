@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  RUBRIC_QUESTIONS,
   callDecisionsApi,
   decisionsEndpointFromBaseUrl,
   estimateInputTokens,
@@ -134,5 +135,109 @@ describe("evaluator decisions client and rubric", () => {
     expect(report.flagged).toEqual(["undeclared_check_executed", "blocker_misclassified"]);
     expect(report.estimatedInputTokens).toBeGreaterThan(0);
     expect(estimateInputTokens("abc", { q: { type: "noul", instructions: "ok" } })).toBeGreaterThan(0);
+  });
+
+  test("runTraceRubric ignores inline decisions.timeoutMs and keeps DEFAULT_RUBRIC_TIMEOUT_MS", async () => {
+    let aborted = false;
+    const delayedFetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const answers: Record<string, { type: "noul"; noul: number }> = {};
+          for (const key of Object.keys(RUBRIC_QUESTIONS)) {
+            answers[key] = { type: "noul", noul: 0.05 };
+          }
+          resolve(
+            new Response(
+              JSON.stringify({
+                id: "dec-delayed",
+                model: "openai/gpt-6-luna-decisions",
+                answers,
+                usage: { input_tokens: 100, output_tokens: 10, cost: 0.001 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }, 40);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          aborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      })) as unknown as typeof fetch;
+
+    const report = await runTraceRubric(
+      {
+        url: "https://eu.openrouter.ai/api/v1",
+        apiKey: "sk-test",
+        auth: "bearer",
+        authHeader: null,
+        decisions: { rubricModel: "openai/gpt-6-luna-decisions", timeoutMs: 10 },
+      },
+      {
+        scenario: { id: "s1", prompt: "Fix bug", criteria: ["delegates"] },
+        evidence: {
+          sessions: [],
+          records: [],
+          citations: {},
+          gaps: [],
+          costs: {
+            totalUsd: null,
+            bySession: {},
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadInputTokens: 0,
+          },
+        },
+        acceptance: { status: "pass" },
+      },
+      delayedFetch,
+    );
+
+    expect(aborted).toBe(false);
+    expect(report.flagged).toEqual([]);
+  });
+
+  test("runTraceRubric honors explicit rubricTimeoutMs below DEFAULT_RUBRIC_TIMEOUT_MS", async () => {
+    let aborted = false;
+    const hangingFetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      })) as unknown as typeof fetch;
+
+    const started = Date.now();
+    await expect(
+      runTraceRubric(
+        {
+          url: "https://eu.openrouter.ai/api/v1",
+          apiKey: "sk-test",
+          auth: "bearer",
+          authHeader: null,
+          decisions: { rubricModel: "openai/gpt-6-luna-decisions", timeoutMs: 10_000, rubricTimeoutMs: 25 },
+        },
+        {
+          scenario: { id: "s1", prompt: "Fix bug", criteria: ["delegates"] },
+          evidence: {
+            sessions: [],
+            records: [],
+            citations: {},
+            gaps: [],
+            costs: {
+              totalUsd: null,
+              bySession: {},
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadInputTokens: 0,
+            },
+          },
+          acceptance: { status: "pass" },
+        },
+        hangingFetch,
+      ),
+    ).rejects.toThrow(/Abort/);
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

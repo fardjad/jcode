@@ -115,8 +115,12 @@ cargo test -p jcode-provider-openai-runtime
 cargo test -p jcode-provider-openrouter
 cargo test -p jcode-provider-openrouter-runtime
 cargo test -p jcode-session-types
-cargo test -p jcode-telemetry-core
 cargo test -p jcode-tui
+
+cargo test -p jcode-base jev_auto_skips_policy_blocked_typesafe_and_falls_through_to_openrouter --lib
+cargo test -p jcode-base jev_named_openrouter_route_verifies_type_sanitizes_key_and_rejects_hosted_gateway --lib
+cargo test -p jcode-base policy_named_openrouter_profile_uses_openrouter_family_and_denies_hosted_telemetry --lib
+cargo test -p jcode-base openrouter_base_rejects_jcode_managed_gateway_and_deduplicates_slot_ownership --lib
 ---
  crates/jcode-app-core/src/agent/provider.rs   |   1 +
  crates/jcode-app-core/src/agent/turn_loops.rs |  13 +
@@ -139,7 +143,8 @@ cargo test -p jcode-tui
  crates/jcode-base/src/config/default_file.rs  |  17 +-
  crates/jcode-base/src/config_tests.rs         |  45 ++
  crates/jcode-base/src/decisions.rs            | 686 ++++++++++++++++++
- crates/jcode-base/src/jev.rs                  | 216 +++++-
+ crates/jcode-base/src/jev.rs                  | 388 +++++++++-
+ crates/jcode-base/src/jev/route_resolution.rs | 123 +++-
  crates/jcode-base/src/lib.rs                  |   1 +
  crates/jcode-base/src/mcp/manager.rs          |   3 +-
  crates/jcode-base/src/provider/accessors.rs   |  21 +
@@ -153,10 +158,10 @@ cargo test -p jcode-tui
  crates/jcode-base/src/provider/dispatch.rs    |  67 ++
  crates/jcode-base/src/provider/external.rs    |   7 +-
  crates/jcode-base/src/provider/jcode.rs       |  51 ++
- crates/jcode-base/src/provider/mod.rs         | 403 +++++++++-
- .../jcode-base/src/provider/multi_provider.rs |  84 ++-
- crates/jcode-base/src/provider/openrouter.rs  | 120 ++-
- .../jcode-base/src/provider/policy_tests.rs   | 550 ++++++++++++++
+ crates/jcode-base/src/provider/mod.rs         | 394 +++++++++-
+ .../jcode-base/src/provider/multi_provider.rs |  81 ++-
+ crates/jcode-base/src/provider/openrouter.rs  | 133 +++-
+ .../jcode-base/src/provider/policy_tests.rs   | 648 +++++++++++++++++
  crates/jcode-base/src/provider/pricing.rs     | 108 ++-
  crates/jcode-base/src/provider/selection.rs   |  11 +-
  .../src/provider/session_restore.rs           |  18 +-
@@ -168,7 +173,7 @@ cargo test -p jcode-tui
  .../tests/issue_534_profile_preservation.rs   |   2 +-
  .../provider/tests/openrouter_auth_refresh.rs | 169 +++++
  .../src/provider/tests/session_binding.rs     |  10 +-
- crates/jcode-base/src/provider_catalog.rs     | 103 ++-
+ crates/jcode-base/src/provider_catalog.rs     | 160 +++-
  .../jcode-base/src/provider_catalog_tests.rs  |  36 +-
  .../src/session/render/response_stats.rs      |   1 +
  .../session/stored_message_metadata_tests.rs  |   2 +
@@ -203,7 +208,7 @@ cargo test -p jcode-tui
  .../src/openai_provider_impl.rs               |  18 +
  .../src/openai_tests/models_state.rs          |  17 +
  .../src/catalog_fetch.rs                      |  41 +-
- .../src/lib.rs                                | 228 +++---
+ .../src/lib.rs                                | 246 ++++---
  .../src/ollama_context_tests.rs               |   6 +-
  .../src/openai_compatible_runtime.rs          |   3 +
  .../src/openrouter_catalog_merge_tests.rs     |  81 ++-
@@ -217,7 +222,6 @@ cargo test -p jcode-tui
  .../jcode-provider-openrouter/src/stream.rs   |  31 +-
  .../src/stream_tests.rs                       | 112 +++
  crates/jcode-session-types/src/lib.rs         |   3 +
- crates/jcode-telemetry-core/src/lib.rs        |  71 ++
  crates/jcode-tui/src/tui/app.rs               |   5 +
  crates/jcode-tui/src/tui/app/auth.rs          |   7 +
  .../app/auth_account_commands/diagnostics.rs  |   8 +-
@@ -251,7 +255,7 @@ cargo test -p jcode-tui
  src/cli/provider_init.rs                      |  61 ++
  src/cli/provider_init_tests.rs                |  68 +-
  src/cli/startup.rs                            |  81 ++-
- 133 files changed, 6386 insertions(+), 845 deletions(-)
+ 133 files changed, 6748 insertions(+), 881 deletions(-)
  create mode 100644 crates/jcode-base/src/decisions.rs
  create mode 100644 crates/jcode-base/src/provider/policy_tests.rs
  create mode 100644 crates/jcode-base/src/provider/tests/openrouter_auth_refresh.rs
@@ -1795,10 +1799,10 @@ index 000000000..51682aa4f
 +    }
 +}
 diff --git a/crates/jcode-base/src/jev.rs b/crates/jcode-base/src/jev.rs
-index 2abb4daeb..ad80a26c5 100644
+index 2abb4daeb..356454aae 100644
 --- a/crates/jcode-base/src/jev.rs
 +++ b/crates/jcode-base/src/jev.rs
-@@ -12,6 +12,106 @@ mod laya;
+@@ -12,6 +12,116 @@ mod laya;
  use laya::{configured_laya_base, laya_endpoint, resolve_laya_with, should_bypass_proxy};
 
  /// Privacy-safe classification for continuous listeners, independent of diagnostic text.
@@ -1816,26 +1820,24 @@ index 2abb4daeb..ad80a26c5 100644
 +fn resolve_named_openrouter_decisions_route(
 +    policy: &jcode_provider_core::ProviderFamilyPolicy,
 +) -> Result<Option<ResolvedDecisionsRoute>> {
-+    let derive = |base: &str| {
-+        let trimmed = base.trim().trim_end_matches('/');
-+        let root = trimmed
-+            .strip_suffix("/api/v1")
-+            .map(|r| format!("{r}/api"))
-+            .or_else(|| trimmed.strip_suffix("/v1").map(|r| format!("{r}/api")))
-+            .unwrap_or_else(|| trimmed.to_string());
-+        if root.is_empty() {
-+            "https://openrouter.ai/api/alpha/decisions".to_string()
-+        } else {
-+            format!("{root}/alpha/decisions")
-+        }
-+    };
++    let cfg = crate::config::config();
 +    if let Ok(profile_id) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
-+        if !profile_id.trim().is_empty() {
++        let profile_id = profile_id.trim();
++        if !profile_id.is_empty() {
++            let Some(profile_cfg) = cfg.providers.get(profile_id) else {
++                return Ok(None);
++            };
++            if profile_cfg.provider_type != jcode_config_types::NamedProviderType::OpenRouter {
++                return Ok(None);
++            }
++            let family = crate::provider_catalog::named_provider_family(
++                profile_cfg.provider_type.clone(),
++            );
 +            ensure!(
-+                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter),
++                policy.allows_family(family),
 +                "Decisions provider 'openrouter' is blocked by provider policy"
 +            );
-+            let api_base = crate::provider::openrouter::configured_api_base();
++            let api_base = crate::provider::openrouter::validated_configured_api_base()?;
 +            let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
 +                .ok()
 +                .map(|v| v.trim().to_string())
@@ -1846,21 +1848,24 @@ index 2abb4daeb..ad80a26c5 100644
 +                .map(|v| v.trim().to_string())
 +                .filter(|v| !v.is_empty())
 +                .unwrap_or_else(|| "openrouter.env".to_string());
-+            if let Some(key) =
++            if let Some(raw_key) =
 +                crate::provider_catalog::load_env_value_from_env_or_config(&key_env, &env_file)
++                && let Some(api_key) = route_resolution::sanitize_and_validate_bearer_key(&raw_key)?
 +            {
 +                return Ok(Some(ResolvedDecisionsRoute {
 +                    provider: "openrouter".to_string(),
-+                    endpoint: derive(&api_base),
-+                    api_key: key,
++                    endpoint: crate::decisions::decisions_endpoint_from_api_base(&api_base),
++                    api_key,
 +                    default_model: DEFAULT_MEMORY_JEV_MODEL.to_string(),
 +                    stringify_state: true,
 +                }));
 +            }
 +        }
 +    }
-+    let cfg = crate::config::config();
-+    for provider_cfg in cfg.providers.values() {
++    let mut named_profiles: Vec<(&String, &jcode_config_types::NamedProviderConfig)> =
++        cfg.providers.iter().collect();
++    named_profiles.sort_by_key(|(name, _)| *name);
++    for (_, provider_cfg) in named_profiles {
 +        if provider_cfg.provider_type != jcode_config_types::NamedProviderType::OpenRouter {
 +            continue;
 +        }
@@ -1868,7 +1873,11 @@ index 2abb4daeb..ad80a26c5 100644
 +        if base_url.is_empty() {
 +            continue;
 +        }
-+        let key = provider_cfg
++        crate::provider_catalog::reject_jcode_managed_endpoint(base_url)?;
++        let Some(normalized_base) = crate::provider_catalog::normalize_api_base(base_url) else {
++            continue;
++        };
++        let raw_key = provider_cfg
 +            .api_key
 +            .as_deref()
 +            .map(str::trim)
@@ -1886,14 +1895,19 @@ index 2abb4daeb..ad80a26c5 100644
 +                    .map(|v| v.trim().to_string())
 +                    .filter(|v| !v.is_empty())
 +            });
-+        if let Some(api_key) = key {
++        if let Some(raw_key) = raw_key
++            && let Some(api_key) = route_resolution::sanitize_and_validate_bearer_key(&raw_key)?
++        {
++            let family = crate::provider_catalog::named_provider_family(
++                provider_cfg.provider_type.clone(),
++            );
 +            ensure!(
-+                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter),
++                policy.allows_family(family),
 +                "Decisions provider 'openrouter' is blocked by provider policy"
 +            );
 +            return Ok(Some(ResolvedDecisionsRoute {
 +                provider: "openrouter".to_string(),
-+                endpoint: derive(base_url),
++                endpoint: crate::decisions::decisions_endpoint_from_api_base(&normalized_base),
 +                api_key,
 +                default_model: DEFAULT_MEMORY_JEV_MODEL.to_string(),
 +                stringify_state: true,
@@ -1905,50 +1919,34 @@ index 2abb4daeb..ad80a26c5 100644
  #[derive(Clone, Copy, Debug)]
  pub enum DecisionTransportFailure {
      Network,
-@@ -157,7 +257,16 @@ impl JevProvider {
+@@ -157,7 +267,11 @@ impl JevProvider {
 
      fn endpoint(self, gateway_base: &str) -> Result<String> {
          Ok(match self {
 -            Self::OpenRouter => "https://openrouter.ai/api/alpha/decisions".into(),
 +            Self::OpenRouter => {
-+                let configured = crate::provider::openrouter::configured_openrouter_api_base();
-+                let base = configured.trim().trim_end_matches('/');
-+                let api_root = base.strip_suffix("/v1").unwrap_or(base);
-+                if api_root.is_empty() {
-+                    "https://openrouter.ai/api/alpha/decisions".into()
-+                } else {
-+                    format!("{api_root}/alpha/decisions")
-+                }
++                let configured =
++                    crate::provider::openrouter::validated_configured_openrouter_api_base()?;
++                crate::decisions::decisions_endpoint_from_api_base(&configured)
 +            }
              Self::TypeSafe => "https://api.typesafe.ai/v1/systemone".into(),
              Self::Laya => laya_endpoint(gateway_base)?,
              Self::Aimlapi => "https://api.aimlapi.com/v1/decisions".into(),
-@@ -284,6 +393,24 @@ impl JevClient {
-         } else {
-             resolve_with(&selector, load)?
+@@ -279,10 +393,11 @@ impl JevClient {
+         let load = |env: &str, file: &str| {
+             crate::provider_catalog::load_env_value_from_env_or_config(env, file)
          };
 +        let policy = crate::provider::MultiProvider::configured_provider_policy();
-+        let allowed = match provider {
-+            JevProvider::OpenRouter => {
-+                policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
-+            }
-+            JevProvider::Jcode => {
-+                policy.allows_family(jcode_provider_core::ProviderFamily::Jcode)
-+            }
-+            JevProvider::TypeSafe | JevProvider::Laya | JevProvider::Aimlapi => {
-+                !policy.has_allowlist()
-+            }
-+        };
-+        if !allowed {
-+            anyhow::bail!(
-+                "Jev provider '{}' is blocked by provider policy",
-+                provider.name()
-+            );
-+        }
+         let (provider, api_key) = if purpose == JevPurpose::Voice {
+-            resolve_voice_with(&selector, load)?
++            route_resolution::resolve_voice_with_policy(&selector, &policy, load)?
+         } else {
+-            resolve_with(&selector, load)?
++            route_resolution::resolve_with_policy(&selector, &policy, load)?
+         };
          let base = match provider {
              JevProvider::Jcode => crate::subscription_api::configured_api_base(),
-             JevProvider::Laya => configured_laya_base(),
-@@ -311,6 +438,63 @@ impl JevClient {
+@@ -311,6 +426,47 @@ impl JevClient {
          self.provider.max_questions()
      }
 
@@ -1963,25 +1961,9 @@ index 2abb4daeb..ad80a26c5 100644
 +        let effective = if trimmed.is_empty() { "auto" } else { trimmed };
 +        let policy = crate::provider::MultiProvider::configured_provider_policy();
 +
-+        let resolved = resolve_with(effective, load);
++        let resolved = route_resolution::resolve_with_policy(effective, &policy, load);
 +        match resolved {
 +            Ok((provider, api_key)) => {
-+                let allowed = match provider {
-+                    JevProvider::OpenRouter => {
-+                        policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
-+                    }
-+                    JevProvider::Jcode => {
-+                        policy.allows_family(jcode_provider_core::ProviderFamily::Jcode)
-+                    }
-+                    JevProvider::TypeSafe | JevProvider::Laya | JevProvider::Aimlapi => {
-+                        !policy.has_allowlist()
-+                    }
-+                };
-+                ensure!(
-+                    allowed,
-+                    "Decisions provider '{}' is blocked by provider policy",
-+                    provider.name()
-+                );
 +                let base = match provider {
 +                    JevProvider::Jcode => crate::subscription_api::configured_api_base(),
 +                    JevProvider::Laya => configured_laya_base(),
@@ -2012,7 +1994,18 @@ index 2abb4daeb..ad80a26c5 100644
      /// Return the full typed Decisions response, including provider usage.
      /// Never retries using another provider or account after an auth/billing
      /// failure. Callers own the relevance threshold and uncertainty policy.
-@@ -1447,6 +1631,36 @@ mod tests {
+@@ -564,7 +720,9 @@ fn client_builder_for(bypass_proxy: bool) -> reqwest::ClientBuilder {
+
+ #[path = "jev/route_resolution.rs"]
+ mod route_resolution;
+-use route_resolution::{resolve_voice_with, resolve_with, trusted_gateway_base};
++use route_resolution::trusted_gateway_base;
++#[cfg(test)]
++use route_resolution::{resolve_voice_with, resolve_with};
+ #[cfg(test)]
+ fn request_body(
+     provider: JevProvider,
+@@ -1447,6 +1605,228 @@ mod tests {
          assert_eq!(JevProvider::Aimlapi.model(), "typesafe/jev");
      }
 
@@ -2035,7 +2028,7 @@ index 2abb4daeb..ad80a26c5 100644
 +
 +        assert_eq!(
 +            JevProvider::OpenRouter.endpoint("").unwrap(),
-+            "https://proxy.example/alpha/decisions"
++            "https://proxy.example/api/alpha/decisions"
 +        );
 +        let err = JevClient::resolve(JevPurpose::Memory).unwrap_err();
 +        assert!(err.to_string().contains("blocked by provider policy"), "{err}");
@@ -2046,9 +2039,387 @@ index 2abb4daeb..ad80a26c5 100644
 +        crate::config::invalidate_config_cache();
 +    }
 +
++    #[test]
++    fn jev_auto_skips_policy_blocked_typesafe_and_falls_through_to_openrouter() {
++        let _lock = crate::storage::lock_test_env();
++        let home = tempfile::tempdir().unwrap();
++        let prev_home = std::env::var_os("JCODE_HOME");
++        let prev_ts = std::env::var_os("TYPESAFE_API_KEY");
++        let prev_or = std::env::var_os("OPENROUTER_API_KEY");
++        let prev_prov = std::env::var_os("JCODE_MEMORY_JEV_PROVIDER");
++        let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++        let prev_named = std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
++        crate::env::set_var("JCODE_HOME", home.path());
++        crate::env::set_var("TYPESAFE_API_KEY", "ts-test-key");
++        crate::env::set_var("OPENROUTER_API_KEY", "or-test-key");
++        crate::env::remove_var("JCODE_MEMORY_JEV_PROVIDER");
++        crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
++        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
++        std::fs::write(
++            home.path().join("config.toml"),
++            "[provider]\nallowed_providers = [\"openrouter\"]\n",
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++
++        assert!(JevClient::available());
++        let (provider, key, endpoint, _) = JevClient::resolve(JevPurpose::Memory).unwrap();
++        assert_eq!(provider, JevProvider::OpenRouter);
++        assert_eq!(key, "or-test-key");
++        assert_eq!(endpoint, "https://openrouter.ai/api/alpha/decisions");
++
++        let route = JevClient::resolve_route_for_selector("auto").unwrap();
++        assert_eq!(route.provider, "openrouter");
++        assert_eq!(route.api_key, "or-test-key");
++
++        // Explicit blocked selector must still fail closed.
++        let err = JevClient::resolve_route_for_selector("typesafe")
++            .err()
++            .expect("explicit blocked typesafe must fail closed");
++        assert!(err.to_string().contains("blocked by provider policy"), "{err}");
++
++        for (name, prev) in [
++            ("JCODE_HOME", prev_home),
++            ("TYPESAFE_API_KEY", prev_ts),
++            ("OPENROUTER_API_KEY", prev_or),
++            ("JCODE_MEMORY_JEV_PROVIDER", prev_prov),
++            ("JCODE_OPENROUTER_API_BASE", prev_base),
++            ("JCODE_NAMED_PROVIDER_PROFILE", prev_named),
++        ] {
++            if let Some(v) = prev {
++                crate::env::set_var(name, v);
++            } else {
++                crate::env::remove_var(name);
++            }
++        }
++        crate::config::invalidate_config_cache();
++    }
++
++    #[test]
++    fn jev_named_openrouter_route_verifies_type_sanitizes_key_and_rejects_hosted_gateway() {
++        let _lock = crate::storage::lock_test_env();
++        let home = tempfile::tempdir().unwrap();
++        let prev_home = std::env::var_os("JCODE_HOME");
++        let prev_ts = std::env::var_os("TYPESAFE_API_KEY");
++        let prev_or = std::env::var_os("OPENROUTER_API_KEY");
++        let prev_aiml = std::env::var_os("AIMLAPI_API_KEY");
++        let prev_named = std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
++        let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++        let prev_key_name = std::env::var_os("JCODE_OPENROUTER_API_KEY_NAME");
++        crate::env::set_var("JCODE_HOME", home.path());
++        crate::env::remove_var("TYPESAFE_API_KEY");
++        crate::env::remove_var("OPENROUTER_API_KEY");
++        crate::env::remove_var("AIMLAPI_API_KEY");
++        crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
++        crate::env::remove_var("JCODE_OPENROUTER_API_KEY_NAME");
++
++        // 1. Active non-OpenRouter named profile must NOT be treated as OpenRouter Decisions route.
++        std::fs::write(
++            home.path().join("config.toml"),
++            r#"
++[provider]
++allowed_providers = ["openrouter", "openai-compatible"]
++
++[providers.local-vllm]
++type = "openai-compatible"
++base_url = "http://127.0.0.1:8080/v1"
++api_key = "vllm-key"
++"#,
++        )
++        .unwrap();
++        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "local-vllm");
++        crate::env::set_var("JCODE_OPENROUTER_API_BASE", "http://127.0.0.1:8080/v1");
++        crate::config::invalidate_config_cache();
++        assert!(
++            JevClient::resolve_route_for_selector("auto").is_err(),
++            "openai-compatible named profile must not be used for OpenRouter Decisions"
++        );
++
++        // 2. Named OpenRouter profile with malformed bearer header value is rejected.
++        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
++        crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
++        std::fs::write(
++            home.path().join("config.toml"),
++            r#"
++[provider]
++allowed_providers = ["openrouter"]
++
++[providers.or-bad-key]
++type = "open-router"
++base_url = "https://proxy.example/api/v1"
++api_key = "bad\r\nheader"
++"#,
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++        let err = JevClient::resolve_route_for_selector("openrouter")
++            .err()
++            .expect("invalid bearer header must be rejected");
++        assert!(
++            err.to_string().contains("valid HTTP bearer value"),
++            "{err}"
++        );
++
++        // 3. Named OpenRouter profile pointing at api.jcode.sh is rejected.
++        std::fs::write(
++            home.path().join("config.toml"),
++            r#"
++[provider]
++allowed_providers = ["openrouter"]
++
++[providers.or-hosted]
++type = "open-router"
++base_url = "https://api.jcode.sh/v1"
++api_key = "sk-test-valid"
++"#,
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++        let err = JevClient::resolve_route_for_selector("openrouter")
++            .err()
++            .expect("api.jcode.sh named Decisions route must be rejected");
++        assert!(err.to_string().contains("disabled"), "{err}");
++
++        // 4. Generic openrouter_api_base pointing at api.jcode.sh is rejected for JevProvider::OpenRouter.
++        std::fs::write(
++            home.path().join("config.toml"),
++            "[provider]\nopenrouter_api_base = \"https://api.jcode.sh/v1\"\n",
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++        let err = JevProvider::OpenRouter
++            .endpoint("")
++            .err()
++            .expect("api.jcode.sh openrouter_api_base must be rejected");
++        assert!(err.to_string().contains("disabled"), "{err}");
++
++        // 5. Named OpenRouter profile with quoted valid key is sanitized and resolved via canonical helper.
++        std::fs::write(
++            home.path().join("config.toml"),
++            r#"
++[provider]
++allowed_providers = ["openrouter"]
++
++[providers.or-custom]
++type = "open-router"
++base_url = "https://proxy.example/v1/"
++api_key = "\"sk-quoted-valid\""
++"#,
++        )
++        .unwrap();
++        crate::config::invalidate_config_cache();
++        let route = JevClient::resolve_route_for_selector("auto").unwrap();
++        assert_eq!(route.provider, "openrouter");
++        assert_eq!(route.api_key, "sk-quoted-valid");
++        assert_eq!(route.endpoint, "https://proxy.example/api/alpha/decisions");
++
++        for (name, prev) in [
++            ("JCODE_HOME", prev_home),
++            ("TYPESAFE_API_KEY", prev_ts),
++            ("OPENROUTER_API_KEY", prev_or),
++            ("AIMLAPI_API_KEY", prev_aiml),
++            ("JCODE_NAMED_PROVIDER_PROFILE", prev_named),
++            ("JCODE_OPENROUTER_API_BASE", prev_base),
++            ("JCODE_OPENROUTER_API_KEY_NAME", prev_key_name),
++        ] {
++            if let Some(v) = prev {
++                crate::env::set_var(name, v);
++            } else {
++                crate::env::remove_var(name);
++            }
++        }
++        crate::config::invalidate_config_cache();
++    }
++
      #[test]
      fn request_body_uses_explicit_model_override() {
          let body = request_body_with_model(
+diff --git a/crates/jcode-base/src/jev/route_resolution.rs b/crates/jcode-base/src/jev/route_resolution.rs
+index e99787925..18731903e 100644
+--- a/crates/jcode-base/src/jev/route_resolution.rs
++++ b/crates/jcode-base/src/jev/route_resolution.rs
+@@ -1,12 +1,60 @@
+ use super::*;
+
++pub(super) fn sanitize_and_validate_bearer_key(raw: &str) -> Result<Option<String>> {
++    let key = jcode_provider_env::sanitize_secret_value(raw);
++    if key.is_empty() {
++        return Ok(None);
++    }
++    // Reject malformed headers now rather than leaking a provider's
++    // request-builder error through a later error chain.
++    ensure!(
++        reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")).is_ok(),
++        "The selected Jev provider credential is not a valid HTTP bearer value"
++    );
++    Ok(Some(key.to_owned()))
++}
++
++pub(super) fn provider_allowed_by_policy(
++    provider: JevProvider,
++    policy: &jcode_provider_core::ProviderFamilyPolicy,
++) -> bool {
++    match provider {
++        JevProvider::OpenRouter => {
++            policy.allows_family(jcode_provider_core::ProviderFamily::OpenRouter)
++        }
++        JevProvider::Jcode => policy.allows_family(jcode_provider_core::ProviderFamily::Jcode),
++        JevProvider::TypeSafe | JevProvider::Laya | JevProvider::Aimlapi => !policy.has_allowlist(),
++    }
++}
++
++#[cfg(test)]
+ pub(super) fn resolve_voice_with(
+     selector: &str,
++    load: impl FnMut(&str, &str) -> Option<String>,
++) -> Result<(JevProvider, String)> {
++    resolve_voice_with_policy(
++        selector,
++        &jcode_provider_core::ProviderFamilyPolicy::default(),
++        load,
++    )
++}
++
++pub(super) fn resolve_voice_with_policy(
++    selector: &str,
++    policy: &jcode_provider_core::ProviderFamilyPolicy,
+     mut load: impl FnMut(&str, &str) -> Option<String>,
+ ) -> Result<(JevProvider, String)> {
+     match selector.trim().to_ascii_lowercase().as_str() {
+-        "auto" | "typesafe" => resolve_providers(&[JevProvider::TypeSafe], load),
+-        "laya" => resolve_laya_with(&mut load),
++        "auto" => resolve_providers_with_policy(&[JevProvider::TypeSafe], true, policy, load),
++        "typesafe" => resolve_providers_with_policy(&[JevProvider::TypeSafe], false, policy, load),
++        "laya" => {
++            ensure!(
++                provider_allowed_by_policy(JevProvider::Laya, policy),
++                "Jev provider '{}' is blocked by provider policy",
++                JevProvider::Laya.name()
++            );
++            resolve_laya_with(&mut load)
++        }
+         "jcode" | "subscription" | "jcode-subscription" => {
+             bail!("Jcode Jev is disabled in this build; select typesafe or laya to use your own provider")
+         }
+@@ -16,11 +64,26 @@ pub(super) fn resolve_voice_with(
+     }
+ }
+
++#[cfg(test)]
+ pub(super) fn resolve_with(
+     selector: &str,
++    load: impl FnMut(&str, &str) -> Option<String>,
++) -> Result<(JevProvider, String)> {
++    resolve_with_policy(
++        selector,
++        &jcode_provider_core::ProviderFamilyPolicy::default(),
++        load,
++    )
++}
++
++pub(super) fn resolve_with_policy(
++    selector: &str,
++    policy: &jcode_provider_core::ProviderFamilyPolicy,
+     mut load: impl FnMut(&str, &str) -> Option<String>,
+ ) -> Result<(JevProvider, String)> {
+-    let providers: &[JevProvider] = match selector.trim().to_ascii_lowercase().as_str() {
++    let normalized = selector.trim().to_ascii_lowercase();
++    let is_auto = normalized == "auto";
++    let providers: &[JevProvider] = match normalized.as_str() {
+         "auto" => &[
+             // Typesafe serves Jev directly, so it beats resellers of the same model.
+             JevProvider::TypeSafe,
+@@ -29,35 +92,61 @@ pub(super) fn resolve_with(
+         ],
+         "openrouter" => &[JevProvider::OpenRouter],
+         "typesafe" => &[JevProvider::TypeSafe],
+-        "laya" => return resolve_laya_with(&mut load),
++        "laya" => {
++            ensure!(
++                provider_allowed_by_policy(JevProvider::Laya, policy),
++                "Jev provider '{}' is blocked by provider policy",
++                JevProvider::Laya.name()
++            );
++            return resolve_laya_with(&mut load);
++        }
+         "aimlapi" => &[JevProvider::Aimlapi],
+         "jcode" | "subscription" | "jcode-subscription" => {
+             bail!("Jcode Jev is disabled in this build; select a BYOK provider to use your own key")
+         }
+         _ => bail!("Invalid Jev provider. Choose auto, laya, openrouter, typesafe, or aimlapi"),
+     };
+-    resolve_providers(providers, load)
++    resolve_providers_with_policy(providers, is_auto, policy, load)
+ }
+
+-pub(super) fn resolve_providers(
++fn resolve_providers_with_policy(
+     providers: &[JevProvider],
++    skip_blocked: bool,
++    policy: &jcode_provider_core::ProviderFamilyPolicy,
+     mut load: impl FnMut(&str, &str) -> Option<String>,
+ ) -> Result<(JevProvider, String)> {
++    let mut blocked_with_credentials: Option<JevProvider> = None;
+     for &provider in providers {
++        if !provider_allowed_by_policy(provider, policy) {
++            if !skip_blocked {
++                bail!(
++                    "Jev provider '{}' is blocked by provider policy",
++                    provider.name()
++                );
++            }
++            if blocked_with_credentials.is_none() {
++                let (env, file) = provider.credentials();
++                if load(env, file)
++                    .is_some_and(|key| !jcode_provider_env::sanitize_secret_value(&key).is_empty())
++                {
++                    blocked_with_credentials = Some(provider);
++                }
++            }
++            continue;
++        }
+         let (env, file) = provider.credentials();
+         if let Some(key) = load(env, file) {
+-            let key = jcode_provider_env::sanitize_secret_value(&key);
+-            if !key.is_empty() {
+-                // Reject malformed headers now rather than leaking a provider's
+-                // request-builder error through a later error chain.
+-                ensure!(
+-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")).is_ok(),
+-                    "The selected Jev provider credential is not a valid HTTP bearer value"
+-                );
+-                return Ok((provider, key.to_owned()));
++            if let Some(validated) = sanitize_and_validate_bearer_key(&key)? {
++                return Ok((provider, validated));
+             }
+         }
+     }
++    if let Some(provider) = blocked_with_credentials {
++        bail!(
++            "Jev provider '{}' is blocked by provider policy",
++            provider.name()
++        );
++    }
+     if let [provider] = providers {
+         let (env, file) = provider.credentials();
+         bail!(
+@@ -67,12 +156,16 @@ pub(super) fn resolve_providers(
+     }
+     let credentials = providers
+         .iter()
++        .filter(|&&provider| provider_allowed_by_policy(provider, policy))
+         .map(|provider| {
+             let (env, file) = provider.credentials();
+             format!("{env} ({file})")
+         })
+         .collect::<Vec<_>>()
+         .join(" or ");
++    if credentials.is_empty() {
++        bail!("All candidate Jev providers are blocked by provider policy");
++    }
+     bail!(
+         "No credential for the selected Jev route. Configure {credentials}. Provider failures never fall back to another account."
+     )
 diff --git a/crates/jcode-base/src/lib.rs b/crates/jcode-base/src/lib.rs
 index 76eba5840..ab0cd989a 100644
 --- a/crates/jcode-base/src/lib.rs
@@ -3286,7 +3657,7 @@ index 6da04f271..7b2d6da69 100644
      fn jcode_provider_exposes_only_explicit_subscription_routes() {
          use crate::subscription_catalog::JcodeTier;
 diff --git a/crates/jcode-base/src/provider/mod.rs b/crates/jcode-base/src/provider/mod.rs
-index 63b82b070..df784ec4e 100644
+index 63b82b070..8600427bf 100644
 --- a/crates/jcode-base/src/provider/mod.rs
 +++ b/crates/jcode-base/src/provider/mod.rs
 @@ -54,8 +54,10 @@ pub use account_failover::{has_alternate_account_in_pool, has_eligible_alternate
@@ -3359,7 +3730,7 @@ index 63b82b070..df784ec4e 100644
  /// Provider-agnostic streaming idle-timeout budgets. See
  /// [`stream_timeout`] for the base budget and the reasoning-effort scaling that
  /// keeps long silent thinks from looking like dead connections (issue #434).
-@@ -345,6 +384,140 @@ impl MultiProvider {
+@@ -345,6 +384,137 @@ impl MultiProvider {
          }
      }
 
@@ -3433,12 +3804,9 @@ index 63b82b070..df784ec4e 100644
 +        } else if crate::provider_catalog::openai_compatible_profile_by_id(prefix).is_some() {
 +            policy.allows_family(ProviderFamily::OpenAiCompatible)
 +        } else if let Some(profile) = crate::config::config().providers.get(prefix) {
-+            let family = if matches!(profile.provider_type, crate::config::NamedProviderType::AnthropicCompatible) {
-+                ProviderFamily::Claude
-+            } else {
-+                ProviderFamily::OpenAiCompatible
-+            };
-+            policy.allows_family(family)
++            policy.allows_family(crate::provider_catalog::named_provider_family(
++                profile.provider_type.clone(),
++            ))
 +        } else {
 +            policy.allows_api_method(&method)
 +        }
@@ -3500,7 +3868,7 @@ index 63b82b070..df784ec4e 100644
      #[cfg(test)]
      fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<String> {
          account_failover::same_provider_account_candidates(provider)
-@@ -352,6 +525,7 @@ impl MultiProvider {
+@@ -352,6 +522,7 @@ impl MultiProvider {
 
      async fn try_auto_banked_reset(
          &self,
@@ -3508,7 +3876,7 @@ index 63b82b070..df784ec4e 100644
          provider: ActiveProvider,
          reason: &str,
          messages: &[Message],
-@@ -370,7 +544,7 @@ impl MultiProvider {
+@@ -370,7 +541,7 @@ impl MultiProvider {
          if !enabled {
              return Ok(false);
          }
@@ -3517,7 +3885,7 @@ index 63b82b070..df784ec4e 100644
          {
              // Preserve the router's exact-route approval/countdown boundary.
              // A reset must not spend a grant while a permitted route is ready.
-@@ -414,6 +588,7 @@ impl MultiProvider {
+@@ -414,6 +585,7 @@ impl MultiProvider {
      /// Use the same capacity, cooldown, pool and context filters as normal failover.
      fn auto_reset_route_prompt(
          &self,
@@ -3525,7 +3893,7 @@ index 63b82b070..df784ec4e 100644
          provider: ActiveProvider,
          reason: &str,
          messages: &[Message],
-@@ -427,12 +602,13 @@ impl MultiProvider {
+@@ -427,12 +599,13 @@ impl MultiProvider {
              return None;
          }
          let (chars, tokens) = Self::estimate_request_input(messages, tools, mode);
@@ -3540,7 +3908,7 @@ index 63b82b070..df784ec4e 100644
          provider: ActiveProvider,
          messages: &[Message],
          tools: &[ToolDefinition],
-@@ -442,15 +618,24 @@ impl MultiProvider {
+@@ -442,15 +615,24 @@ impl MultiProvider {
          let mut may_reset = true;
          loop {
              let attempt = match mode {
@@ -3567,7 +3935,7 @@ index 63b82b070..df784ec4e 100644
                          provider,
                          messages,
                          tools,
-@@ -467,6 +652,7 @@ impl MultiProvider {
+@@ -467,6 +649,7 @@ impl MultiProvider {
                  && Self::classify_failover_error(error).should_mark_provider_unavailable()
                  && self
                      .try_auto_banked_reset(
@@ -3575,7 +3943,7 @@ index 63b82b070..df784ec4e 100644
                          provider,
                          &Self::summarize_error(error),
                          messages,
-@@ -500,6 +686,13 @@ impl MultiProvider {
+@@ -500,6 +683,13 @@ impl MultiProvider {
          {
              anyhow::bail!("jcode subscription is disabled in this build");
          }
@@ -3589,7 +3957,7 @@ index 63b82b070..df784ec4e 100644
          self.bind_auto_account_for_request(self.active_provider())?;
          self.spawn_anthropic_catalog_refresh_if_needed();
          self.spawn_openai_catalog_refresh_if_needed();
-@@ -560,10 +753,11 @@ impl MultiProvider {
+@@ -560,10 +750,11 @@ impl MultiProvider {
                              .map(|_| "OAuth usage exhausted".to_string())
                      })
                  && !self
@@ -3602,7 +3970,7 @@ index 63b82b070..df784ec4e 100644
                      active,
                      messages,
                      tools,
-@@ -581,7 +775,7 @@ impl MultiProvider {
+@@ -581,7 +772,7 @@ impl MultiProvider {
              }
              let attempt_started = Instant::now();
              let attempt = self
@@ -3611,7 +3979,7 @@ index 63b82b070..df784ec4e 100644
                  .await;
              match attempt {
                  Ok(stream) => {
-@@ -607,6 +801,7 @@ impl MultiProvider {
+@@ -607,6 +798,7 @@ impl MultiProvider {
                              );
                          }
                          self.try_same_provider_account_failover(
@@ -3619,7 +3987,7 @@ index 63b82b070..df784ec4e 100644
                              active,
                              messages,
                              tools,
-@@ -627,6 +822,10 @@ impl MultiProvider {
+@@ -627,6 +819,10 @@ impl MultiProvider {
              Self::estimate_request_input(messages, tools, mode);
 
          for candidate in sequence {
@@ -3630,7 +3998,7 @@ index 63b82b070..df784ec4e 100644
              let label = Self::provider_label(candidate);
              let key = self.provider_runtime_cooldown_key(candidate);
 
-@@ -643,6 +842,7 @@ impl MultiProvider {
+@@ -643,6 +839,7 @@ impl MultiProvider {
                      reason
                  };
                  if let Some(prompt) = self.cross_provider_pool_prompt(
@@ -3638,7 +4006,7 @@ index 63b82b070..df784ec4e 100644
                      active,
                      candidate,
                      reason,
-@@ -672,7 +872,7 @@ impl MultiProvider {
+@@ -672,7 +869,7 @@ impl MultiProvider {
                  .clone()
                  .or_else(|| self.provider_precheck_unavailable_reason(candidate))
                  && !self
@@ -3647,7 +4015,7 @@ index 63b82b070..df784ec4e 100644
                      .await?
              {
                  let note = format!("{}: {}", label, reason);
-@@ -692,7 +892,7 @@ impl MultiProvider {
+@@ -692,7 +889,7 @@ impl MultiProvider {
                  if candidate == active
                      && let Some(stream) = self
                          .try_same_provider_account_failover(
@@ -3656,7 +4024,7 @@ index 63b82b070..df784ec4e 100644
                          )
                          .await?
                  {
-@@ -703,7 +903,7 @@ impl MultiProvider {
+@@ -703,7 +900,7 @@ impl MultiProvider {
 
              let attempt_started = Instant::now();
              let attempt = self
@@ -3665,7 +4033,7 @@ index 63b82b070..df784ec4e 100644
                  .await;
 
              match attempt {
-@@ -711,7 +911,7 @@ impl MultiProvider {
+@@ -711,7 +908,7 @@ impl MultiProvider {
                      models::clear_provider_unavailability_after_request(key, None, attempt_started);
                      self.record_provider_activity(candidate);
                      if candidate != active {
@@ -3674,7 +4042,7 @@ index 63b82b070..df784ec4e 100644
                          let from_label = Self::provider_label(active);
                          let to_label = Self::provider_label(candidate);
                          crate::logging::info(&format!(
-@@ -728,6 +928,7 @@ impl MultiProvider {
+@@ -728,6 +925,7 @@ impl MultiProvider {
                                  from_label, to_label
                              ));
                      }
@@ -3682,7 +4050,7 @@ index 63b82b070..df784ec4e 100644
                      return Ok(stream);
                  }
                  Err(err) => {
-@@ -758,7 +959,7 @@ impl MultiProvider {
+@@ -758,7 +956,7 @@ impl MultiProvider {
                              && decision.should_mark_provider_unavailable()
                              && let Some(stream) = self
                                  .try_same_provider_account_failover(
@@ -3691,7 +4059,7 @@ index 63b82b070..df784ec4e 100644
                                  )
                                  .await?
                          {
-@@ -836,12 +1037,9 @@ impl MultiProvider {
+@@ -836,12 +1034,9 @@ impl MultiProvider {
              ActiveProvider::OpenRouter => {
                  // The OpenRouter slot multiplexes the public aggregator, the
                  // jcode subscription, and direct OpenAI-compatible profiles.
@@ -3707,25 +4075,19 @@ index 63b82b070..df784ec4e 100644
              }
              other => Self::provider_key(other).to_string(),
          }
-@@ -963,6 +1161,17 @@ impl MultiProvider {
+@@ -963,6 +1158,11 @@ impl MultiProvider {
              .get(profile_name)
              .cloned()
              .ok_or_else(|| anyhow::anyhow!("Unknown provider profile '{}'", profile_name))?;
-+        let family = if matches!(
-+            config.provider_type,
-+            crate::config::NamedProviderType::AnthropicCompatible
-+        ) {
-+            ProviderFamily::Claude
-+        } else {
-+            ProviderFamily::OpenAiCompatible
-+        };
++        let family =
++            crate::provider_catalog::named_provider_family(config.provider_type.clone());
 +        if !Self::configured_provider_policy().allows_family(family) {
 +            anyhow::bail!("{} is disabled by provider policy", family);
 +        }
 
          if matches!(
              config.provider_type,
-@@ -1032,6 +1241,7 @@ impl MultiProvider {
+@@ -1032,6 +1232,7 @@ impl MultiProvider {
          if model.is_empty() {
              anyhow::bail!("Model cannot be empty");
          }
@@ -3733,7 +4095,7 @@ index 63b82b070..df784ec4e 100644
          models::ensure_model_allowed_for_subscription(model)?;
          crate::subscription_catalog::apply_runtime_env();
          crate::provider::activation::ProviderActivation::jcode_subscription(model).apply_env()?;
-@@ -1072,6 +1282,23 @@ impl MultiProvider {
+@@ -1072,6 +1273,23 @@ impl MultiProvider {
              anyhow::bail!("Model cannot be empty");
          }
 
@@ -3757,7 +4119,7 @@ index 63b82b070..df784ec4e 100644
          self.reconcile_auth_if_provider_missing(provider);
 
          match provider {
-@@ -1248,7 +1475,7 @@ impl MultiProvider {
+@@ -1248,7 +1466,7 @@ impl MultiProvider {
                  };
                  let (openrouter, install_openrouter) = if needs_rebind {
                      let openrouter = external::instantiate_openrouter_runtime(
@@ -3766,7 +4128,7 @@ index 63b82b070..df784ec4e 100644
                      )?;
                      (openrouter, true)
                  } else {
-@@ -1278,6 +1505,12 @@ impl MultiProvider {
+@@ -1278,6 +1496,12 @@ impl MultiProvider {
          profile: crate::provider_catalog::OpenAiCompatibleProfile,
          model: &str,
      ) -> Result<()> {
@@ -3779,7 +4141,7 @@ index 63b82b070..df784ec4e 100644
          let model = model.trim();
          if model.is_empty() {
              anyhow::bail!("Model cannot be empty");
-@@ -1758,7 +1991,9 @@ impl Provider for MultiProvider {
+@@ -1758,7 +1982,9 @@ impl Provider for MultiProvider {
          ))
      }
      async fn prewarm(&self, tools: &[ToolDefinition], system_static: &str) {
@@ -3790,7 +4152,7 @@ index 63b82b070..df784ec4e 100644
              return;
          }
          let provider = match self.active_provider() {
-@@ -1847,6 +2082,27 @@ impl Provider for MultiProvider {
+@@ -1847,6 +2073,27 @@ impl Provider for MultiProvider {
          }
      }
 
@@ -3818,7 +4180,7 @@ index 63b82b070..df784ec4e 100644
      fn display_name(&self) -> String {
          // The OpenRouter slot multiplexes the public aggregator and every
          // direct OpenAI-compatible profile (NVIDIA NIM, DeepSeek, ...). Ask the
-@@ -2111,6 +2367,13 @@ impl Provider for MultiProvider {
+@@ -2111,6 +2358,13 @@ impl Provider for MultiProvider {
          }
      }
 
@@ -3832,7 +4194,7 @@ index 63b82b070..df784ec4e 100644
      fn set_model(&self, model: &str) -> Result<()> {
          let requested_model = model.trim();
          if requested_model.split_once(':').is_some_and(|(prefix, _)| {
-@@ -2145,6 +2408,35 @@ impl Provider for MultiProvider {
+@@ -2145,6 +2399,35 @@ impl Provider for MultiProvider {
              anyhow::bail!("Model cannot be empty");
          }
 
@@ -3868,7 +4230,7 @@ index 63b82b070..df784ec4e 100644
          if let Some((prefix, target_model)) = requested_model.split_once(':')
              && let Some((method, label)) = prefix.split_once('@')
              && matches!(method, "claude-oauth" | "openai-oauth")
-@@ -2167,6 +2459,9 @@ impl Provider for MultiProvider {
+@@ -2167,6 +2450,9 @@ impl Provider for MultiProvider {
          }
 
          if let Some(target_model) = requested_model.strip_prefix("grok-build:") {
@@ -3878,7 +4240,7 @@ index 63b82b070..df784ec4e 100644
              let target_model = target_model.trim();
              if target_model.is_empty() {
                  anyhow::bail!("Grok Build model cannot be empty");
-@@ -2197,6 +2492,24 @@ impl Provider for MultiProvider {
+@@ -2197,6 +2483,24 @@ impl Provider for MultiProvider {
              return self.set_model_on_openai_compatible_profile(profile, target_model);
          }
 
@@ -3903,7 +4265,7 @@ index 63b82b070..df784ec4e 100644
          // User-defined named provider profiles from config (`[providers.<name>]`).
          // The model picker emits `<name>:<model>` specs for their routes
          // (issue #444), so the switch must bind that profile's runtime instead
-@@ -2213,6 +2526,19 @@ impl Provider for MultiProvider {
+@@ -2213,6 +2517,19 @@ impl Provider for MultiProvider {
          if let Some((target, prefix, target_model)) =
              explicit_model_provider_prefix(requested_model)
          {
@@ -3923,7 +4285,7 @@ index 63b82b070..df784ec4e 100644
              // The single canonical parser decides whether this prefix pins a
              // dual-auth credential (and which provider/mode). Bare `claude:` /
              // `openai:` prefixes route without pinning a credential.
-@@ -2322,6 +2648,16 @@ impl Provider for MultiProvider {
+@@ -2322,6 +2639,16 @@ impl Provider for MultiProvider {
              anyhow::bail!("Model cannot be empty");
          }
 
@@ -3940,7 +4302,7 @@ index 63b82b070..df784ec4e 100644
          // The subscription is a distinct endpoint/auth runtime, not a model
          // alias. Handle its structured identity before converting other routes
          // back into their legacy string specs.
-@@ -2337,12 +2673,21 @@ impl Provider for MultiProvider {
+@@ -2337,12 +2664,21 @@ impl Provider for MultiProvider {
 
      fn available_models(&self) -> Vec<&'static str> {
          let mut models = Vec::new();
@@ -3964,7 +4326,7 @@ index 63b82b070..df784ec4e 100644
          match self.active_provider() {
              ActiveProvider::Claude => {
                  if let Some(anthropic) = self.anthropic_provider() {
-@@ -2387,6 +2732,9 @@ impl Provider for MultiProvider {
+@@ -2387,6 +2723,9 @@ impl Provider for MultiProvider {
      }
 
      fn available_providers_for_model(&self, model: &str) -> Vec<String> {
@@ -3974,7 +4336,7 @@ index 63b82b070..df784ec4e 100644
          if let Some(model) = openrouter_catalog_model_id(model)
              && let Some(openrouter) = self.openrouter_provider()
          {
-@@ -2396,6 +2744,9 @@ impl Provider for MultiProvider {
+@@ -2396,6 +2735,9 @@ impl Provider for MultiProvider {
      }
 
      fn provider_details_for_model(&self, model: &str) -> Vec<(String, String)> {
@@ -3985,10 +4347,10 @@ index 63b82b070..df784ec4e 100644
              && let Some(openrouter) = self.openrouter_provider()
          {
 diff --git a/crates/jcode-base/src/provider/multi_provider.rs b/crates/jcode-base/src/provider/multi_provider.rs
-index 052525029..940741d2b 100644
+index 052525029..ed0e55204 100644
 --- a/crates/jcode-base/src/provider/multi_provider.rs
 +++ b/crates/jcode-base/src/provider/multi_provider.rs
-@@ -8,12 +8,32 @@ impl MultiProvider {
+@@ -8,12 +8,29 @@ impl MultiProvider {
          let Some((method, model)) = route.split_once(':') else {
              return false;
          };
@@ -4000,12 +4362,9 @@ index 052525029..940741d2b 100644
 +        } else if crate::provider_catalog::openai_compatible_profile_by_id(method_id).is_some() {
 +            policy.allows_family(ProviderFamily::OpenAiCompatible)
 +        } else if let Some(profile) = crate::config::config().providers.get(method_id) {
-+            let family = if matches!(profile.provider_type, crate::config::NamedProviderType::AnthropicCompatible) {
-+                ProviderFamily::Claude
-+            } else {
-+                ProviderFamily::OpenAiCompatible
-+            };
-+            policy.allows_family(family)
++            policy.allows_family(crate::provider_catalog::named_provider_family(
++                profile.provider_type.clone(),
++            ))
 +        } else {
 +            policy.allows_api_method(&parsed)
 +        };
@@ -4022,7 +4381,7 @@ index 052525029..940741d2b 100644
              "code-assist-oauth" => "gemini",
              "jcode-subscription" => "jcode",
              "grok-build" | "grok-build-acp" => "grok-build",
-@@ -55,7 +75,7 @@ impl MultiProvider {
+@@ -55,7 +72,7 @@ impl MultiProvider {
              match method {
                  "openai-api" | "openai-api-key" => "openai-api".to_owned(),
                  "claude-api" | "anthropic-api" | "anthropic-api-key" => "anthropic-api".to_owned(),
@@ -4031,7 +4390,7 @@ index 052525029..940741d2b 100644
                  "code-assist-oauth" => "gemini".to_owned(),
                  "jcode-subscription" => "jcode".to_owned(),
                  "grok-build" | "grok-build-acp" => "grok-build".to_owned(),
-@@ -89,6 +109,7 @@ impl MultiProvider {
+@@ -89,6 +106,7 @@ impl MultiProvider {
 
      fn account_failover_prompt(
          &self,
@@ -4039,7 +4398,7 @@ index 052525029..940741d2b 100644
          provider: ActiveProvider,
          current: &str,
          reason: &str,
-@@ -96,6 +117,9 @@ impl MultiProvider {
+@@ -96,6 +114,9 @@ impl MultiProvider {
          tools: &[ToolDefinition],
          mode: CompletionMode<'_>,
      ) -> Option<ProviderFailoverPrompt> {
@@ -4049,7 +4408,7 @@ index 052525029..940741d2b 100644
          let key = Self::provider_key(provider);
          let labels = saved_account_labels(key);
          // Missing pins cannot heal to a different account. Neither may an
-@@ -110,17 +134,21 @@ impl MultiProvider {
+@@ -110,17 +131,21 @@ impl MultiProvider {
              return None;
          }
          let (chars, tokens) = Self::estimate_request_input(messages, tools, mode);
@@ -4072,7 +4431,7 @@ index 052525029..940741d2b 100644
          let from_provider = Self::provider_key(from);
          let from_label = self.selected_account_for_provider(from).or_else(|| {
              self.provider_uses_oauth_accounts(from)
-@@ -138,8 +166,6 @@ impl MultiProvider {
+@@ -138,8 +163,6 @@ impl MultiProvider {
              return None;
          }
          let mut candidates: Vec<(String, ActiveProvider, String, String)> = Vec::new();
@@ -4081,7 +4440,7 @@ index 052525029..940741d2b 100644
          let context_only = jcode_provider_core::classify_failover_error_message(&reason)
              == jcode_provider_core::FailoverDecision::RetryNextProvider;
          let required_context = if context_only {
-@@ -168,12 +194,10 @@ impl MultiProvider {
+@@ -168,12 +191,10 @@ impl MultiProvider {
              } else {
                  "claude-oauth"
              };
@@ -4097,7 +4456,7 @@ index 052525029..940741d2b 100644
                      && model_fits(&self.model(), from_provider, &format!("{method}@{label}"))
                  {
                      candidates.push((
-@@ -185,12 +209,11 @@ impl MultiProvider {
+@@ -185,12 +206,11 @@ impl MultiProvider {
                  }
              }
          }
@@ -4114,7 +4473,7 @@ index 052525029..940741d2b 100644
              let spec = selection.routed_model_spec();
              if !Self::is_failover_route_pool_approved(&spec) {
                  continue;
-@@ -209,27 +232,23 @@ impl MultiProvider {
+@@ -209,27 +229,23 @@ impl MultiProvider {
                  jcode_provider_core::RuntimeKey::OpenRouter => ActiveProvider::OpenRouter,
                  _ => continue,
              };
@@ -4150,7 +4509,7 @@ index 052525029..940741d2b 100644
              };
              let display = label
                  .map(|label| format!("{} ({label})", Self::provider_label(target_provider)))
-@@ -322,6 +341,7 @@ impl MultiProvider {
+@@ -322,6 +338,7 @@ impl MultiProvider {
 
      pub(super) async fn try_same_provider_account_failover(
          &self,
@@ -4158,7 +4517,7 @@ index 052525029..940741d2b 100644
          provider: ActiveProvider,
          messages: &[Message],
          tools: &[ToolDefinition],
-@@ -329,14 +349,16 @@ impl MultiProvider {
+@@ -329,14 +346,16 @@ impl MultiProvider {
          initial_reason: &str,
          _notes: &mut Vec<String>,
      ) -> Result<Option<EventStream>> {
@@ -4177,7 +4536,7 @@ index 052525029..940741d2b 100644
          }) {
              // No alternate request, runtime mutation or global override before
              // the caller's cancellable countdown has accepted this exact route.
-@@ -356,7 +378,11 @@ impl MultiProvider {
+@@ -356,7 +375,11 @@ impl MultiProvider {
                      .into_iter()
                      .filter(|target| *target != provider)
                  {
@@ -4190,10 +4549,10 @@ index 052525029..940741d2b 100644
                          target,
                          initial_reason.to_owned(),
 diff --git a/crates/jcode-base/src/provider/openrouter.rs b/crates/jcode-base/src/provider/openrouter.rs
-index 785c5419e..df0c9674a 100644
+index 785c5419e..50e0f3cee 100644
 --- a/crates/jcode-base/src/provider/openrouter.rs
 +++ b/crates/jcode-base/src/provider/openrouter.rs
-@@ -20,11 +20,39 @@ use crate::provider_catalog::{
+@@ -20,11 +20,45 @@ use crate::provider_catalog::{
  };
  pub use jcode_provider_openrouter::{
      EndpointInfo, ModelInfo, ModelPricing, ModelTimestampIndex, ProviderRouting,
@@ -4205,38 +4564,44 @@ index 785c5419e..df0c9674a 100644
  };
 
 +pub(crate) fn standard_catalog_cache() -> Option<jcode_provider_openrouter::DiskCache> {
-+    catalog_cache_for_namespace("openrouter", &configured_openrouter_api_base())
++    let api_base = validated_configured_openrouter_api_base().ok()?;
++    catalog_cache_for_namespace("openrouter", &api_base)
 +}
 +
 +pub(crate) fn catalog_cache_for_namespace(
 +    namespace: &str,
 +    api_base: &str,
 +) -> Option<jcode_provider_openrouter::DiskCache> {
++    if crate::provider_catalog::is_jcode_managed_endpoint(api_base) {
++        return None;
++    }
 +    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace)?;
 +    let source = cache.source_api_base.as_deref().and_then(normalize_api_base)?;
 +    (Some(source) == normalize_api_base(api_base)).then_some(cache)
 +}
 +
 +pub(crate) fn load_endpoints_disk_cache_public(model: &str) -> Option<(Vec<EndpointInfo>, u64)> {
++    let api_base = validated_configured_openrouter_api_base().ok()?;
 +    jcode_provider_openrouter::load_endpoints_disk_cache_public_for_namespace(
 +        "openrouter",
 +        model,
-+        &configured_openrouter_api_base(),
++        &api_base,
 +    )
 +}
 +
 +pub(crate) fn load_model_pricing_disk_cache_public(model: &str) -> Option<ModelPricing> {
++    let api_base = validated_configured_openrouter_api_base().ok()?;
 +    jcode_provider_openrouter::load_model_pricing_disk_cache_for_namespace(
 +        "openrouter",
 +        model,
-+        &configured_openrouter_api_base(),
++        &api_base,
 +    )
 +}
 +
  /// Whether the standard OpenRouter public catalog (disk cache) lists a model.
  ///
  /// Returns `None` when no fresh catalog cache exists (unknown), so callers can
-@@ -33,7 +61,7 @@ pub use jcode_provider_openrouter::{
+@@ -33,7 +67,7 @@ pub use jcode_provider_openrouter::{
  /// exclusive), letting the model picker skip fabricated OpenRouter fallback
  /// routes that would 400 with "not a valid model ID" at request time.
  pub fn standard_catalog_lists_model(model_id: &str) -> Option<bool> {
@@ -4245,7 +4610,27 @@ index 785c5419e..df0c9674a 100644
      if cache.models.is_empty() {
          return None;
      }
-@@ -107,6 +135,12 @@ fn autodetected_openai_compatible_profile()
+@@ -58,6 +92,9 @@ pub(crate) fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'stat
+
+ /// Whether OpenRouter/OpenAI-compatible credentials are available.
+ pub fn has_credentials() -> bool {
++    if validated_configured_api_base().is_err() {
++        return false;
++    }
+     if matches!(
+         configured_dynamic_bearer_provider().as_deref(),
+         Some("azure")
+@@ -74,7 +111,8 @@ pub fn has_credentials() -> bool {
+ /// Direct OpenAI-compatible endpoints reuse this transport but must not be
+ /// reported as OpenRouter.
+ pub fn has_openrouter_credentials() -> bool {
+-    provider_features_enabled(&configured_api_base()) && has_credentials()
++    validated_configured_api_base()
++        .is_ok_and(|api_base| provider_features_enabled(&api_base) && has_credentials())
+ }
+
+ /// Resolve the configured API key for the OpenRouter/OpenAI-compatible slot.
+@@ -107,6 +145,12 @@ fn autodetected_openai_compatible_profile()
          return None;
      }
 
@@ -4258,7 +4643,7 @@ index 785c5419e..df0c9674a 100644
      if load_api_key_from_env_or_config(DEFAULT_API_KEY_NAME, DEFAULT_ENV_FILE).is_some() {
          return None;
      }
-@@ -136,22 +170,68 @@ fn autodetected_openai_compatible_profile()
+@@ -136,22 +180,69 @@ fn autodetected_openai_compatible_profile()
      }
  }
 
@@ -4281,17 +4666,18 @@ index 785c5419e..df0c9674a 100644
      })
  }
 
-+/// Whether a named, OpenAI-compatible, or Azure profile currently owns the
-+/// shared OpenRouter runtime slot. Those profiles write their own endpoint to
-+/// `JCODE_OPENROUTER_API_BASE`, so it is not a user override for OpenRouter.
-+fn shared_slot_owned_by_profile() -> bool {
-+    if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
-+        return true;
-+    }
-+    std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
-+        .ok()
-+        .map(|value| value.trim().to_ascii_lowercase())
-+        .is_some_and(|value| !value.is_empty() && value != "openrouter")
++/// Configured OpenRouter API base, rejecting `api.jcode.sh` consistently with 0004.
++pub fn validated_configured_openrouter_api_base() -> anyhow::Result<String> {
++    let api_base = configured_openrouter_api_base();
++    crate::provider_catalog::reject_jcode_managed_endpoint(&api_base)?;
++    Ok(api_base)
++}
++
++/// Configured shared-slot API base, rejecting `api.jcode.sh` consistently with 0004.
++pub fn validated_configured_api_base() -> anyhow::Result<String> {
++    let api_base = configured_api_base();
++    crate::provider_catalog::reject_jcode_managed_endpoint(&api_base)?;
++    Ok(api_base)
 +}
 +
 +fn env_api_base_override() -> Option<String> {
@@ -4336,11 +4722,11 @@ index 785c5419e..df0c9674a 100644
  fn configured_api_key_name() -> String {
      let raw = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
          .ok()
-@@ -207,6 +287,20 @@ fn provider_features_enabled(api_base: &str) -> bool {
+@@ -207,6 +298,20 @@ fn provider_features_enabled(api_base: &str) -> bool {
          ));
      }
      api_base.contains("openrouter.ai")
-+        || (!shared_slot_owned_by_profile()
++        || (!crate::provider_catalog::profile_owns_openrouter_slot()
 +            && configured_api_key_name() == DEFAULT_API_KEY_NAME
 +            && configured_env_file_name() == DEFAULT_ENV_FILE
 +            && configured_dynamic_bearer_provider().is_none()
@@ -4350,7 +4736,7 @@ index 785c5419e..df0c9674a 100644
 +            && !OpenRouterTransportState::runtime_provider_is_direct_compatible(
 +                std::env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
 +            )
-+            && (env_api_base_override().is_some()
++            && (crate::provider_catalog::generic_openrouter_api_base_override().is_some()
 +                || crate::config::config().provider.openrouter_api_base.as_deref()
 +                    .is_some_and(|value| !value.trim().is_empty()))
 +            && api_base == configured_openrouter_api_base())
@@ -4359,10 +4745,10 @@ index 785c5419e..df0c9674a 100644
  fn configured_dynamic_bearer_provider() -> Option<String> {
 diff --git a/crates/jcode-base/src/provider/policy_tests.rs b/crates/jcode-base/src/provider/policy_tests.rs
 new file mode 100644
-index 000000000..190471902
+index 000000000..935a90aed
 --- /dev/null
 +++ b/crates/jcode-base/src/provider/policy_tests.rs
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,648 @@
 +use super::*;
 +use crate::provider::jcode::JcodeProvider;
 +
@@ -4912,6 +5298,104 @@ index 000000000..190471902
 +        assert_eq!(dispatches.load(std::sync::atomic::Ordering::SeqCst), 0);
 +        register_test_external_runtimes();
 +    });
++}
++
++#[test]
++fn policy_named_openrouter_profile_uses_openrouter_family_and_denies_hosted_telemetry() {
++    let openrouter_family =
++        crate::provider_catalog::named_provider_family(crate::config::NamedProviderType::OpenRouter);
++    assert_eq!(openrouter_family, ProviderFamily::OpenRouter);
++    assert_eq!(
++        crate::provider_catalog::named_provider_family(
++            crate::config::NamedProviderType::OpenAiCompatible
++        ),
++        ProviderFamily::OpenAiCompatible
++    );
++    assert_eq!(
++        crate::provider_catalog::named_provider_family(
++            crate::config::NamedProviderType::AnthropicCompatible
++        ),
++        ProviderFamily::Claude
++    );
++
++    // Explicit `allowed_providers = ["openai-compatible"]` must NOT allow a named
++    // `type = "open-router"` profile, and `allowed_providers = ["openrouter"]` must allow it.
++    let compat_only = ProviderFamilyPolicy::parse(&["openai-compatible".to_string()]);
++    assert!(!compat_only.allows_family(openrouter_family));
++    let openrouter_only = ProviderFamilyPolicy::parse(&["openrouter".to_string()]);
++    assert!(openrouter_only.allows_family(openrouter_family));
++
++    // Listing `jcode` in allowed_providers cannot enable hosted routes or telemetry.
++    let hosted = ProviderFamilyPolicy::parse(&["jcode".to_string()]);
++    assert!(!hosted.allows_runtime(&RuntimeKey::JcodeSubscription));
++    assert!(!hosted.allows_api_method(&ModelRouteApiMethod::JcodeSubscription));
++    assert!(!crate::telemetry::is_enabled());
++    assert!(!crate::telemetry::content_sharing_enabled());
++    let telemetry_status = crate::telemetry::status();
++    assert!(!telemetry_status.enabled);
++    assert!(!telemetry_status.content_sharing_enabled);
++    assert!(!crate::telemetry::set_usage_telemetry_enabled(true));
++    assert!(!crate::telemetry::set_content_sharing_enabled(true));
++}
++
++#[test]
++fn openrouter_base_rejects_jcode_managed_gateway_and_deduplicates_slot_ownership() {
++    let _lock = crate::storage::lock_test_env();
++    let home = tempfile::tempdir().unwrap();
++    let prev_home = std::env::var_os("JCODE_HOME");
++    let prev_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
++    let prev_key = std::env::var_os("OPENROUTER_API_KEY");
++    let prev_named = std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
++    let prev_ns = std::env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
++    crate::env::set_var("JCODE_HOME", home.path());
++    crate::env::set_var("OPENROUTER_API_KEY", "sk-test-key");
++    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
++    crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
++    crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
++
++    // openrouter_api_base pointing at api.jcode.sh is rejected.
++    std::fs::write(
++        home.path().join("config.toml"),
++        "[provider]\nopenrouter_api_base = \"https://api.jcode.sh/v1\"\n",
++    )
++    .unwrap();
++    crate::config::invalidate_config_cache();
++    assert!(crate::provider::openrouter::validated_configured_openrouter_api_base().is_err());
++    assert!(crate::provider::openrouter::validated_configured_api_base().is_err());
++    assert!(!crate::provider::openrouter::has_credentials());
++    assert!(!crate::provider::openrouter::has_openrouter_credentials());
++
++    // JCODE_OPENROUTER_API_BASE pointing at api.jcode.sh is also rejected.
++    std::fs::write(home.path().join("config.toml"), "").unwrap();
++    crate::config::invalidate_config_cache();
++    crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://API.JCODE.SH./v1");
++    assert!(crate::provider::openrouter::validated_configured_openrouter_api_base().is_err());
++    assert!(!crate::provider::openrouter::has_credentials());
++
++    // Named profile owning the shared slot is recognized by the single canonical helper.
++    crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://proxy.example/api/v1");
++    assert!(!crate::provider_catalog::profile_owns_openrouter_slot());
++    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "custom-profile");
++    assert!(crate::provider_catalog::profile_owns_openrouter_slot());
++    assert_eq!(
++        crate::provider_catalog::generic_openrouter_api_base_override(),
++        None
++    );
++
++    for (name, prev) in [
++        ("JCODE_HOME", prev_home),
++        ("JCODE_OPENROUTER_API_BASE", prev_base),
++        ("OPENROUTER_API_KEY", prev_key),
++        ("JCODE_NAMED_PROVIDER_PROFILE", prev_named),
++        ("JCODE_OPENROUTER_CACHE_NAMESPACE", prev_ns),
++    ] {
++        if let Some(v) = prev {
++            crate::env::set_var(name, v);
++        } else {
++            crate::env::remove_var(name);
++        }
++    }
++    crate::config::invalidate_config_cache();
 +}
 diff --git a/crates/jcode-base/src/provider/pricing.rs b/crates/jcode-base/src/provider/pricing.rs
 index 5686182db..fe843adec 100644
@@ -6072,10 +6556,59 @@ index c1550356b..a32570062 100644
                      &[],
                      &[],
 diff --git a/crates/jcode-base/src/provider_catalog.rs b/crates/jcode-base/src/provider_catalog.rs
-index 5247590b0..e2a99e719 100644
+index 5247590b0..fbe6f1fd6 100644
 --- a/crates/jcode-base/src/provider_catalog.rs
 +++ b/crates/jcode-base/src/provider_catalog.rs
-@@ -11,40 +11,42 @@ pub fn hosted_provider_allowed() -> bool {
+@@ -6,45 +6,91 @@ pub use jcode_provider_env::{
+ pub use jcode_provider_metadata::*;
+ use std::collections::{HashMap, HashSet};
+
++/// Whether an API base URL targets jcode's managed hosted gateway (`api.jcode.sh`).
++pub fn is_jcode_managed_endpoint(api_base: &str) -> bool {
++    let bytes = api_base.as_bytes();
++    if bytes.is_ascii()
++        && !bytes.contains(&b'%')
++        && !bytes
++            .windows(5)
++            .any(|part| part.eq_ignore_ascii_case(b"jcode"))
++    {
++        return false;
++    }
++    url::Url::parse(api_base).ok().is_some_and(|url| {
++        url.host_str().is_some_and(|host| {
++            host.trim_end_matches('.')
++                .eq_ignore_ascii_case("api.jcode.sh")
++        })
++    })
++}
++
++/// Reject endpoints targeting jcode's managed hosted gateway (`api.jcode.sh`).
++pub fn reject_jcode_managed_endpoint(api_base: &str) -> anyhow::Result<()> {
++    if is_jcode_managed_endpoint(api_base) {
++        anyhow::bail!("jcode subscription is disabled in this build");
++    }
++    Ok(())
++}
++
++/// Canonical `ProviderFamily` for a configured named provider profile.
++pub fn named_provider_family(
++    provider_type: crate::config::NamedProviderType,
++) -> jcode_provider_core::ProviderFamily {
++    match provider_type {
++        crate::config::NamedProviderType::AnthropicCompatible => {
++            jcode_provider_core::ProviderFamily::Claude
++        }
++        crate::config::NamedProviderType::OpenRouter => {
++            jcode_provider_core::ProviderFamily::OpenRouter
++        }
++        crate::config::NamedProviderType::OpenAiCompatible => {
++            jcode_provider_core::ProviderFamily::OpenAiCompatible
++        }
++    }
++}
++
+ /// Hosted Jcode provider routing is disabled in this build.
+ pub fn hosted_provider_allowed() -> bool {
      false
  }
 
@@ -6129,7 +6662,7 @@ index 5247590b0..e2a99e719 100644
  }
 
  #[cfg(test)]
-@@ -54,6 +56,10 @@ mod gate_hosted_tests {
+@@ -54,6 +100,10 @@ mod gate_hosted_tests {
      #[test]
      fn gate_hosted_policy_constructor_denies_unset_and_empty() {
          assert!(!hosted_provider_allowed());
@@ -6140,7 +6673,7 @@ index 5247590b0..e2a99e719 100644
      }
  }
 
-@@ -753,6 +759,62 @@ fn conifer_context_limit(model: &str) -> Option<usize> {
+@@ -753,6 +803,75 @@ fn conifer_context_limit(model: &str) -> Option<usize> {
      })
  }
 
@@ -6152,9 +6685,22 @@ index 5247590b0..e2a99e719 100644
 +static PROFILE_ENDPOINT_PROVENANCE: std::sync::Mutex<Option<ProfileEndpointProvenance>> =
 +    std::sync::Mutex::new(None);
 +
-+fn profile_owns_openrouter_slot() -> bool {
-+    std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").ok()
-+        .is_some_and(|namespace| !namespace.trim().is_empty() && !namespace.trim().eq_ignore_ascii_case("openrouter"))
++/// Whether a named, OpenAI-compatible, or Azure profile currently owns the
++/// shared OpenRouter runtime slot. Those profiles write their own endpoint to
++/// `JCODE_OPENROUTER_API_BASE`, so it is not a user override for OpenRouter.
++pub fn profile_owns_openrouter_slot() -> bool {
++    if std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
++        .ok()
++        .is_some_and(|value| !value.trim().is_empty())
++    {
++        return true;
++    }
++    std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
++        .ok()
++        .is_some_and(|namespace| {
++            let trimmed = namespace.trim();
++            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("openrouter")
++        })
 +}
 +
 +/// Explicit generic OpenRouter endpoint, independent of any active profile.
@@ -6203,7 +6749,7 @@ index 5247590b0..e2a99e719 100644
  pub fn apply_openai_compatible_profile_env(profile: Option<OpenAiCompatibleProfile>) {
      apply_openai_compatible_profile_env_impl(profile, true);
  }
-@@ -793,6 +855,13 @@ fn apply_openai_compatible_profile_env_impl(
+@@ -793,6 +912,13 @@ fn apply_openai_compatible_profile_env_impl(
      if respect_named_profile_lock && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
          return;
      }
@@ -6217,7 +6763,7 @@ index 5247590b0..e2a99e719 100644
 
      let vars = [
          "JCODE_OPENROUTER_API_BASE",
-@@ -822,6 +891,7 @@ fn apply_openai_compatible_profile_env_impl(
+@@ -822,6 +948,7 @@ fn apply_openai_compatible_profile_env_impl(
      if let Some(profile) = profile {
          let resolved = resolve_openai_compatible_profile(profile);
          crate::env::set_var("JCODE_OPENROUTER_API_BASE", &resolved.api_base);
@@ -6225,7 +6771,7 @@ index 5247590b0..e2a99e719 100644
          crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", &resolved.api_key_env);
          crate::env::set_var("JCODE_OPENROUTER_ENV_FILE", &resolved.env_file);
          crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", &resolved.id);
-@@ -839,6 +909,8 @@ fn apply_openai_compatible_profile_env_impl(
+@@ -839,6 +966,8 @@ fn apply_openai_compatible_profile_env_impl(
              crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
              crate::env::set_var("JCODE_OPENROUTER_TRANSPORT_STATE", "direct-no-auth");
          }
@@ -6234,7 +6780,7 @@ index 5247590b0..e2a99e719 100644
      }
  }
 
-@@ -999,7 +1071,9 @@ pub fn apply_named_provider_profile_env_from_config(
+@@ -999,7 +1128,9 @@ pub fn apply_named_provider_profile_env_from_config(
      crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
      crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
      apply_openai_compatible_profile_env(None);
@@ -6244,7 +6790,7 @@ index 5247590b0..e2a99e719 100644
      crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", profile_name);
      crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", profile_name);
      let provider_is_openrouter = matches!(
-@@ -1015,12 +1089,7 @@ pub fn apply_named_provider_profile_env_from_config(
+@@ -1015,12 +1146,7 @@ pub fn apply_named_provider_profile_env_from_config(
      );
      crate::env::set_var(
          "JCODE_OPENROUTER_MODEL_CATALOG",
@@ -7079,7 +7625,7 @@ index 53de45b07..50abd7cf4 100644
              .send()
      );
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index dd3d67f70..868c2aae1 100644
+index c790d81b4..0c48bc807 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
 @@ -534,8 +534,10 @@ pub struct NamedProviderConfig {
@@ -7104,7 +7650,7 @@ index dd3d67f70..868c2aae1 100644
              allow_provider_pinning: false,
              models: Vec::new(),
              extra_body: None,
-@@ -1256,6 +1258,12 @@ pub struct ProviderConfig {
+@@ -1217,6 +1219,12 @@ pub struct ProviderConfig {
      pub default_model: Option<String>,
      /// Default provider to use (claude|openai|copilot|openrouter)
      pub default_provider: Option<String>,
@@ -7117,7 +7663,7 @@ index dd3d67f70..868c2aae1 100644
      /// Reasoning effort for OpenAI Responses API (none|minimal|low|medium|high|xhigh|max)
      pub openai_reasoning_effort: Option<String>,
      /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
-@@ -1306,10 +1314,12 @@ pub struct ProviderConfig {
+@@ -1267,10 +1275,12 @@ pub struct ProviderConfig {
      /// alias) overrides this value. Config values are never exported to env.
      pub gemini_project: Option<String>,
      /// When set (non-empty), /model only lists routes from these providers.
@@ -7133,7 +7679,7 @@ index dd3d67f70..868c2aae1 100644
      pub model_picker_providers: Option<Vec<String>>,
      /// Max seconds to wait for streaming data before timing out a request with
      /// no data received. Base budget only: high reasoning efforts scale it up
-@@ -1335,6 +1345,8 @@ impl Default for ProviderConfig {
+@@ -1296,6 +1306,8 @@ impl Default for ProviderConfig {
          Self {
              default_model: None,
              default_provider: None,
@@ -7142,7 +7688,7 @@ index dd3d67f70..868c2aae1 100644
              openai_reasoning_effort: Some("low".to_string()),
              anthropic_reasoning_effort: Some("low".to_string()),
              anthropic_cache_ttl_1h: true,
-@@ -1650,3 +1662,47 @@ mod exhausted_usage_failover_tests {
+@@ -1611,3 +1623,47 @@ mod exhausted_usage_failover_tests {
          );
      }
  }
@@ -8419,7 +8965,7 @@ index 655ee54da..717711354 100644
          // Loopback base is not the pinned official base, so it must not use the native route.
          let path = path_rx
 diff --git a/crates/jcode-provider-openrouter-runtime/src/lib.rs b/crates/jcode-provider-openrouter-runtime/src/lib.rs
-index ab02acd09..b6d093450 100644
+index ab02acd09..1c46f6d71 100644
 --- a/crates/jcode-provider-openrouter-runtime/src/lib.rs
 +++ b/crates/jcode-provider-openrouter-runtime/src/lib.rs
 @@ -30,17 +30,16 @@ use jcode_base::provider_catalog::{
@@ -8445,7 +8991,7 @@ index ab02acd09..b6d093450 100644
  };
  use models_catalog_parse::parse_openai_compatible_models_response;
  use reqwest::Client;
-@@ -63,7 +62,8 @@ use request_headers::*;
+@@ -63,30 +62,15 @@ use request_headers::*;
  /// Base delay for exponential backoff (in milliseconds)
  const RETRY_BASE_DELAY_MS: u64 = 1000;
 
@@ -8455,7 +9001,31 @@ index ab02acd09..b6d093450 100644
  const DEFAULT_API_BASE: &str = "https://openrouter.ai/api/v1";
  const DEFAULT_API_KEY_NAME: &str = "OPENROUTER_API_KEY";
  const DEFAULT_ENV_FILE: &str = "openrouter.env";
-@@ -159,6 +159,11 @@ fn autodetected_openai_compatible_profile()
+ const OPENROUTER_TRANSPORT_STATE_ENV: &str = "JCODE_OPENROUTER_TRANSPORT_STATE";
+
+ fn reject_jcode_managed_endpoint(api_base: &str) -> Result<()> {
+-    // ASCII endpoints without this hostname or escapes need no allocating URL
+-    // parse. Unicode and escapes may normalize to the managed hostname.
+-    let bytes = api_base.as_bytes();
+-    if bytes.is_ascii()
+-        && !bytes.contains(&b'%')
+-        && !bytes.windows(5).any(|part| part.eq_ignore_ascii_case(b"jcode"))
+-    {
+-        return Ok(());
+-    }
+-    if reqwest::Url::parse(api_base).ok().is_some_and(|url| {
+-        url.host_str().is_some_and(|host| {
+-            host.trim_end_matches('.').eq_ignore_ascii_case("api.jcode.sh")
+-        })
+-    }) {
+-        anyhow::bail!("jcode subscription is disabled in this build");
+-    }
+-    Ok(())
++    jcode_base::provider_catalog::reject_jcode_managed_endpoint(api_base)
+ }
+
+ fn reject_jcode_model_spec(model: &str) -> Result<()> {
+@@ -159,6 +143,11 @@ fn autodetected_openai_compatible_profile()
      if explicit_openrouter_runtime_configured() {
          return None;
      }
@@ -8467,7 +9037,7 @@ index ab02acd09..b6d093450 100644
 
      if load_api_key_from_env_or_config(DEFAULT_API_KEY_NAME, DEFAULT_ENV_FILE).is_some() {
          return None;
-@@ -190,19 +195,7 @@ fn autodetected_openai_compatible_profile()
+@@ -190,19 +179,7 @@ fn autodetected_openai_compatible_profile()
  }
 
  fn configured_api_base() -> String {
@@ -8488,7 +9058,7 @@ index ab02acd09..b6d093450 100644
  }
 
  fn configured_api_key_name() -> String {
-@@ -278,7 +271,35 @@ fn provider_features_enabled(api_base: &str) -> bool {
+@@ -278,7 +255,35 @@ fn provider_features_enabled(api_base: &str) -> bool {
              raw
          ));
      }
@@ -8525,7 +9095,7 @@ index ab02acd09..b6d093450 100644
  }
 
  fn model_catalog_enabled() -> bool {
-@@ -651,6 +672,11 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+@@ -651,6 +656,11 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
      profile: jcode_base::provider_catalog::OpenAiCompatibleProfile,
      context: &'static str,
  ) -> bool {
@@ -8537,7 +9107,7 @@ index ab02acd09..b6d093450 100644
      let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
      if reject_jcode_managed_endpoint(&resolved.api_base).is_err() {
          return false;
-@@ -695,7 +721,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+@@ -695,7 +705,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
              api_base,
              auth,
              models_cache,
@@ -8546,7 +9116,7 @@ index ab02acd09..b6d093450 100644
          )
          .await;
          let succeeded = result.is_ok();
-@@ -742,21 +768,29 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
+@@ -742,21 +752,29 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
  /// picker reads the standard catalog from the `openrouter` disk-cache namespace
  /// via `configured_standard_openrouter_profile_routes`; this populates it.
  pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str) -> bool {
@@ -8586,7 +9156,7 @@ index ab02acd09..b6d093450 100644
      // Only refresh when the cached standard catalog is missing or stale. A
      // present-but-stale cache is the common upgrade case: a user who first ran
      // an older build (before a model like `openrouter/owl-alpha` existed) has a
-@@ -767,6 +801,8 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -767,6 +785,8 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
          .zip(jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace))
          .map(|(now, cache)| {
              !cache.models.is_empty()
@@ -8595,7 +9165,7 @@ index ab02acd09..b6d093450 100644
                  && now.saturating_sub(cache.cached_at) < STANDARD_OPENROUTER_CATALOG_TTL_SECS
          })
          .unwrap_or(false);
-@@ -778,11 +814,6 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -778,11 +798,6 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
          return false;
      }
 
@@ -8607,7 +9177,7 @@ index ab02acd09..b6d093450 100644
      let Ok(handle) = tokio::runtime::Handle::try_current() else {
          finish_profile_catalog_refresh(namespace);
          return false;
-@@ -803,7 +834,7 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
+@@ -803,7 +818,7 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
              api_base,
              auth,
              models_cache,
@@ -8616,7 +9186,7 @@ index ab02acd09..b6d093450 100644
          )
          .await;
          let succeeded = result.is_ok();
-@@ -846,6 +877,11 @@ pub struct OpenRouterProvider {
+@@ -846,6 +861,11 @@ pub struct OpenRouterProvider {
      reasoning_effort: Arc<RwLock<Option<String>>>,
      api_base: String,
      auth: AuthResolver,
@@ -8628,7 +9198,7 @@ index ab02acd09..b6d093450 100644
      supports_provider_features: bool,
      supports_model_catalog: bool,
      profile_id: Option<String>,
-@@ -1268,6 +1304,9 @@ impl OpenRouterProvider {
+@@ -1268,6 +1288,9 @@ impl OpenRouterProvider {
      /// after a runtime `/model` switch to a different OpenAI-compatible profile
      /// (e.g. NVIDIA NIM) even though `name()` is fixed at `"openrouter"`.
      pub fn runtime_display_name(&self) -> String {
@@ -8638,7 +9208,7 @@ index ab02acd09..b6d093450 100644
          if self.is_jcode_subscription_runtime() {
              return jcode_base::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string();
          }
-@@ -1477,18 +1516,20 @@ impl OpenRouterProvider {
+@@ -1477,18 +1500,20 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(model)),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -8664,7 +9234,7 @@ index ab02acd09..b6d093450 100644
              profile_id: Some(profile_name.to_string()),
              builtin_azure: false,
              reasoning_effort_support: profile.supports_reasoning_effort,
-@@ -1651,18 +1692,33 @@ impl OpenRouterProvider {
+@@ -1651,18 +1676,33 @@ impl OpenRouterProvider {
              auth_start.elapsed().as_millis(),
              auth_start.duration_since(new_start).as_millis()
          ));
@@ -8701,7 +9271,7 @@ index ab02acd09..b6d093450 100644
              });
          let builtin_azure = profile_id.as_deref() == Some("azure-openai")
              && configured_api_key_name() == jcode_base::auth::azure::API_KEY_ENV
-@@ -1694,6 +1750,9 @@ impl OpenRouterProvider {
+@@ -1694,6 +1734,9 @@ impl OpenRouterProvider {
          {
              jcode_base::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", &profile.id);
          }
@@ -8711,7 +9281,7 @@ index ab02acd09..b6d093450 100644
 
          let model = std::env::var("JCODE_OPENROUTER_MODEL")
              .ok()
-@@ -1745,8 +1804,11 @@ impl OpenRouterProvider {
+@@ -1745,8 +1788,11 @@ impl OpenRouterProvider {
              } else {
                  Self::initial_reasoning_effort(None, profile_id.as_deref())
              })),
@@ -8723,7 +9293,7 @@ index ab02acd09..b6d093450 100644
              supports_provider_features,
              supports_model_catalog,
              profile_id,
-@@ -1796,12 +1858,15 @@ impl OpenRouterProvider {
+@@ -1796,12 +1842,15 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(model.to_string())),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -8739,7 +9309,7 @@ index ab02acd09..b6d093450 100644
              supports_provider_features: false,
              // The official CLI discovers releases through GET /v1/models.
              // Static models remain only an offline/pre-discovery fallback.
-@@ -1828,18 +1893,16 @@ impl OpenRouterProvider {
+@@ -1828,18 +1877,16 @@ impl OpenRouterProvider {
      }
 
      pub fn new_openrouter_api_key_runtime() -> Result<Self> {
@@ -8765,7 +9335,7 @@ index ab02acd09..b6d093450 100644
              Ok(ProviderAuth::AuthorizationBearer {
                  token: api_key,
                  label: DEFAULT_API_KEY_NAME.to_string(),
-@@ -1851,8 +1914,11 @@ impl OpenRouterProvider {
+@@ -1851,8 +1898,11 @@ impl OpenRouterProvider {
              client: jcode_provider_core::shared_http_client(),
              model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
              reasoning_effort: Arc::new(RwLock::new(None)),
@@ -8778,7 +9348,7 @@ index ab02acd09..b6d093450 100644
              supports_provider_features: true,
              supports_model_catalog: true,
              profile_id: None,
-@@ -1918,21 +1984,11 @@ impl OpenRouterProvider {
+@@ -1918,21 +1968,11 @@ impl OpenRouterProvider {
          &self,
          cache_entry: &jcode_provider_openrouter::DiskCache,
      ) -> bool {
@@ -8802,7 +9372,7 @@ index ab02acd09..b6d093450 100644
      }
 
      fn begin_background_model_catalog_refresh(&self) -> bool {
-@@ -2054,6 +2110,9 @@ impl OpenRouterProvider {
+@@ -2054,6 +2094,9 @@ impl OpenRouterProvider {
          let model_name = model.to_string();
          let refresh_state = Arc::clone(&self.endpoint_refresh);
          let endpoints_cache = Arc::clone(&self.endpoints_cache);
@@ -8812,7 +9382,7 @@ index ab02acd09..b6d093450 100644
          let previous_fingerprint = self.cached_endpoints_fingerprint(model);
 
          handle.spawn(async move {
-@@ -2063,6 +2122,9 @@ impl OpenRouterProvider {
+@@ -2063,6 +2106,9 @@ impl OpenRouterProvider {
                  reasoning_effort: Arc::new(RwLock::new(None)),
                  api_base,
                  auth,
@@ -8822,7 +9392,7 @@ index ab02acd09..b6d093450 100644
                  supports_provider_features: true,
                  supports_model_catalog: true,
                  profile_id: None,
-@@ -2146,9 +2208,9 @@ impl OpenRouterProvider {
+@@ -2146,9 +2192,9 @@ impl OpenRouterProvider {
          let models_cache = Arc::clone(&self.models_cache);
          let refresh_state = Arc::clone(&self.model_catalog_refresh);
          let previous_fingerprint = self.cached_model_catalog_fingerprint();
@@ -8834,7 +9404,7 @@ index ab02acd09..b6d093450 100644
                  Ok(models) => {
                      let updated = models_fingerprint(&models) != previous_fingerprint;
                      if updated {
-@@ -2273,7 +2335,7 @@ impl OpenRouterProvider {
+@@ -2273,7 +2319,7 @@ impl OpenRouterProvider {
          }
 
          let ranked = {
@@ -8843,7 +9413,7 @@ index ab02acd09..b6d093450 100644
                  let cache = self.endpoints_cache.try_read().ok()?;
                  cache.get(model).map(|(_, eps)| eps.clone())
              });
-@@ -2356,7 +2418,7 @@ impl OpenRouterProvider {
+@@ -2356,7 +2402,7 @@ impl OpenRouterProvider {
          }
 
          // Fall back to ranked endpoint data
@@ -8852,7 +9422,7 @@ index ab02acd09..b6d093450 100644
              self.endpoints_cache
                  .try_read()
                  .ok()?
-@@ -2387,7 +2449,7 @@ impl OpenRouterProvider {
+@@ -2387,7 +2433,7 @@ impl OpenRouterProvider {
 
          let mut providers: Vec<String> = Vec::new();
 
@@ -8861,7 +9431,7 @@ index ab02acd09..b6d093450 100644
              providers.extend(endpoints.into_iter().map(|e| e.provider_name));
          } else if let Ok(cache) = self.endpoints_cache.try_read()
              && let Some((_, endpoints)) = cache.get(model)
-@@ -2403,7 +2465,7 @@ impl OpenRouterProvider {
+@@ -2403,7 +2449,7 @@ impl OpenRouterProvider {
                  false,
              );
              providers = known_providers();
@@ -8870,7 +9440,7 @@ index ab02acd09..b6d093450 100644
              self.maybe_schedule_endpoint_refresh(
                  model,
                  Some(age),
-@@ -2424,8 +2486,8 @@ impl OpenRouterProvider {
+@@ -2424,8 +2470,8 @@ impl OpenRouterProvider {
          }
 
          // Try endpoints disk cache first (has pricing, uptime, cache info)
@@ -8881,7 +9451,7 @@ index ab02acd09..b6d093450 100644
                  self.maybe_schedule_endpoint_refresh(
                      model,
                      Some(age),
-@@ -2493,7 +2555,7 @@ impl OpenRouterProvider {
+@@ -2493,7 +2539,7 @@ impl OpenRouterProvider {
      }
 
      fn cached_endpoints_fingerprint(&self, model: &str) -> String {
@@ -8890,7 +9460,7 @@ index ab02acd09..b6d093450 100644
              return endpoints_fingerprint(&endpoints);
          }
          if let Ok(cache) = self.endpoints_cache.try_read()
-@@ -2659,7 +2721,7 @@ impl OpenRouterProvider {
+@@ -2659,7 +2705,7 @@ impl OpenRouterProvider {
              self.api_base.clone(),
              (self.auth)()?,
              Arc::clone(&self.models_cache),
@@ -8899,7 +9469,7 @@ index ab02acd09..b6d093450 100644
          )
          .await
      }
-@@ -2676,7 +2738,7 @@ impl OpenRouterProvider {
+@@ -2676,7 +2722,7 @@ impl OpenRouterProvider {
              self.api_base.clone(),
              (self.auth)()?,
              Arc::clone(&self.models_cache),
@@ -8908,7 +9478,7 @@ index ab02acd09..b6d093450 100644
          )
          .await
      }
-@@ -2705,7 +2767,7 @@ impl OpenRouterProvider {
+@@ -2705,7 +2751,7 @@ impl OpenRouterProvider {
          }
 
          // Check disk cache
@@ -8917,7 +9487,7 @@ index ab02acd09..b6d093450 100644
              let mut cache = self.endpoints_cache.write().await;
              cache.insert(model.to_string(), (now, endpoints.clone()));
              return Ok(endpoints);
-@@ -2744,7 +2806,7 @@ impl OpenRouterProvider {
+@@ -2744,7 +2790,7 @@ impl OpenRouterProvider {
          let endpoints = resp.data.endpoints;
 
          // Save to disk cache
@@ -8926,7 +9496,7 @@ index ab02acd09..b6d093450 100644
 
          // Update in-memory cache
          {
-@@ -2797,7 +2859,7 @@ impl OpenRouterProvider {
+@@ -2797,7 +2843,7 @@ impl OpenRouterProvider {
              .context("Failed to parse endpoints response")?;
 
          let endpoints = resp.data.endpoints;
@@ -8935,7 +9505,7 @@ index ab02acd09..b6d093450 100644
 
          let mut cache = self.endpoints_cache.write().await;
          cache.insert(model.to_string(), (now, endpoints.clone()));
-@@ -2875,7 +2937,7 @@ impl OpenRouterProvider {
+@@ -2875,7 +2921,7 @@ impl OpenRouterProvider {
          }
 
          // Check per-provider endpoint data (any provider supporting cache is enough)
@@ -10173,86 +10743,6 @@ index 3aca613ba..263c95714 100644
  }
 
  #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-diff --git a/crates/jcode-telemetry-core/src/lib.rs b/crates/jcode-telemetry-core/src/lib.rs
-index 11b8c7bd9..0ed34cfb2 100644
---- a/crates/jcode-telemetry-core/src/lib.rs
-+++ b/crates/jcode-telemetry-core/src/lib.rs
-@@ -2938,4 +2938,75 @@ mod policy_sync_tests {
-         assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
-     }
-
-+    #[test]
-+    fn policy_sync_explicit_hosted_allow_still_denies_hosted_and_telemetry() {
-+        use jcode_provider_core::{ModelRouteApiMethod, ProviderFamilyPolicy, RuntimeKey};
-+
-+        if run_in_isolated_test_process(
-+            "policy_sync_tests::policy_sync_explicit_hosted_allow_still_denies_hosted_and_telemetry",
-+        ) {
-+            return;
-+        }
-+        let home = storage::jcode_dir().expect("isolated jcode home");
-+
-+        let hosted = ProviderFamilyPolicy::parse(&["jcode".to_string()]);
-+        assert!(!hosted.allows_runtime(&RuntimeKey::JcodeSubscription));
-+        assert!(!hosted.allows_api_method(&ModelRouteApiMethod::JcodeSubscription));
-+
-+        let direct = ProviderFamilyPolicy::default();
-+        for runtime in [
-+            RuntimeKey::ClaudeOAuth,
-+            RuntimeKey::AnthropicApiKey,
-+            RuntimeKey::OpenAIOAuth,
-+            RuntimeKey::OpenAIApiKey,
-+        ] {
-+            assert!(direct.allows_runtime(&runtime), "{}", runtime.stable_id());
-+        }
-+        for method in [
-+            ModelRouteApiMethod::ClaudeOAuth,
-+            ModelRouteApiMethod::AnthropicApiKey,
-+            ModelRouteApiMethod::OpenAIOAuth,
-+            ModelRouteApiMethod::OpenAIApiKey,
-+        ] {
-+            assert!(direct.allows_api_method(&method), "{method:?}");
-+        }
-+
-+        // Listing hosted cannot enable its route or bypass telemetry guards.
-+        force_test_telemetry_off(true);
-+        assert!(set_usage_telemetry_enabled(false));
-+        force_test_telemetry_off(false);
-+        assert!(!is_enabled());
-+        assert!(!set_content_sharing_enabled(true));
-+        assert!(!TelemetryCategory::Content.enabled());
-+        assert!(!TelemetryCategory::Usage.enabled());
-+        assert!(!TelemetryCategory::Cost.enabled());
-+        assert!(telemetry_upload_endpoint().is_none());
-+        assert!(transcript_endpoint().is_none());
-+        assert_eq!(status().telemetry_id, None);
-+
-+        record_provider_usage(
-+            Some("denied-hosted-session"),
-+            "hosted",
-+            "test-model",
-+            UsageSource::Agent,
-+            ProviderUsage {
-+                input_tokens: 10,
-+                output_tokens: 5,
-+                ..Default::default()
-+            },
-+        );
-+        assert!(!record_transcript(
-+            "hosted",
-+            "test-model",
-+            SessionEndReason::NormalExit,
-+            serde_json::json!([{"role": "user", "content": "locally queued"}]),
-+        ));
-+        flush_pending(Duration::from_millis(10));
-+
-+        let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
-+        assert!(emitted.is_empty());
-+        assert_eq!(status().telemetry_id, None);
-+        assert!(!home.join("telemetry_id").exists());
-+        assert!(!home.join("telemetry_usage_outbox").exists());
-+    }
- }
 diff --git a/crates/jcode-tui/src/tui/app.rs b/crates/jcode-tui/src/tui/app.rs
 index 425cfcecb..ded7f983d 100644
 --- a/crates/jcode-tui/src/tui/app.rs
@@ -10876,7 +11366,7 @@ index d4b959a9c..5ecfb9fb8 100644
 +    crate::config::invalidate_config_cache();
 +}
 diff --git a/crates/jcode-tui/src/tui/app/model_context.rs b/crates/jcode-tui/src/tui/app/model_context.rs
-index d1459de48..1db6ccd44 100644
+index 1c0e11251..15afe53b1 100644
 --- a/crates/jcode-tui/src/tui/app/model_context.rs
 +++ b/crates/jcode-tui/src/tui/app/model_context.rs
 @@ -645,7 +645,7 @@ impl App {

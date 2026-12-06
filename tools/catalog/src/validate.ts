@@ -87,14 +87,18 @@ function fileHash(path: string): string | null {
   return existsSync(path) ? createHash("sha256").update(readFileSync(path)).digest("hex") : null;
 }
 
-export async function validationIdentity(root: string, name: string, base: string): Promise<string> {
-  const closure = await dependencyOrder(root, name);
-  const rustc = await withIsolatedEnv(async env => {
+async function rustcVersion(root: string): Promise<string> {
+  return await withIsolatedEnv(async env => {
     const result = Bun.spawnSync(["rustc", "-Vv"], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
     if (result.exitCode !== 0) throw new Error(`rustc -Vv failed: ${result.stderr.toString().trim()}`);
     return result.stdout.toString().trim();
   });
-  const identity = { schema: 3, base, patches: closure.map(patch => [patch.name, fileHash(patch.path)]), rustc, exclusions: fileHash(exclusionsPath(root, base)), nextest: NEXTEST_VERSION, config: fileHash(join(root, "nextest.toml")) };
+}
+
+export async function validationIdentity(root: string, name: string, base: string, rustc?: string): Promise<string> {
+  const closure = await dependencyOrder(root, name);
+  const resolvedRustc = rustc ?? await rustcVersion(root);
+  const identity = { schema: 3, base, patches: closure.map(patch => [patch.name, fileHash(patch.path)]), rustc: resolvedRustc, exclusions: fileHash(exclusionsPath(root, base)), nextest: NEXTEST_VERSION, config: fileHash(join(root, "nextest.toml")) };
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
@@ -124,12 +128,14 @@ export async function testAll(root: string, options: { only?: string[]; force?: 
     await mkdir(directory, { recursive: true });
     const path = join(directory, "results.json"), results = await loadResults(path);
     const save = () => atomicWrite(path, `${JSON.stringify(results, null, 2)}\n`);
-    const fingerprints = new Map(await Promise.all(catalog.map(async patch => [patch.name, await validationIdentity(root, patch.name, base)] as const)));
+    const initialRustc = await rustcVersion(root);
+    const fingerprints = new Map(await Promise.all(catalog.map(async patch => [patch.name, await validationIdentity(root, patch.name, base, initialRustc)] as const)));
     const current = async () => {
       if (resolveBase(root) !== base) return false;
       const now = await discoverPatches(root);
       if (now.length !== catalog.length || now.some((patch, i) => patch.name !== catalog[i]?.name)) return false;
-      for (const patch of now) if (await validationIdentity(root, patch.name, base) !== fingerprints.get(patch.name)) return false;
+      const currentRustc = await rustcVersion(root);
+      for (const patch of now) if (await validationIdentity(root, patch.name, base, currentRustc) !== fingerprints.get(patch.name)) return false;
       return true;
     };
     if (!options.only?.length) {

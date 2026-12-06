@@ -110,7 +110,10 @@ export async function runAcceptance(scenario: Scenario, workspace: string, basel
     rejectSymlinks(target);
     for (const arg of scenario.accept.slice(1)) {
       const path = resolve(target, arg), rel = relative(target, path).split(sep).join("/");
-      if (rel && !rel.startsWith("../") && Object.hasOwn(baseline, rel)) copyFileSync(join(scenario.fixture, rel), path);
+      if (rel && !rel.startsWith("../") && Object.hasOwn(baseline, rel)) {
+        rmSync(path, { recursive: true, force: true });
+        copyFileSync(join(scenario.fixture, rel), path);
+      }
     }
     const result = await runBlindCommand({ workspace: target, argv: scenario.accept, timeoutMs, copyWorkspace: true });
     return { ...result, status: result.timedOut ? "timeout" : result.exitCode === 0 ? "pass" : "fail", command: scenario.accept };
@@ -133,7 +136,7 @@ export async function runCoordinatorLoop(client: Pick<JcodeClient, "run" | "canc
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); termination = "coordinator-error"; }
     finally { elapsed += Date.now() - started; }
     try { checks.push(await accept()); }
-    catch (cause) { checks.push({ status: "error", error: cause instanceof Error ? cause.message : String(cause) }); error ??= "independent acceptance failed to run"; termination = "acceptance-error"; }
+    catch (cause) { checks.push({ status: "error", error: cause instanceof Error ? cause.message : String(cause) }); if (!error) { error = "independent acceptance failed to run"; termination = "acceptance-error"; } }
     if (error) break;
     if (checks.at(-1)?.status === "pass") { termination = "accepted"; break; }
     if (checks.at(-1)?.status === "error") { error = "independent acceptance failed to run"; termination = "acceptance-error"; break; }
@@ -213,7 +216,7 @@ export async function collectFinalEvidence(live: EvidenceBundle, jcodeHome: stri
 }
 
 export async function runScenario(args: RunArguments, scenario: Scenario, shared: EvaluationSettings, names: string[]): Promise<ScenarioOutcome> {
-  const settings = mergeSettings(shared, scenario.settings); validateWorkerOverrides(settings, names); validateScenarioInstrumentation(scenario, names);
+  const settings = mergeSettings(shared, scenario.settings);
   const buildProvenance: unknown = args.buildProvenance ? JSON.parse(readFileSync(args.buildProvenance, "utf8")) : null;
   const staging = mkdtempSync(join(realpathSync("/var/tmp"), "jcode-eval-"));
   const sdkHome = mkdtempSync(join(realpathSync("/tmp"), "jcode-sdk-"));
@@ -238,7 +241,12 @@ export async function runScenario(args: RunArguments, scenario: Scenario, shared
     broker = await startPluginBroker(args.plugins, sdkHome, bin, workspace, toolPath);
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, { PATH: "/usr/bin:/bin", HOME: sdkHome, LANG: "C.UTF-8" });
-    client = await JcodeClient.launch({ binary: runtime.binary, jcodeHome: sdkHome, inheritLogins: false, startupTimeoutMs: 30000, requestTimeoutMs: 30000, env: { JCODE_ACCEPTANCE_API_KEY: settings.apiKey, JCODE_SWARM_ENABLED: "true", JCODE_SWARM_MODEL: `worker_acceptance:${settings.modelFor("swarm")}`, JCODE_SWARM_SPAWN_MODE: "headless" } });
+    try {
+      client = await JcodeClient.launch({ binary: runtime.binary, jcodeHome: sdkHome, inheritLogins: false, startupTimeoutMs: 30000, requestTimeoutMs: 30000, env: { JCODE_ACCEPTANCE_API_KEY: settings.apiKey, JCODE_SWARM_ENABLED: "true", JCODE_SWARM_MODEL: `worker_acceptance:${settings.modelFor("swarm")}`, JCODE_SWARM_SPAWN_MODE: "headless" } });
+    } finally {
+      for (const key of Object.keys(process.env)) delete process.env[key];
+      Object.assign(process.env, originalEnv);
+    }
     try {
       const coordinator = await client.createSession({ workingDir: workspace });
       coordinatorId = coordinator.session_id;

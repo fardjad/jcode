@@ -5,6 +5,14 @@ import type { EvidenceBundle, SessionEvidence } from "./types";
 type ObjectValue = Record<string, unknown>;
 const object = (v: unknown): ObjectValue | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as ObjectValue : undefined;
 const text = (v: unknown): string | undefined => typeof v === "string" && v.length > 0 ? v : undefined;
+function timestamp(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const parsed = Date.parse(v);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
 
 /** The narrow SDK surface also permits offline transports without inventing native evidence. */
 export interface EvidenceClient {
@@ -14,7 +22,7 @@ export interface EvidenceClient {
 }
 
 export async function collectEvidence(client: EvidenceClient, jcodeHome: string, blueprintsDir: string, options: { excludeSessionIds?: Iterable<string>; attachedSessionId?: string } = {}): Promise<EvidenceBundle> {
-  const bundle: EvidenceBundle = { sessions: [], records: [], citations: {}, gaps: [], costs: { totalUsd: null, bySession: {}, inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 } };
+  const bundle: EvidenceBundle = { sessions: [], records: [], citations: {}, gaps: [], costs: { totalUsd: null, bySession: {}, tokensBySession: {}, inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 } };
   const { gaps, citations } = bundle;
   async function files(dir: string): Promise<string[]> {
     try {
@@ -68,8 +76,8 @@ export async function collectEvidence(client: EvidenceClient, jcodeHome: string,
   for (const name of names.filter(n => n.endsWith(".journal.jsonl"))) {
     const filenameId = name.slice(0, -".journal.jsonl".length);
     if (excluded.has(filenameId)) continue;
-    const snapshot = [...native.entries()].find(([id]) => id === filenameId)?.[1];
-    const id = snapshot ? filenameId : filenameId;
+    const id = filenameId;
+    const snapshot = native.get(id);
     if (!snapshot) gaps.push(`journal without native snapshot: ${id}`);
     const raw = await file(join(dir, name)); if (raw === undefined) continue;
     let seenNew = false;
@@ -83,7 +91,9 @@ export async function collectEvidence(client: EvidenceClient, jcodeHome: string,
       const ids = Array.isArray(appended) ? appended.map(v => text(object(v)?.id)) : [];
       const current = messages.get(id);
       const meta = object(entry.meta);
-      const stale = !seenNew && entry.replace_messages === undefined && (ids.length > 0 ? ids.every(mid => mid && current?.has(mid)) : typeof meta?.updated_at === "number" && typeof snapshot?.updated_at === "number" && meta.updated_at <= snapshot.updated_at);
+      const metaTs = timestamp(meta?.updated_at);
+      const snapshotTs = timestamp(snapshot?.updated_at);
+      const stale = !seenNew && entry.replace_messages === undefined && (ids.length > 0 ? ids.every(mid => mid && current?.has(mid)) : metaTs !== undefined && snapshotTs !== undefined && metaTs <= snapshotTs);
       // Capture usage even on stale entries, without altering active transcript.
       if (stale) {
         if (Array.isArray(appended)) for (const v of appended) { const m = object(v); const mid = text(m?.id); if (m && mid && object(m.token_usage)) { let all = usage.get(id); if (!all) usage.set(id, all = new Map()); if (!object(all.get(mid)?.token_usage)) all.set(mid, m); } }
@@ -126,16 +136,18 @@ export async function collectEvidence(client: EvidenceClient, jcodeHome: string,
     bundle.sessions.push(session); citations[`session:${id}`] = session;
     for (const [mid, msg] of messages.get(id) ?? []) citations[`session:${id}:message:${mid}`] = msg;
     let cost = 0, count = 0, missing = false;
+    const sessionTokens = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 };
     for (const msg of usage.get(id)?.values() ?? []) {
       const u = object(msg.token_usage); if (!u) continue;
       count++;
       for (const [source, target] of [["input_tokens", "inputTokens"], ["output_tokens", "outputTokens"], ["cache_read_input_tokens", "cacheReadInputTokens"]] as const) {
-        const v = u[source]; if (typeof v === "number" && Number.isFinite(v) && v >= 0) bundle.costs[target] += v;
+        const v = u[source]; if (typeof v === "number" && Number.isFinite(v) && v >= 0) { bundle.costs[target] += v; sessionTokens[target] += v; }
       }
       const value = u.cost_usd;
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) cost += value; else missing = true;
     }
     bundle.costs.bySession[id] = count && !missing && Number.isFinite(cost) ? cost : null;
+    bundle.costs.tokensBySession![id] = sessionTokens;
     if (!count || missing || !Number.isFinite(cost)) gaps.push(`provider-reported cost unknown for session ${id}`);
   }
   const costs = Object.values(bundle.costs.bySession);

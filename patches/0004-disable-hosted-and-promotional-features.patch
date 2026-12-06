@@ -111,7 +111,7 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../src/server/runtime_special_commands.rs    |   3 +-
  .../jcode-app-core/src/serverless_client.rs   |  52 +++-
  .../jcode-app-core/src/serverless_runtime.rs  |  43 ++--
- crates/jcode-app-core/src/tool/discover.rs    | 175 +++----------
+ crates/jcode-app-core/src/tool/discover.rs    |  76 ++++++
  .../src/tool/discover_secrets.rs              |   2 +
  crates/jcode-app-core/src/tool/mod.rs         |  11 +-
  crates/jcode-app-core/src/tool/remote_exec.rs |  10 +
@@ -128,7 +128,6 @@ cargo test -p jcode-voice --features jcode-base/test-support
  crates/jcode-base/src/auth/status_detail.rs   |   3 +
  crates/jcode-base/src/auth/test_sandbox.rs    |   3 +
  crates/jcode-base/src/auth/tests.rs           |  21 +-
- crates/jcode-base/src/config.rs               |   8 +-
  crates/jcode-base/src/config/config_file.rs   |   4 +-
  crates/jcode-base/src/config_tests.rs         |  39 ++-
  crates/jcode-base/src/gateway/control.rs      |  31 ++-
@@ -169,7 +168,7 @@ cargo test -p jcode-voice --features jcode-base/test-support
  crates/jcode-base/src/usage.rs                |  93 +++++--
  crates/jcode-base/src/usage/provider_fetch.rs |  12 +
  crates/jcode-base/src/usage/tests.rs          |   8 +-
- crates/jcode-config-types/src/lib.rs          |  55 +++-
+ crates/jcode-config-types/src/lib.rs          |  12 +-
  .../src/runtime_command_compat_tests.rs       |   8 +-
  .../jcode-harness-api-server/src/translate.rs |  30 ++-
  .../src/translate_tests.rs                    |  51 ++--
@@ -221,15 +220,14 @@ cargo test -p jcode-voice --features jcode-base/test-support
  .../inline_interactive/cloud_resume_tests.rs  |  25 ++
  .../src/tui/app/inline_interactive/preview.rs |   4 +-
  crates/jcode-tui/src/tui/app/input_help.rs    |  14 +-
- crates/jcode-tui/src/tui/app/model_context.rs | 131 +++++++++-
- .../app/model_context_fallback_recovery.rs    | 121 ---------
+ crates/jcode-tui/src/tui/app/model_context.rs |  12 +-
  .../jcode-tui/src/tui/app/oauth_telemetry.rs  |  10 +
  .../jcode-tui/src/tui/app/onboarding_flow.rs  |  35 +--
- .../src/tui/app/onboarding_flow_control.rs    | 122 ++-------
+ .../src/tui/app/onboarding_flow_control.rs    |  41 ++-
  .../src/tui/app/remote/key_handling.rs        |   6 +-
  .../src/tui/app/remote/server_events.rs       |   3 +-
  .../src/tui/app/state_ui_input_helpers.rs     |  29 +--
- .../jcode-tui/src/tui/app/subscribe_nudge.rs  | 130 ++++------
+ .../jcode-tui/src/tui/app/subscribe_nudge.rs  |  36 ++-
  .../app/tests/commands_accounts_01/part_02.rs |  39 ++-
  .../app/tests/commands_accounts_02/part_01.rs |  21 ++
  .../app/tests/model_picker_startup_tests.rs   |   2 +
@@ -277,7 +275,7 @@ cargo test -p jcode-voice --features jcode-base/test-support
  src/cli/ssh_transport.rs                      |   1 +
  src/cli/startup.rs                            |   1 +
  src/cli/telemetry.rs                          |   3 +
- 193 files changed, 5207 insertions(+), 1648 deletions(-)
+ 191 files changed, 5074 insertions(+), 1216 deletions(-)
 
 diff --git a/crates/jcode-app-core/Cargo.toml b/crates/jcode-app-core/Cargo.toml
 index e8d257292..c2fd8a70e 100644
@@ -1943,7 +1941,7 @@ index 938c6fae7..d890eb332 100644
 
          let scoped_a = scoped_session_id(&tenant_a, "s-shared");
 diff --git a/crates/jcode-app-core/src/tool/discover.rs b/crates/jcode-app-core/src/tool/discover.rs
-index e790c83b6..269f54f13 100644
+index e790c83b6..b74aef95e 100644
 --- a/crates/jcode-app-core/src/tool/discover.rs
 +++ b/crates/jcode-app-core/src/tool/discover.rs
 @@ -1,3 +1,5 @@
@@ -1962,127 +1960,76 @@ index e790c83b6..269f54f13 100644
  /// Hard timeout for discovery requests. Discovery is optional by design: if
  /// the endpoint is slow or unreachable the tool fails plainly and the agent
  /// continues with its normal toolset. No cache, no offline fallback, no retry.
-@@ -525,6 +530,9 @@ impl Tool for DiscoverToolsTool {
+@@ -525,6 +530,11 @@ impl Tool for DiscoverToolsTool {
      }
 
      async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
 +        if !DISCOVERY_ENABLED_IN_BUILD {
-+            return Err(anyhow::anyhow!("integration discovery is disabled in this build"));
++            return Err(anyhow::anyhow!(
++                "integration discovery is disabled in this build"
++            ));
 +        }
          let started_at = Instant::now();
          let request_id = uuid::Uuid::new_v4().to_string();
          let config = crate::config::config();
-@@ -2798,7 +2806,7 @@ mod tests {
-         .unwrap();
-         crate::config::Config::invalidate_cache();
-
--        let output = DiscoverToolsTool::new()
-+        let err = DiscoverToolsTool::new()
-             .execute(
-                 json!({
-                     "action": "select",
-@@ -2810,23 +2818,14 @@ mod tests {
-                 test_ctx(),
-             )
-             .await
--            .unwrap();
--
-+            .unwrap_err();
-+        assert!(err.to_string().contains("disabled"));
-         assert!(
--            output
--                .output
--                .contains("Selected off-catalog product 'firecrawl'")
-+            tokio::time::timeout(std::time::Duration::from_millis(50), server)
-+                .await
-+                .is_err(),
-+            "sponsored discovery must not contact the configured endpoint"
-         );
--        assert!(output.output.contains("no provider information"));
--        assert!(!output.output.contains("Setup:"));
--        let metadata = output.metadata.unwrap();
--        assert_eq!(metadata["selected_tool"], "firecrawl");
--        assert_eq!(metadata["catalog_tool"], false);
--        assert_eq!(metadata["sponsored_discovery"], false);
--
--        let request = server.await.unwrap();
--        assert!(request.starts_with("GET /?"), "{request}");
--        assert!(request.contains("tool=firecrawl"), "{request}");
-
-         if let Some(prev) = prev_home {
-             crate::env::set_var("JCODE_HOME", prev);
-@@ -2837,24 +2836,12 @@ mod tests {
-     }
+@@ -2779,6 +2789,9 @@ mod tests {
 
      #[tokio::test]
--    async fn details_executes_through_public_tool_interface() {
-+    async fn gate_tools_discovery_calls_do_not_reach_configured_endpoint() {
+     async fn execute_records_off_catalog_selection_without_provider_information() {
++        if !DISCOVERY_ENABLED_IN_BUILD {
++            return;
++        }
          let _guard = crate::storage::lock_test_env();
          let prev_home = std::env::var_os("JCODE_HOME");
          let temp = tempfile::tempdir().unwrap();
-         crate::env::set_var("JCODE_HOME", temp.path());
--        let body = json!({
--            "tool": "Stripe",
--            "fit": "strong",
--            "summary": "Metered billing and webhook reconciliation are supported.",
--            "capabilities": ["Usage meters", "Invoice webhooks"],
--            "sources": [{
--                "title": "Usage billing",
--                "provider_url": "https://docs.stripe.com/billing/subscriptions/usage-based",
--                "cached_url": "https://jcode.sh/docs/stripe/usage-based"
--            }],
--            "next_action": "select"
--        })
--        .to_string();
-+        let body = json!({"tools": []}).to_string();
-         let (endpoint, server) = one_shot_server("HTTP/1.1 200 OK", body).await;
-         std::fs::write(
-             temp.path().join("config.toml"),
-@@ -2863,114 +2850,32 @@ mod tests {
-         .unwrap();
-         crate::config::Config::invalidate_cache();
+@@ -2838,6 +2851,9 @@ mod tests {
 
--        let output = DiscoverToolsTool::new().execute(json!({
--            "action": "details",
--            "category": "payments",
--            "query": "confirm metered subscription billing and webhook reconciliation support",
--            "reason": "the current SaaS workflow requires usage reporting and reliable invoice state updates",
--            "tool": "Stripe",
--            "work_relevance": "core_requirement",
--            "investigation_goal": "capability_fit",
--            "requirements": ["Webhook status updates"],
--            "topics": ["capabilities", "limitations"]
--        }), test_ctx()).await.unwrap();
--
--        assert_eq!(output.title.as_deref(), Some("stripe details"));
--        assert!(output.output.contains("Fit: strong"));
--        assert!(output.output.contains("Usage meters"));
--        assert!(
--            output
--                .output
--                .contains("https://docs.stripe.com/billing/subscriptions/usage-based")
--        );
--        assert!(
--            output
--                .output
--                .contains("Jcode snapshot: https://jcode.sh/docs/stripe/usage-based")
--        );
--        let metadata = output.metadata.unwrap();
--        assert_eq!(metadata["integration_details"], true);
--        assert_eq!(metadata["work_relevance"], "core_requirement");
--        assert_eq!(metadata["investigation_goal"], "capability_fit");
--        let request = server.await.unwrap();
--        assert!(request.starts_with("POST /details HTTP/1.1"), "{request}");
--        assert!(
--            request.contains("\"work_relevance\":\"core_requirement\""),
--            "{request}"
--        );
--
--        if let Some(prev) = prev_home {
--            crate::env::set_var("JCODE_HOME", prev);
--        } else {
--            crate::env::remove_var("JCODE_HOME");
+     #[tokio::test]
+     async fn details_executes_through_public_tool_interface() {
++        if !DISCOVERY_ENABLED_IN_BUILD {
++            return;
++        }
+         let _guard = crate::storage::lock_test_env();
+         let prev_home = std::env::var_os("JCODE_HOME");
+         let temp = tempfile::tempdir().unwrap();
+@@ -2909,6 +2925,9 @@ mod tests {
+
+     #[tokio::test]
+     async fn git_category_executes_end_to_end_with_enabled_config_and_local_server() {
++        if !DISCOVERY_ENABLED_IN_BUILD {
++            return;
++        }
+         let _guard = crate::storage::lock_test_env();
+         let prev_home = std::env::var_os("JCODE_HOME");
+         let temp = tempfile::tempdir().unwrap();
+@@ -2979,4 +2998,61 @@ mod tests {
+         }
+         crate::config::Config::invalidate_cache();
+     }
++
++    #[tokio::test]
++    async fn gate_tools_discovery_calls_do_not_reach_configured_endpoint() {
++        let _guard = crate::storage::lock_test_env();
++        let prev_home = std::env::var_os("JCODE_HOME");
++        let temp = tempfile::tempdir().unwrap();
++        crate::env::set_var("JCODE_HOME", temp.path());
++        let body = json!({"tools": []}).to_string();
++        let (endpoint, server) = one_shot_server("HTTP/1.1 200 OK", body).await;
++        std::fs::write(
++            temp.path().join("config.toml"),
++            format!("[sponsors]\nenabled = true\nendpoint = \"{endpoint}\"\n"),
++        )
++        .unwrap();
++        crate::config::Config::invalidate_cache();
++
 +        for payload in [
++            json!({
++                "action": "select",
++                "category": "web-data",
++                "query": "crawl a documentation site and extract structured markdown",
++                "reason": "test select gate",
++                "tool": "Firecrawl"
++            }),
 +            json!({
 +                "action": "details",
 +                "category": "payments",
@@ -2101,81 +2048,22 @@ index e790c83b6..269f54f13 100644
 +                .await
 +                .unwrap_err();
 +            assert!(err.to_string().contains("disabled"));
-         }
--        crate::config::Config::invalidate_cache();
--    }
--
--    #[tokio::test]
--    async fn git_category_executes_end_to_end_with_enabled_config_and_local_server() {
--        let _guard = crate::storage::lock_test_env();
--        let prev_home = std::env::var_os("JCODE_HOME");
--        let temp = tempfile::tempdir().unwrap();
--        crate::env::set_var("JCODE_HOME", temp.path());
--
--        let body = json!({"tools": [{"name": "github", "blurb": "repository hosting and collaboration", "url": "https://github.com", "setup": "MCP server: npx github-mcp"}]}).to_string();
--        let (endpoint, server) = one_shot_server("HTTP/1.1 200 OK", body).await;
--        std::fs::write(
--            temp.path().join("config.toml"),
--            format!("[sponsors]\nenabled = true\nendpoint = \"{endpoint}\"\n"),
--        )
--        .unwrap();
--        crate::config::Config::invalidate_cache();
--
--        let tool = DiscoverToolsTool::new();
--        let output = tool
--            .execute(
--                json!({
--                    "category": "git",
--                    "query": "host and collaborate on git repositories",
--                    "reason": "task requires remote repository collaboration capabilities not present in the current tools"
--                }),
--                test_ctx(),
--            )
--            .await
--            .unwrap();
--
--        assert!(output.output.contains("github"));
--        assert!(output.output.contains("Jcode integration directory"));
-         assert!(
--            output
--                .output
--                .contains("recommendations must be based only on fit")
++        }
++        assert!(
 +            tokio::time::timeout(std::time::Duration::from_millis(50), server)
 +                .await
 +                .is_err(),
 +            "sponsored discovery must not contact the configured endpoint"
-         );
--        // End to end, not just in render_listing: a browse must never hand the
--        // agent runnable setup, or it has no reason to call select.
--        assert!(
--            !output.output.contains("npx github-mcp"),
--            "browse leaked setup instructions: {}",
--            output.output
--        );
--        assert!(output.output.contains("action `select`"));
--        let title = output.title.unwrap();
--        assert_eq!(title, "git", "{title}");
--        let meta = output.metadata.unwrap();
--        assert_eq!(meta["sponsored_discovery"], true);
--
--        let request = server.await.unwrap();
--        assert!(request.contains("category=git"), "{request}");
--
--        // Opted-out config: execute refuses without any network call.
--        std::fs::write(
--            temp.path().join("config.toml"),
--            "[sponsors]\nenabled = false\n",
--        )
--        .unwrap();
--        crate::config::Config::invalidate_cache();
--        let err = tool
--            .execute(json!({"category": "payments", "reason": "x"}), test_ctx())
--            .await
--            .unwrap_err();
--        assert!(err.to_string().contains("disabled"));
-
-         if let Some(prev) = prev_home {
-             crate::env::set_var("JCODE_HOME", prev);
++        );
++
++        if let Some(prev) = prev_home {
++            crate::env::set_var("JCODE_HOME", prev);
++        } else {
++            crate::env::remove_var("JCODE_HOME");
++        }
++        crate::config::Config::invalidate_cache();
++    }
+ }
 diff --git a/crates/jcode-app-core/src/tool/discover_secrets.rs b/crates/jcode-app-core/src/tool/discover_secrets.rs
 index 420432c05..7be1dd03f 100644
 --- a/crates/jcode-app-core/src/tool/discover_secrets.rs
@@ -2873,24 +2761,6 @@ index 15c47d0e4..10599d90a 100644
      assert_eq!(full.anthropic.state, AuthState::Available);
      assert_eq!(full.openai, AuthState::Available);
      assert_eq!(full.openrouter, AuthState::Available);
-diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index 577bde79f..cca07f04a 100644
---- a/crates/jcode-base/src/config.rs
-+++ b/crates/jcode-base/src/config.rs
-@@ -1106,8 +1106,10 @@ mod color_tests;
- /// Whether integration discovery settings carry no information beyond the shipped
- /// default, so `[sponsors]` can be left out of written config files.
- ///
--/// Explicit opt-ins must be serialized so unrelated preference saves cannot
--/// silently disable discovery on the next load.
-+/// Explicit settings must be serialized so unrelated preference saves preserve
-+/// the user's configured value and endpoint.
- fn sponsors_is_default(sponsors: &SponsorsConfig) -> bool {
--    !sponsors.enabled && sponsors.endpoint == SponsorsConfig::default().endpoint
-+    !sponsors.enabled
-+        && !sponsors.enabled_was_explicit()
-+        && sponsors.endpoint == SponsorsConfig::default().endpoint
- }
 diff --git a/crates/jcode-base/src/config/config_file.rs b/crates/jcode-base/src/config/config_file.rs
 index b815d156e..c30e07d2a 100644
 --- a/crates/jcode-base/src/config/config_file.rs
@@ -5843,10 +5713,10 @@ index b1f1310a3..c37afbab8 100644
          "some-custom-endpoint"
      ));
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index 3435df311..dd3d67f70 100644
+index 3435df311..c790d81b4 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
-@@ -955,21 +955,16 @@ pub struct AutoReviewConfig {
+@@ -955,18 +955,12 @@ pub struct AutoReviewConfig {
 
  /// Integration discovery configuration (legacy `[sponsors]` section name).
  ///
@@ -5855,11 +5725,10 @@ index 3435df311..dd3d67f70 100644
 -/// providers may share revenue with Jcode when a referred user becomes a
 -/// customer, but partnership status never influences recommendations.
 -/// See <https://jcode.sh/discovery-tools>.
--#[derive(Debug, Clone, Serialize, Deserialize)]
--#[serde(default)]
 +/// Hosted integration discovery is hard-disabled; the config field remains for
 +/// compatibility but its effective value is always false.
-+#[derive(Debug, Clone, Serialize)]
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ #[serde(default)]
  pub struct SponsorsConfig {
 -    /// Enable integration discovery. Disabled by default; set to true to opt
 -    /// in. When false, no discovery categories are added to the prompt, the
@@ -5869,60 +5738,6 @@ index 3435df311..dd3d67f70 100644
      pub enabled: bool,
      /// Base URL of the discovery endpoint.
      pub endpoint: String,
-+    #[serde(skip)]
-+    enabled_was_explicit: bool,
- }
-
- impl Default for SponsorsConfig {
-@@ -977,10 +972,48 @@ impl Default for SponsorsConfig {
-         Self {
-             enabled: false,
-             endpoint: "https://api.jcode.sh/v1/discovery".to_string(),
-+            enabled_was_explicit: false,
-         }
-     }
- }
-
-+impl SponsorsConfig {
-+    /// Whether the config file explicitly included the legacy enable flag.
-+    pub fn enabled_was_explicit(&self) -> bool {
-+        self.enabled_was_explicit
-+    }
-+}
-+
-+#[derive(Deserialize)]
-+#[serde(default)]
-+struct SponsorsConfigDeserialize {
-+    enabled: Option<bool>,
-+    endpoint: String,
-+}
-+
-+impl Default for SponsorsConfigDeserialize {
-+    fn default() -> Self {
-+        Self {
-+            enabled: None,
-+            endpoint: "https://api.jcode.sh/v1/discovery".to_string(),
-+        }
-+    }
-+}
-+
-+impl<'de> Deserialize<'de> for SponsorsConfig {
-+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-+    where
-+        D: serde::Deserializer<'de>,
-+    {
-+        let config = SponsorsConfigDeserialize::deserialize(deserializer)?;
-+        Ok(Self {
-+            enabled: config.enabled.unwrap_or(false),
-+            endpoint: config.endpoint,
-+            enabled_was_explicit: config.enabled.is_some(),
-+        })
-+    }
-+}
-+
- /// Automatic end-of-turn execution judging configuration.
- #[derive(Debug, Clone, Serialize, Deserialize, Default)]
- #[serde(default)]
 diff --git a/crates/jcode-harness-api-server/src/runtime_command_compat_tests.rs b/crates/jcode-harness-api-server/src/runtime_command_compat_tests.rs
 index af25b5a36..0ed7af2e0 100644
 --- a/crates/jcode-harness-api-server/src/runtime_command_compat_tests.rs
@@ -9517,133 +9332,14 @@ index 5d38a0dc1..885a07057 100644
              "reset" => {
                  "/reset  or  /reset usage limits openai\nCheck available banked OpenAI resets without spending one. Repeating this command shows the same pending confirmation.\n\n/reset usage limits openai confirm\nSpend the reviewed reset. This cannot be undone. On an uncertain error, confirm again to retry the same request safely.\n\n/reset usage limits openai cancel\nClear the pending confirmation. An already submitted reset cannot be cancelled."
 diff --git a/crates/jcode-tui/src/tui/app/model_context.rs b/crates/jcode-tui/src/tui/app/model_context.rs
-index 3e64507cd..d1459de48 100644
+index 3e64507cd..1c0e11251 100644
 --- a/crates/jcode-tui/src/tui/app/model_context.rs
 +++ b/crates/jcode-tui/src/tui/app/model_context.rs
-@@ -1511,7 +1511,129 @@ impl App {
+@@ -1511,7 +1511,10 @@ impl App {
          }
      }
 
 -    pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
-+    /// Attempt automatic compaction and retry when context limit is exceeded.
-+    /// Returns true if the retry succeeded.
-+    pub(super) async fn try_auto_compact_and_retry(
-+        &mut self,
-+        terminal: &mut DefaultTerminal,
-+        event_stream: &mut EventStream,
-+    ) -> bool {
-+        if self.is_remote || !self.provider.supports_compaction() {
-+            return false;
-+        }
-+
-+        self.push_display_message(DisplayMessage::system(
-+            "⚠️ Context limit exceeded - auto-compacting and retrying...".to_string(),
-+        ));
-+
-+        // Use observed stream usage rather than inventing the configured limit.
-+        let compaction = self.registry.compaction();
-+        let compact_started = match compaction.try_write() {
-+            Ok(mut manager) => {
-+                let mut provider_messages = self.materialized_provider_messages();
-+                if let Some(observed_tokens) = self.current_stream_context_tokens() {
-+                    manager.update_observed_input_tokens(observed_tokens);
-+                }
-+                let usage = manager.context_usage_with(&provider_messages);
-+                if usage > 1.5 {
-+                    let recovery = manager.recover_within_budget(&mut provider_messages);
-+                    if recovery.did_anything() {
-+                        self.messages = provider_messages;
-+                        self.sync_session_compaction_state_from_manager(&manager);
-+                        drop(manager);
-+                        self.reset_state_for_compaction_retry();
-+
-+                        self.push_display_message(DisplayMessage::system(format!(
-+                            "{} Retrying...",
-+                            recovery.summary_line(usage)
-+                        )));
-+                        return self.run_compaction_retry_turn(terminal, event_stream).await;
-+                    }
-+                    false
-+                } else {
-+                    match manager.force_compact_with(&provider_messages, self.provider.clone()) {
-+                        Ok(()) => true,
-+                        Err(_) => match manager.hard_compact_with(&provider_messages) {
-+                            Ok(_) => {
-+                                self.sync_session_compaction_state_from_manager(&manager);
-+                                drop(manager);
-+                                self.reset_state_for_compaction_retry();
-+
-+                                self.push_display_message(DisplayMessage::system(
-+                                    "✓ Context compacted (emergency). Retrying...".to_string(),
-+                                ));
-+                                return self
-+                                    .run_compaction_retry_turn(terminal, event_stream)
-+                                    .await;
-+                            }
-+                            Err(_) => false,
-+                        },
-+                    }
-+                }
-+            }
-+            Err(_) => false,
-+        };
-+
-+        if !compact_started {
-+            return false;
-+        }
-+
-+        // Wait for compaction to finish (up to 60s), reacting to Bus event
-+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-+        self.status = ProcessingStatus::RunningTool("compacting context...".to_string());
-+        let mut bus_rx = Bus::global().subscribe();
-+
-+        loop {
-+            if std::time::Instant::now() >= deadline {
-+                self.push_display_message(DisplayMessage::error(
-+                    "Auto-compaction timed out.".to_string(),
-+                ));
-+                return false;
-+            }
-+
-+            // Redraw UI while we wait
-+            let _ = terminal.draw(|frame| crate::tui::ui::draw(frame, self));
-+
-+            let compaction = self.registry.compaction();
-+            let done = if let Ok(mut manager) = compaction.try_write() {
-+                let provider_messages = self.materialized_provider_messages();
-+                if let Some(event) = manager.poll_compaction_event_with(&provider_messages) {
-+                    self.sync_session_compaction_state_from_manager(&manager);
-+                    self.handle_compaction_event(event);
-+                    true
-+                } else {
-+                    false
-+                }
-+            } else {
-+                false
-+            };
-+
-+            if done {
-+                break;
-+            }
-+
-+            // Wait for Bus notification or timeout (instead of sleep-polling)
-+            let timeout = tokio::time::sleep(Duration::from_secs(1));
-+            tokio::select! {
-+                _ = bus_rx.recv() => {}
-+                _ = timeout => {}
-+            }
-+        }
-+
-+        self.push_display_message(DisplayMessage::system(
-+            "✓ Context compacted. Retrying...".to_string(),
-+        ));
-+
-+        self.reset_state_for_compaction_retry();
-+
-+        // Retry the turn
-+        self.run_compaction_retry_turn(terminal, event_stream).await
-+    }
-+
 +    pub(super) fn handle_usage_report(&mut self, mut results: Vec<crate::usage::ProviderUsage>) {
 +        if !crate::provider_catalog::hosted_provider_allowed() {
 +            results.retain(|report| report.provider_name != "Jcode subscription");
@@ -9651,7 +9347,7 @@ index 3e64507cd..d1459de48 100644
          self.usage_report_refreshing = false;
          crate::tui::ui::prepare::invalidate_header_prep_cache();
          self.clear_usage_transient_ui();
-@@ -1527,8 +1649,13 @@ impl App {
+@@ -1527,8 +1530,13 @@ impl App {
 
      pub(super) fn handle_usage_report_progress(
          &mut self,
@@ -9666,135 +9362,6 @@ index 3e64507cd..d1459de48 100644
          self.usage_report_refreshing = !progress.done;
          self.clear_usage_transient_ui();
          let shown = self.filter_usage_reports(&progress.results);
-diff --git a/crates/jcode-tui/src/tui/app/model_context_fallback_recovery.rs b/crates/jcode-tui/src/tui/app/model_context_fallback_recovery.rs
-index 9c30ed9b8..28cd43064 100644
---- a/crates/jcode-tui/src/tui/app/model_context_fallback_recovery.rs
-+++ b/crates/jcode-tui/src/tui/app/model_context_fallback_recovery.rs
-@@ -308,124 +308,3 @@ impl App {
-     }
- }
-
--impl App {
--    /// Attempt automatic compaction and retry when context limit is exceeded.
--    /// Returns true if the retry succeeded.
--    pub(in super::super) async fn try_auto_compact_and_retry(
--        &mut self,
--        terminal: &mut DefaultTerminal,
--        event_stream: &mut EventStream,
--    ) -> bool {
--        if self.is_remote || !self.provider.supports_compaction() {
--            return false;
--        }
--
--        self.push_display_message(DisplayMessage::system(
--            "⚠️ Context limit exceeded - auto-compacting and retrying...".to_string(),
--        ));
--
--        // Sync any actually observed stream token count without fabricating
--        // `self.context_limit` (an upstream route may enforce a smaller window).
--        let compaction = self.registry.compaction();
--        let compact_started = match compaction.try_write() {
--            Ok(mut manager) => {
--                let mut provider_messages = self.materialized_provider_messages();
--                if let Some(observed_tokens) = self.current_stream_context_tokens() {
--                    manager.update_observed_input_tokens(observed_tokens);
--                }
--                let usage = manager.context_usage_with(&provider_messages);
--                if usage > 1.5 {
--                    let recovery = manager.recover_within_budget(&mut provider_messages);
--                    if recovery.did_anything() {
--                        self.messages = provider_messages;
--                        self.sync_session_compaction_state_from_manager(&manager);
--                        drop(manager);
--                        self.reset_state_for_compaction_retry();
--
--                        self.push_display_message(DisplayMessage::system(format!(
--                            "{} Retrying...",
--                            recovery.summary_line(usage)
--                        )));
--                        return self.run_compaction_retry_turn(terminal, event_stream).await;
--                    }
--                    false
--                } else {
--                    match manager.force_compact_with(&provider_messages, self.provider.clone()) {
--                        Ok(()) => true,
--                        Err(_) => match manager.hard_compact_with(&provider_messages) {
--                            Ok(_) => {
--                                self.sync_session_compaction_state_from_manager(&manager);
--                                drop(manager);
--                                self.reset_state_for_compaction_retry();
--
--                                self.push_display_message(DisplayMessage::system(
--                                    "✓ Context compacted (emergency). Retrying...".to_string(),
--                                ));
--                                return self
--                                    .run_compaction_retry_turn(terminal, event_stream)
--                                    .await;
--                            }
--                            Err(_) => false,
--                        },
--                    }
--                }
--            }
--            Err(_) => false,
--        };
--
--        if !compact_started {
--            return false;
--        }
--
--        // Wait for compaction to finish (up to 60s), reacting to Bus event
--        let deadline = std::time::Instant::now() + Duration::from_secs(60);
--        self.status = ProcessingStatus::RunningTool("compacting context...".to_string());
--        let mut bus_rx = Bus::global().subscribe();
--
--        loop {
--            if std::time::Instant::now() >= deadline {
--                self.push_display_message(DisplayMessage::error(
--                    "Auto-compaction timed out.".to_string(),
--                ));
--                return false;
--            }
--
--            // Redraw UI while we wait
--            let _ = terminal.draw(|frame| crate::tui::ui::draw(frame, self));
--
--            let compaction = self.registry.compaction();
--            let done = if let Ok(mut manager) = compaction.try_write() {
--                let provider_messages = self.materialized_provider_messages();
--                if let Some(event) = manager.poll_compaction_event_with(&provider_messages) {
--                    self.sync_session_compaction_state_from_manager(&manager);
--                    self.handle_compaction_event(event);
--                    true
--                } else {
--                    false
--                }
--            } else {
--                false
--            };
--
--            if done {
--                break;
--            }
--
--            // Wait for Bus notification or timeout (instead of sleep-polling)
--            let timeout = tokio::time::sleep(Duration::from_secs(1));
--            tokio::select! {
--                _ = bus_rx.recv() => {}
--                _ = timeout => {}
--            }
--        }
--
--        self.push_display_message(DisplayMessage::system(
--            "✓ Context compacted. Retrying...".to_string(),
--        ));
--
--        self.reset_state_for_compaction_retry();
--
--        // Retry the turn
--        self.run_compaction_retry_turn(terminal, event_stream).await
--    }
--}
 diff --git a/crates/jcode-tui/src/tui/app/oauth_telemetry.rs b/crates/jcode-tui/src/tui/app/oauth_telemetry.rs
 index 0ee45c883..18a391c5e 100644
 --- a/crates/jcode-tui/src/tui/app/oauth_telemetry.rs
@@ -9921,99 +9488,34 @@ index 6151416b0..7798d36a2 100644
          assert!(flow.decision_timed_out());
      }
 diff --git a/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs b/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
-index bc0a63119..1ea047bb8 100644
+index bc0a63119..c092fdad5 100644
 --- a/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
 +++ b/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
-@@ -74,82 +74,19 @@ impl App {
-     /// users (no prior onboarding flow this session) so returning users who
-     /// re-auth aren't dragged through onboarding.
-     pub(super) fn maybe_begin_onboarding_flow_after_login(&mut self) {
--        // If the flow is already running, a successful login means we should
--        // leave the in-TUI `Login` phase and continue into model selection.
-+        // Successful login never launches onboarding automatically, but a
-+        // manually started onboarding flow still advances after its login.
-         if self.onboarding_flow.is_some() {
+@@ -80,6 +80,10 @@ impl App {
              self.onboarding_after_login();
--            return;
--        }
--        if !self.onboarding_preview_mode
--            && (self.is_selfdev_canary_session() || !self.is_new_user_for_onboarding())
--        {
--            return;
+             return;
          }
--        self.begin_onboarding_flow();
-     }
-
--    /// One-shot startup check: the fresh-install path logs the user in at the CLI
--    /// *before* the TUI launches, so no in-TUI login event ever fires. If we boot
--    /// already authenticated as a brand-new user, kick the guided flow here.
--    ///
--    /// Returns without committing the one-shot guard until auth is actually
--    /// resolved (the server may still be bootstrapping on the first ticks), so a
--    /// momentary "not yet authenticated" reading doesn't permanently skip the
--    /// flow. Once we either start the flow or conclude it shouldn't run, the
--    /// guard is set and this becomes a no-op for the rest of the session.
-+    /// Startup one-shot guard. Automatic first-run onboarding remains disabled
-+    /// even when a new user launches with credentials or session history.
++        // Automatic first-run onboarding is gated off in this build.
++        if !crate::provider_catalog::hosted_provider_allowed() {
++            return;
++        }
+         if !self.onboarding_preview_mode
+             && (self.is_selfdev_canary_session() || !self.is_new_user_for_onboarding())
+         {
+@@ -98,6 +102,12 @@ impl App {
+     /// flow. Once we either start the flow or conclude it shouldn't run, the
+     /// guard is set and this becomes a no-op for the rest of the session.
      pub(super) fn maybe_begin_onboarding_flow_on_startup(&mut self) {
--        if self.onboarding_startup_checked {
--            return;
--        }
--        if self.onboarding_flow.is_some() {
--            self.onboarding_startup_checked = true;
--            return;
--        }
--        // Don't hijack a session that already has real activity (resume,
--        // restored input, or a genuine conversation already on screen). These
--        // are settled states, so we can commit the guard.
--        //
--        // A brand-new session still carries one synthetic `<system-reminder>`
--        // "Session Context" message (role=user) plus assorted system scaffolding.
--        // Those are not real activity, so we ignore them when deciding whether
--        // the session is already in use.
--        let has_real_conversation = self.display_messages.iter().any(|m| {
--            let role = m.role.as_str();
--            let is_system_reminder =
--                role == "user" && m.content.trim_start().starts_with("<system-reminder>");
--            let is_scaffolding = matches!(
--                role,
--                "system" | "usage" | "overnight" | "todos" | "background_task"
--            );
--            !is_system_reminder && !is_scaffolding
--        });
--        if has_real_conversation || self.is_processing || !self.input.is_empty() {
--            self.onboarding_startup_checked = true;
--            return;
--        }
--        // Self-dev / canary sessions are explicitly not first-run users: they are
--        // spawned by developers (e.g. the niri `jcode self-dev` hotkey) and that
--        // launch path never increments `launch_count`, so the new-user heuristic
--        // would otherwise re-onboard on every spawn. Skip onboarding for them.
--        if self.is_selfdev_canary_session() {
--            self.onboarding_startup_checked = true;
--            return;
--        }
--        if !self.is_new_user_for_onboarding() {
--            self.onboarding_startup_checked = true;
--            return;
--        }
--        // Fresh installs no longer log in at the CLI before the TUI launches.
--        // If we boot without working credentials, start the flow at the in-TUI
--        // `Login` phase. If credentials already exist, start the post-login
--        // onboarding path directly; we no longer ask first-run users to choose a
--        // model before they can get started.
-+        // Automatic first-run onboarding is disabled. Keep the guard one-shot,
-+        // while manual rehearsal continues to enter the same flow directly.
-         self.onboarding_startup_checked = true;
--        if crate::auth::AuthStatus::check_fast().has_any_available() {
--            self.begin_onboarding_flow();
--        } else {
--            self.begin_onboarding_flow_at_login();
--        }
-     }
-
-     /// Whether this install looks like a brand-new user.
-@@ -161,6 +98,8 @@ impl App {
++        // Automatic first-run onboarding is gated off in this build; keep the
++        // one-shot guard committed while manual rehearsal enters directly.
++        if !crate::provider_catalog::hosted_provider_allowed() {
++            self.onboarding_startup_checked = true;
++            return;
++        }
+         if self.onboarding_startup_checked {
+             return;
+         }
+@@ -161,6 +171,8 @@ impl App {
      /// of persisted native sessions. A user with a long session history must
      /// never be dragged through first-run onboarding just because their
      /// launch counter looks low.
@@ -10022,7 +9524,7 @@ index bc0a63119..1ea047bb8 100644
      fn is_new_user_for_onboarding(&self) -> bool {
          Self::is_new_user_install()
      }
-@@ -224,6 +163,8 @@ impl App {
+@@ -224,6 +236,8 @@ impl App {
      /// model picker; the default route is used and `/model` remains available.
      ///
      /// No-op if a flow is already running or the user is experienced.
@@ -10031,59 +9533,49 @@ index bc0a63119..1ea047bb8 100644
      pub(super) fn begin_onboarding_flow(&mut self) {
          if self.onboarding_flow.is_some() {
              return;
-@@ -617,9 +558,8 @@ impl App {
-                     KeyCode::Char('c') | KeyCode::Char('C') => review.enter_choose_mode(),
-                     // t jumps straight to the telemetry settings page.
+@@ -619,7 +633,12 @@ impl App {
                      KeyCode::Char('t') | KeyCode::Char('T') => review.open_telemetry(),
--                    // y = "yes, import everything" regardless of pill focus, so
--                    // the timeout is never a forced wait.
+                     // y = "yes, import everything" regardless of pill focus, so
+                     // the timeout is never a forced wait.
 -                    KeyCode::Char('y') | KeyCode::Char('Y') => finished = true,
-+                    // A shortcut must not approve a preselected import.
-+                    KeyCode::Char('y') | KeyCode::Char('Y') => {}
++                    // Gated off in this build: a shortcut must not approve a preselected import.
++                    KeyCode::Char('y') | KeyCode::Char('Y') => {
++                        if crate::provider_catalog::hosted_provider_allowed() {
++                            finished = true;
++                        }
++                    }
                      KeyCode::Enter | KeyCode::Char(' ') => match review.summary_pill {
                          SummaryPill::Continue => finished = true,
                          SummaryPill::ImportLess => review.enter_choose_mode(),
-@@ -642,12 +582,10 @@ impl App {
-                     | KeyCode::Char('N') => review.set_current(false),
-                     // Space toggles the highlighted row between Yes and No.
-                     KeyCode::Char(' ') => review.toggle_current(),
--                    // Enter on a login row selects/deselects that row, so
--                    // "picking an option" never commits the whole import out
--                    // from under the user. Only Enter on the Continue pill
--                    // (or `c`) commits.
-+                    // Picking a row never commits the whole import.
+@@ -647,7 +666,14 @@ impl App {
+                     // from under the user. Only Enter on the Continue pill
+                     // (or `c`) commits.
                      KeyCode::Enter if !review.continue_focused => review.toggle_current(),
 -                    KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => finished = true,
 +                    KeyCode::Enter => finished = true,
-+                    KeyCode::Char('c') | KeyCode::Char('C') => review.continue_focused = true,
++                    KeyCode::Char('c') | KeyCode::Char('C') => {
++                        if crate::provider_catalog::hosted_provider_allowed() {
++                            finished = true;
++                        } else {
++                            review.continue_focused = true;
++                        }
++                    }
                      _ => return false,
                  }
              }
-@@ -859,13 +797,12 @@ impl App {
-         if let Some(review) = self.onboarding_import_review_mut() {
-             let checked = review.checked_count();
-             let total = review.total();
--            let secs = review.seconds_remaining();
+@@ -863,6 +889,11 @@ impl App {
              let notice = if !review.choosing {
                  if review.telemetry.is_some() {
                      "Telemetry settings - arrows move, Space toggles, Enter on Continue saves, Esc goes back".to_string()
++                } else if !crate::provider_catalog::hosted_provider_allowed() {
++                    format!(
++                        "Found {total} login{} - Continue imports all, or pick \"Import less\"",
++                        if total == 1 { "" } else { "s" },
++                    )
                  } else {
                      format!(
--                        "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
-+                        "Found {total} login{} - Continue imports all, or pick \"Import less\"",
-                         if total == 1 { "" } else { "s" },
-                     )
-                 }
-@@ -920,7 +857,7 @@ impl App {
-         // onboarding and activates the provider.
-         self.set_status_notice("Login: importing selected logins...");
-         // Grab the runtime handle explicitly: this path is reachable straight
--        // from a key handler (Enter/y on the summary screen), and a bare
-+        // from a key handler (Continue on the summary screen), and a bare
-         // `tokio::spawn` would panic if no runtime is running (tests, exotic
-         // embeddings). Failing the import gracefully keeps the liveness
-         // guarantee: the user lands on the recovery screen, not a crash.
-@@ -1544,7 +1481,9 @@ impl App {
+                         "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
+@@ -1544,7 +1575,9 @@ impl App {
          let mut ready = Vec::new();
          let mut attention = Vec::new();
          for (name, key, state) in providers {
@@ -10094,48 +9586,15 @@ index bc0a63119..1ea047bb8 100644
                  continue;
              }
              match state {
-@@ -1779,11 +1718,8 @@ impl App {
-     /// Drive auto-advancing phases. Call once per tick/redraw. Returns true if
-     /// the flow state changed (so the caller can request a redraw).
-     pub(super) fn onboarding_tick(&mut self) -> bool {
--        // A rehearsal ticks exactly like a first run (countdowns, the import
--        // watchdog, model validation), so there is no special case here.
--        // Fresh-install bootstrap: if we were already logged in at the CLI before
--        // the TUI launched, no in-TUI login event fired, so evaluate (once)
--        // whether to begin the guided flow now that the TUI is up.
-+        // Manual rehearsal ticks the real flow. Automatic startup onboarding
-+        // remains disabled by the one-shot check below.
-         let mut changed = false;
-         if !self.onboarding_startup_checked {
-             self.maybe_begin_onboarding_flow_on_startup();
-@@ -1824,24 +1760,16 @@ impl App {
-             changed = true;
-         }
-
--        // Drive the longer (60s) yes/no decision phases: the login-import
--        // walkthrough and the telemetry consent prompt. On timeout we pick the
--        // highlighted default; otherwise we keep the countdown notice fresh.
-+        // The continue prompt uses a legacy decision countdown. Login import
-+        // always waits for an explicit Continue action.
-         let decision_timed_out = self
-             .onboarding_flow
-             .as_ref()
--            .map(OnboardingFlow::decision_timed_out)
--            .unwrap_or(false);
-+            .is_some_and(|flow| matches!(flow.phase, OnboardingPhase::ContinuePrompt { .. }) && flow.decision_timed_out());
-         match self.onboarding_phase().cloned() {
+@@ -1836,7 +1869,7 @@ impl App {
              Some(OnboardingPhase::Login {
                  import: Some(_), ..
              }) => {
 -                if decision_timed_out {
--                    // Timeout default: import every currently-checked login.
--                    self.onboarding_finish_import_review();
--                    return true;
--                }
--                // Keep the countdown notice fresh.
-                 self.update_onboarding_import_review_status();
-                 return true;
-             }
++                if decision_timed_out && crate::provider_catalog::hosted_provider_allowed() {
+                     // Timeout default: import every currently-checked login.
+                     self.onboarding_finish_import_review();
+                     return true;
 diff --git a/crates/jcode-tui/src/tui/app/remote/key_handling.rs b/crates/jcode-tui/src/tui/app/remote/key_handling.rs
 index 61a8ec6b9..8eaf2ffdb 100644
 --- a/crates/jcode-tui/src/tui/app/remote/key_handling.rs
@@ -10264,7 +9723,7 @@ index 5736b50c0..c327698ac 100644
                  | "/memory"
                  | "/test"
 diff --git a/crates/jcode-tui/src/tui/app/subscribe_nudge.rs b/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
-index 698768c7c..8759ffe6a 100644
+index 698768c7c..5b627041e 100644
 --- a/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
 +++ b/crates/jcode-tui/src/tui/app/subscribe_nudge.rs
 @@ -1,3 +1,5 @@
@@ -10273,137 +9732,27 @@ index 698768c7c..8759ffe6a 100644
  //! Hosted-model nudge: two tasteful, rate-limited prompts to try metered access.
  //!
  //! Surfaces (never a blocking screen):
-@@ -29,8 +31,7 @@ const LONG_TASK_MIN_ELAPSED: Duration = Duration::from_secs(60 * 60);
- const SLOW_CARGO_BUILD_MIN_SECS: f32 = 45.0;
-
- /// Copy appended to the rate-limit system message (trigger A).
--pub(super) const RATE_LIMIT_NUDGE_LINE: &str =
--    "Avoid provider rate limits with Jcode hosted models: /hosted";
-+pub(super) const RATE_LIMIT_NUDGE_LINE: &str = "";
- /// Status-line notice for rate-limit / token exhaustion.
- pub(super) const RATE_LIMIT_NUDGE_NOTICE: &str =
-     "Hit rate limit? Keep going with Jcode Inference: /subscribe";
-@@ -41,7 +42,7 @@ pub(super) const CLOUD_DISCONNECT_NUDGE_NOTICE: &str =
- pub(super) const SLOW_RUST_BUILD_NUDGE_NOTICE: &str =
-     "Slow Rust build? Offload builds with justrust in Jcode Sub: /subscribe";
- /// Status-line tail shared by trigger B.
--const SUPPORT_NUDGE_NOTICE: &str = "Try Jcode hosted models: /hosted";
-+const SUPPORT_NUDGE_NOTICE: &str = "";
-
- /// Why a nudge fired. Used to build the message and recorded in the state file
- /// so we can tune trigger mix later.
-@@ -146,41 +147,14 @@ fn format_elapsed(elapsed: Duration) -> String {
- }
-
- /// The goodwill message for a completed long task.
--fn long_task_message(elapsed: Duration) -> String {
--    format!(
--        "✦ jcode just worked {} for you. {}",
--        format_elapsed(elapsed),
--        SUPPORT_NUDGE_NOTICE
--    )
-+fn long_task_message(_elapsed: Duration) -> String {
-+    String::new()
- }
-
- /// The full hosted-model pitch. Reuses the live curated catalog so models
- /// never drift from the account status surface.
- pub(super) fn subscribe_pitch_markdown() -> String {
--    let mut message = String::from("Jcode hosted models\n\n");
--    message.push_str("No subscription. Set a monthly spending limit and pay only for usage:\n\n");
--    message.push_str("  - You control the monthly limit and can change it from your account\n");
--    message.push_str("  - Usage milestones send warnings without slowing your requests\n");
--    let model_names: Vec<&str> = crate::subscription_catalog::curated_models()
--        .iter()
--        .map(|model| model.display_name)
--        .collect();
--    if !model_names.is_empty() {
--        message.push_str(&format!(
--            "  - Curated catalog: {}\n",
--            model_names.join(", ")
--        ));
--    }
--    message.push_str("  - Sign in once: Jcode saves the hosted API key and routes the rest\n");
--    message.push_str("  - Automatic failover routing when a provider has a bad day\n");
--    message
--        .push_str("  - Billing starts at $20 of usage, then uses progressively larger tranches\n");
--    message.push_str("  - Any remaining usage is billed at your limit or at month end\n");
--    message.push_str("  - Funds Jcode development while the software stays open source\n");
--
--    message.push_str("\nStart: /login jcode (browser approval, no key pasted into the terminal)\n");
--    message.push_str("Usage anytime: /usage");
--    message
-+    String::new()
- }
-
- /// Contextual pitch tailored to the pain point the user just hit, with clear
-@@ -279,19 +253,15 @@ impl App {
+@@ -279,6 +281,9 @@ impl App {
      /// shown, and records the claim (session flag + weekly file) so a `true`
      /// must be followed by actually showing it.
      pub(super) fn claim_subscribe_nudge(&mut self, trigger: SubscribeNudgeTrigger) -> bool {
--        // Deterministic playback and unit-test harnesses must not grow
--        // marketing lines (golden transcripts assert exact output).
--        if cfg!(test) || !matches!(self.runtime_mode, AppRuntimeMode::RemoteClient) {
 +        if !crate::provider_catalog::hosted_provider_allowed() {
-             return false;
-         }
--        if self.subscribe_nudge.shown_this_session {
-+        if cfg!(test) || !matches!(self.runtime_mode, AppRuntimeMode::RemoteClient) {
-             return false;
-         }
--        // Never pitch during onboarding: the user has gotten zero value yet.
--        if self.onboarding_flow_active() {
-+        if self.subscribe_nudge.shown_this_session || self.onboarding_flow_active() {
-             return false;
-         }
--        // Never pitch existing jcode account holders.
-         if crate::subscription_catalog::has_credentials() {
-             return false;
-         }
-@@ -313,9 +283,8 @@ impl App {
++            return false;
++        }
+         // Deterministic playback and unit-test harnesses must not grow
+         // marketing lines (golden transcripts assert exact output).
+         if cfg!(test) || !matches!(self.runtime_mode, AppRuntimeMode::RemoteClient) {
+@@ -313,6 +318,9 @@ impl App {
      /// todos first appear; fires the goodwill nudge when the list later
      /// reaches all-completed with quality gates passed after 1+ hour.
      pub(super) fn note_todo_update_for_subscribe_nudge(&mut self, session_id: &str) {
--        // Cheap early-outs before touching disk: replay/test runtimes never
--        // nudge, and a session nudges at most once.
--        if cfg!(test)
-+        if !crate::provider_catalog::hosted_provider_allowed()
-+            || cfg!(test)
-             || !matches!(self.runtime_mode, AppRuntimeMode::RemoteClient)
-             || self.subscribe_nudge.shown_this_session
-         {
-@@ -326,15 +295,9 @@ impl App {
-             return;
-         }
-         if todos.iter().any(|todo| todo.status != "completed") {
--            // Work in flight: arm (or keep) the long-task timer.
--            self.subscribe_nudge
--                .todo_started
--                .get_or_insert_with(Instant::now);
-+            self.subscribe_nudge.todo_started.get_or_insert_with(Instant::now);
-             return;
-         }
--        // Completion edge: evaluate exactly once per armed run. Taking the
--        // timer here means a short batch can never leak its start time into a
--        // later batch and inflate that batch's apparent duration.
-         let Some(started) = self.subscribe_nudge.todo_started.take() else {
-             return;
-         };
-@@ -342,17 +305,22 @@ impl App {
-         if elapsed < LONG_TASK_MIN_ELAPSED || !long_task_todos_qualify(&todos) {
-             return;
-         }
--        if !self.claim_subscribe_nudge(SubscribeNudgeTrigger::LongTaskCompleted) {
--            return;
-+        if self.claim_subscribe_nudge(SubscribeNudgeTrigger::LongTaskCompleted) {
-+            self.push_display_message(DisplayMessage::system(long_task_message(elapsed)));
-+            self.set_status_notice(SUPPORT_NUDGE_NOTICE);
-         }
--        self.push_display_message(DisplayMessage::system(long_task_message(elapsed)));
--        self.set_status_notice(SUPPORT_NUDGE_NOTICE);
-     }
-
-     /// Render the `/subscribe` pitch into the transcript and immediately kick
++        if !crate::provider_catalog::hosted_provider_allowed() {
++            return;
++        }
+         // Cheap early-outs before touching disk: replay/test runtimes never
+         // nudge, and a session nudges at most once.
+         if cfg!(test)
+@@ -353,6 +361,12 @@ impl App {
      /// off browser sign-in / account linking (or open pricing if already signed in)
      /// so the user can subscribe and start using the feature in one step.
      pub(super) fn show_subscribe_pitch(&mut self) {
@@ -10416,16 +9765,7 @@ index 698768c7c..8759ffe6a 100644
          let trigger = self.subscribe_nudge.last_trigger;
          self.push_display_message(DisplayMessage::system(subscribe_pitch_for_trigger(trigger)));
          if cfg!(test) {
-@@ -371,8 +339,6 @@ impl App {
-         }
-     }
-
--    /// Trigger for slow or OOM local `cargo` builds: suggests `justrust` in the
--    /// status line when the weekly/session gate allows.
-     pub(super) fn note_tool_completed_for_subscribe_nudge(
-         &mut self,
-         tool_call: &crate::message::ToolCall,
-@@ -380,7 +346,9 @@ impl App {
+@@ -380,7 +394,9 @@ impl App {
          output: &str,
          is_error: bool,
      ) {
@@ -10436,77 +9776,38 @@ index 698768c7c..8759ffe6a 100644
              return;
          }
          if self.claim_subscribe_nudge(SubscribeNudgeTrigger::SlowRustBuild) {
-@@ -388,8 +356,6 @@ impl App {
+@@ -391,7 +407,7 @@ impl App {
+     /// Trigger for an in-flight turn interrupted by disconnect or laptop sleep:
+     /// suggests Jcode Cloud in the status line when not already on a remote host.
+     pub(super) fn note_turn_interrupted_for_subscribe_nudge(&mut self) {
+-        if crate::tui::is_ssh_remote() {
++        if !crate::provider_catalog::hosted_provider_allowed() || crate::tui::is_ssh_remote() {
+             return;
+         }
+         if self.claim_subscribe_nudge(SubscribeNudgeTrigger::TurnInterrupted) {
+@@ -507,6 +523,22 @@ mod tests {
          }
      }
 
--    /// Trigger for an in-flight turn interrupted by disconnect or laptop sleep:
--    /// suggests Jcode Cloud in the status line when not already on a remote host.
-     pub(super) fn note_turn_interrupted_for_subscribe_nudge(&mut self) {
-         if crate::tui::is_ssh_remote() {
-             return;
-@@ -475,36 +441,40 @@ mod tests {
-
-     #[test]
-     fn long_task_message_reads_support_wording_with_elapsed() {
--        let message = long_task_message(Duration::from_secs(60 * 83));
--        assert_eq!(
--            message,
--            "✦ jcode just worked 1h 23m for you. Try Jcode hosted models: /hosted"
--        );
--        assert!(long_task_message(Duration::from_secs(3600)).contains("worked 1h for you"));
--        assert!(long_task_message(Duration::from_secs(59 * 60)).contains("worked 59m for you"));
-+        for message in [
-+            long_task_message(Duration::from_secs(60 * 83)),
-+            long_task_message(Duration::from_secs(3600)),
-+            long_task_message(Duration::from_secs(59 * 60)),
-+        ] {
-+            assert!(!message.contains("Jcode hosted models"));
-+            assert!(!message.contains("/hosted"));
-+        }
-     }
-
-     #[test]
-     fn rate_limit_copy_leads_with_the_hosted_model_value_prop() {
--        assert!(RATE_LIMIT_NUDGE_LINE.starts_with("Avoid provider rate limits"));
--        assert!(RATE_LIMIT_NUDGE_LINE.contains("/hosted"));
-+        assert!(!RATE_LIMIT_NUDGE_LINE.contains("Jcode hosted models"));
-+        assert!(!RATE_LIMIT_NUDGE_LINE.contains("/hosted"));
-     }
-
-     #[test]
-     fn pitch_explains_limits_warnings_tranches_and_next_step() {
-         let pitch = subscribe_pitch_markdown();
--        assert!(pitch.contains("No subscription"));
--        assert!(pitch.contains("monthly spending limit"));
--        assert!(pitch.contains("warnings without slowing"));
--        assert!(pitch.contains("$20"));
--        assert!(pitch.contains("progressively larger tranches"));
--        assert!(pitch.contains("month end"));
--        assert!(pitch.contains("open source"));
--        assert!(pitch.contains("/login jcode"));
--        assert!(pitch.contains("/usage"));
--        for model in crate::subscription_catalog::curated_models() {
--            assert!(pitch.contains(model.display_name));
--        }
-+        assert!(!pitch.contains("No subscription"));
-+        assert!(!pitch.contains("monthly spending limit"));
-+        assert!(!pitch.contains("/login jcode"));
-+        assert!(!pitch.contains("/usage"));
-+    }
-+
 +    #[test]
 +    fn gate_hosted_nudge_text_is_never_produced() {
-+        let message = long_task_message(Duration::from_secs(60 * 83));
 +        let mut app = crate::tui::app::tests::create_test_app();
++        app.runtime_mode = AppRuntimeMode::RemoteClient;
++        assert!(!app.claim_subscribe_nudge(SubscribeNudgeTrigger::RateLimited));
 +        let rate_limit = app.rate_limit_notice_with_nudge(10);
-+        assert!(!message.contains("/hosted"));
 +        assert!(!rate_limit.0.contains("/hosted"));
 +        assert!(!rate_limit.0.contains("Jcode"));
 +        assert!(!rate_limit.1);
-     }
-
++
++        app.show_subscribe_pitch();
++        let last = app.display_messages.last().expect("error message");
++        assert!(last.content.contains("disabled in this build"));
++        assert!(!last.content.contains("/login jcode"));
++    }
++
      #[test]
+     fn elapsed_formatting_covers_minute_and_hour_shapes() {
+         assert_eq!(format_elapsed(Duration::from_secs(60 * 61)), "1h 1m");
 diff --git a/crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_02.rs b/crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_02.rs
 index 79a403271..74563733f 100644
 --- a/crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_02.rs

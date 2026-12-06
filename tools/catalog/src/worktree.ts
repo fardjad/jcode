@@ -8,7 +8,7 @@ import type { Patch } from "./patches";
 /** Run Git without suppressing diagnostics on failure. */
 export function git(cwd: string, args: string[], options: { env?: Record<string, string>; raw?: boolean; lockFds?: number[] } = {}): string {
   const stdio: ["ignore", "pipe", "pipe", ...("ignore" | number)[]] = ["ignore", "pipe", "pipe"];
-  for (const fd of options.lockFds ?? []) {
+  if (process.platform !== "win32") for (const fd of options.lockFds ?? []) {
     if (!Number.isSafeInteger(fd) || fd < 3) throw new Error(`invalid lock descriptor: ${fd}`);
     while (stdio.length <= fd) stdio.push("ignore");
     stdio[fd] = fd;

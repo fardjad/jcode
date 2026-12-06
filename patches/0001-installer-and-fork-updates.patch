@@ -53,8 +53,6 @@ cargo test -p jcode-app-core update_repository_termux_with_cargo_selects_checksu
 cargo test -p jcode update_repository --lib
 ---
  README.md                                     |  19 +
- .../src/server/runtime_upgrade.rs             |  21 +-
- .../src/server/runtime_upgrade_tests.rs       |   2 +
  .../jcode-app-core/src/tool/selfdev/setup.rs  |  11 +-
  crates/jcode-app-core/src/update.rs           | 364 +++++++++++++-----
  crates/jcode-app-core/src/update_dev_guard.rs |  35 +-
@@ -72,7 +70,7 @@ cargo test -p jcode update_repository --lib
  scripts/test_install_release_policy.sh        |  79 ++++
  src/cli/selfdev.rs                            |  89 ++++-
  src/cli/startup.rs                            |  43 +++
- 20 files changed, 1233 insertions(+), 187 deletions(-)
+ 18 files changed, 1211 insertions(+), 186 deletions(-)
  create mode 100644 scripts/lib/install_release_policy.sh
  create mode 100755 scripts/test_install_release_policy.sh
 
@@ -113,53 +111,6 @@ index 4b7cb6d88..754b903a5 100644
  <div align="center">
 
  ## Benches
-diff --git a/crates/jcode-app-core/src/server/runtime_upgrade.rs b/crates/jcode-app-core/src/server/runtime_upgrade.rs
-index 219959ccd..9f4482820 100644
---- a/crates/jcode-app-core/src/server/runtime_upgrade.rs
-+++ b/crates/jcode-app-core/src/server/runtime_upgrade.rs
-@@ -350,7 +350,26 @@ fn replace_after_delivery_checkpoint(
-     // The shared replace_process helper logs on failure. Logging hooks may
-     // publish bus events, so use raw exec while holding the publication fence.
-     use std::os::unix::process::CommandExt;
--    Ok(command.exec())
-+    let sigpipe = sigpipe_action().context("save SIGPIPE disposition before runtime exec")?;
-+    let error = command.exec();
-+    // CommandExt::exec can reset SIGPIPE before attempting exec. If it returns,
-+    // the old runtime is still serving and must keep its original disposition.
-+    // SAFETY: sigpipe was initialized by sigaction for this same signal.
-+    if unsafe { libc::sigaction(libc::SIGPIPE, &sigpipe, std::ptr::null_mut()) } == -1 {
-+        return Err(std::io::Error::last_os_error()).context("restore SIGPIPE after failed exec");
-+    }
-+    Ok(error)
-+}
-+
-+#[cfg(unix)]
-+fn sigpipe_action() -> std::io::Result<libc::sigaction> {
-+    let mut action = std::mem::MaybeUninit::uninit();
-+    // SAFETY: A null action queries the disposition into writable storage.
-+    if unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), action.as_mut_ptr()) } == -1 {
-+        return Err(std::io::Error::last_os_error());
-+    }
-+    // SAFETY: sigaction initialized the result on success.
-+    Ok(unsafe { action.assume_init() })
- }
-
- type SessionIndex = std::collections::HashMap<String, Arc<Mutex<crate::agent::Agent>>>;
-diff --git a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
-index 66b91a561..7a104282a 100644
---- a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
-+++ b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
-@@ -193,8 +193,10 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
-     // Never execute a fixture or a real runtime from this unit test. A missing
-     // command deterministically exercises exec's error return in this process.
-     let mut command = std::process::Command::new("/jcode-test-missing-runtime/no-exec");
-+    let before = sigpipe_action().unwrap();
-     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
-     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-+    assert_eq!(sigpipe_action().unwrap().sa_sigaction, before.sa_sigaction);
-     assert!(bus.try_runtime_delivery_idle(checkpoint).is_some());
-     drop(prepared);
-     assert!(gate.try_enter().is_ok());
 diff --git a/crates/jcode-app-core/src/tool/selfdev/setup.rs b/crates/jcode-app-core/src/tool/selfdev/setup.rs
 index 47413b7bc..3d47f00b2 100644
 --- a/crates/jcode-app-core/src/tool/selfdev/setup.rs

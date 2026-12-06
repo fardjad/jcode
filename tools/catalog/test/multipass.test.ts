@@ -26,9 +26,9 @@ async function fixture(actualCli = false) {
     if (actualCli) for (const name of ["clean", "cli", "eval", "isolation", "metadata", "nextest", "patches", "primitives", "sdk", "validate", "worktree"]) {
       file(`tools/catalog/src/${name}.ts`, readFileSync(join(import.meta.dir, `../src/${name}.ts`), "utf8"));
     }
+    file("tools/catalog/src/multipass.ts", readFileSync(join(import.meta.dir, "../src/multipass.ts"), "utf8"));
     git("add", ".");
     if (!actualCli) file("tools/catalog/src/cli.ts", "uncommitted edit");
-    file("tools/catalog/src/multipass.ts", readFileSync(join(import.meta.dir, "../src/multipass.ts"), "utf8"));
     file("tools/catalog/src/new.ts", "new source");
     file("customizations/workers/evals/config.toml", "dummy-secret", 0o600);
     file("customizations/workers/evals/results/old/summary.json", "prior result");

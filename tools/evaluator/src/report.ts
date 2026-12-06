@@ -80,6 +80,7 @@ function renderScenarioSection(result: Obj, headingLevel: number): string[] {
     if (typeof costs.cacheReadInputTokens === "number") parts.push(`cache read: ${formatInt(costs.cacheReadInputTokens)}`);
     lines.push(`- ${parts.join(" | ")}`);
     const bySession = asObj(costs.bySession);
+    const tokensBySession = asObj(costs.tokensBySession);
     const sessions = asList(evidence?.sessions);
     if (sessions.length) {
       lines.push("", "| Session | Role | Messages | Input | Output | Cache read | Cost (USD) |", "| --- | --- | ---: | ---: | ---: | ---: | ---: |");
@@ -88,14 +89,23 @@ function renderScenarioSection(result: Obj, headingLevel: number): string[] {
         const sid = asStr(s?.id);
         if (!s || !sid) continue;
         const pers = asObj(s.persisted);
-        const role = asStr(asObj(pers?.worker_blueprint_policy)?.name) ?? (pers?.parent_id == null ? "coordinator" : "unknown");
+        const policy = asObj(pers?.worker_blueprint_policy);
+        const listing = asObj(pers?.listing);
+        const role = asStr(policy?.name) ?? (!!pers && !policy && pers.parent_id == null && listing?.parent_session_id == null ? "coordinator" : "unknown");
         const msgs = asList(pers?.messages);
+        const recorded = asObj(tokensBySession?.[sid]);
         let inp = 0, out = 0, cache = 0;
-        for (const m of msgs) {
-          const u = asObj(asObj(m)?.token_usage);
-          if (typeof u?.input_tokens === "number") inp += u.input_tokens;
-          if (typeof u?.output_tokens === "number") out += u.output_tokens;
-          if (typeof u?.cache_read_input_tokens === "number") cache += u.cache_read_input_tokens;
+        if (recorded) {
+          if (typeof recorded.inputTokens === "number") inp = recorded.inputTokens;
+          if (typeof recorded.outputTokens === "number") out = recorded.outputTokens;
+          if (typeof recorded.cacheReadInputTokens === "number") cache = recorded.cacheReadInputTokens;
+        } else {
+          for (const m of msgs) {
+            const u = asObj(asObj(m)?.token_usage);
+            if (typeof u?.input_tokens === "number") inp += u.input_tokens;
+            if (typeof u?.output_tokens === "number") out += u.output_tokens;
+            if (typeof u?.cache_read_input_tokens === "number") cache += u.cache_read_input_tokens;
+          }
         }
         lines.push(`| \`${cell(sid)}\` | ${cell(role)} | ${msgs.length} | ${formatInt(inp)} | ${formatInt(out)} | ${formatInt(cache)} | ${formatUsd(bySession?.[sid])} |`);
       }

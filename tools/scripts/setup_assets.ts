@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -10,7 +10,7 @@ const unsupportedLinks: Record<string, true> = { EPERM: true, EACCES: true, ENOS
 const blueprints = ["coordinator.md", "routine.md", "advanced.md", "expert.md"];
 
 type Asset = { name: string; source: string; allowlist?: Set<string> };
-type Options = { copy?: boolean; link?: typeof symlinkSync };
+type Options = { copy?: boolean; link?: typeof symlinkSync; rename?: typeof renameSync };
 
 function allowlist(source: string): Set<string> {
   const entries = new Set<string>();
@@ -50,7 +50,18 @@ function managedLink(destination: string, source: string): boolean {
 }
 
 function excluded(name: string): boolean {
-  return name === ".git" || name === ".gitignore" || name === ".DS_Store" || name === "__pycache__" || name.endsWith(".swp") || name.endsWith(".test.ts") || /^test_.*\.py$/.test(name) || /\.py[cod]$/.test(name);
+  return (
+    name === ".git" ||
+    name === ".gitignore" ||
+    name === ".DS_Store" ||
+    name === "__pycache__" ||
+    name.endsWith(".swp") ||
+    name.endsWith(".test.ts") ||
+    name.endsWith("_test.py") ||
+    name.endsWith("_test.sh") ||
+    /^test_.*\.py$/.test(name) ||
+    /\.py[cod]$/.test(name)
+  );
 }
 
 function copyTree(source: string, destination: string, names?: Set<string>, includeRootFiles = false): void {
@@ -68,12 +79,20 @@ function copyTree(source: string, destination: string, names?: Set<string>, incl
   }
 }
 
-function installCopy(home: string, source: string, destination: string, names?: Set<string>, includeRootFiles = false): void {
+function installCopy(
+  home: string,
+  source: string,
+  destination: string,
+  names?: Set<string>,
+  includeRootFiles = false,
+  rename: typeof renameSync = renameSync,
+): void {
   const staging = mkdtempSync(join(home, ".jcode-asset-"));
   const prepared = join(staging, "asset");
+  const isDir = statSync(source).isDirectory();
   let removedLink = false;
   try {
-    if (statSync(source).isDirectory()) copyTree(source, prepared, names, includeRootFiles);
+    if (isDir) copyTree(source, prepared, names, includeRootFiles);
     else { copyFileSync(source, prepared); chmodSync(prepared, (statSync(source).mode & 0o111) ? 0o755 : 0o644); }
     const prior = existing(destination);
     if (prior) {
@@ -82,11 +101,10 @@ function installCopy(home: string, source: string, destination: string, names?: 
       removedLink = true;
     }
     try {
-      if (statSync(prepared).isDirectory()) copyTree(prepared, destination);
-      else { copyFileSync(prepared, destination, constants.COPYFILE_EXCL); chmodSync(destination, (statSync(prepared).mode & 0o111) ? 0o755 : 0o644); }
+      rename(prepared, destination);
     }
     catch (error) {
-      if (removedLink && !existing(destination)) symlinkSync(source, destination, statSync(source).isDirectory() ? "dir" : "file");
+      if (removedLink && !existing(destination)) symlinkSync(source, destination, isDir ? "dir" : "file");
       throw error;
     }
   } finally { rmSync(staging, { recursive: true, force: true }); }
@@ -103,30 +121,31 @@ export function installAssets(root: string, targetHome: string, options: Options
   }
   const messages: string[] = [];
   const link = options.link ?? symlinkSync;
+  const rename = options.rename ?? renameSync;
   for (const asset of entries) {
     const destination = join(home, asset.name);
     if (options.copy) {
-      installCopy(home, asset.source, destination, asset.allowlist, asset.name === "plugins");
+      installCopy(home, asset.source, destination, asset.allowlist, asset.name === "plugins", rename);
       messages.push(`${asset.name}: copied`);
     } else if (managedLink(destination, asset.source)) messages.push(`${asset.name}: already linked`);
     else {
       try { link(asset.source, destination, "dir"); messages.push(`${asset.name}: linked`); }
       catch (error) {
         if (!unsupportedLinks[(error as NodeJS.ErrnoException).code ?? ""]) throw error;
-        installCopy(home, asset.source, destination, asset.allowlist, asset.name === "plugins");
+        installCopy(home, asset.source, destination, asset.allowlist, asset.name === "plugins", rename);
         messages.push(`${asset.name}: copied (symlinks unavailable)`);
       }
     }
   }
   const destination = join(home, "config.toml");
   if (existing(destination) && !managedLink(destination, config)) messages.push("config.toml: skipped existing unmanaged file");
-  else if (options.copy) { installCopy(home, config, destination); messages.push("config.toml: copied"); }
+  else if (options.copy) { installCopy(home, config, destination, undefined, false, rename); messages.push("config.toml: copied"); }
   else if (managedLink(destination, config)) messages.push("config.toml: already linked");
   else {
     try { link(config, destination, "file"); messages.push("config.toml: linked"); }
     catch (error) {
       if (!unsupportedLinks[(error as NodeJS.ErrnoException).code ?? ""]) throw error;
-      installCopy(home, config, destination);
+      installCopy(home, config, destination, undefined, false, rename);
       messages.push("config.toml: copied (symlinks unavailable)");
     }
   }

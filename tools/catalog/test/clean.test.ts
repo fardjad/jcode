@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanCatalog } from "../src/clean";
 import { shortTempRoot } from "../src/isolation";
@@ -31,12 +31,12 @@ function makeFixture() {
   put(root, ".tools/worker-eval/builds/hash1/build.log", "build-log");
   put(root, ".tools/worker-eval/provenance/hash1.json", "{}");
   put(root, ".tools/patch-tests/run1.log", "patch-log");
+  put(root, ".tools/patch-tests/runner.lock", "");
   put(root, ".tools/nextest/exclusions/v1.2.0.json", "keep-exclusions");
   put(root, ".tools/cargo-target/debug/bin", "cargo-cache");
   put(root, ".patched-jcode/target/debug/bin", "patched-target");
   put(root, ".patched-jcode/Cargo.toml", "keep-source");
   put(root, ".tools/worker-eval/worktree/Cargo.toml", "eval-worktree");
-  put(root, ".git/patch-worktrees/preserved-v0.99.1/file", "old-worktree");
 
   const staleTemp = put(tempRoot, "jcode-eval-stale/file", "stale");
   const recentTemp = put(tempRoot, "jcode-eval-recent/file", "recent");
@@ -48,29 +48,33 @@ function makeFixture() {
 }
 
 describe("cleanCatalog", () => {
-  test("dry-run reports targets without deleting anything", async () => {
+  test("dry-run reports targets without deleting anything or failing on held locks", async () => {
     const f = makeFixture();
-    const report = await cleanCatalog(f.root, { dryRun: true, tempDirs: [f.tempRoot] });
-    expect(report.dryRun).toBe(true);
-    expect(report.removed.length).toBeGreaterThanOrEqual(7);
+    const lockPath = join(f.root, ".tools/worker-eval/build.lock");
+    await withFileLock(lockPath, async () => {
+      const report = await cleanCatalog(f.root, { dryRun: true, all: true, tempDirs: [f.tempRoot] });
+      expect(report.dryRun).toBe(true);
+      expect(report.removed.length).toBeGreaterThanOrEqual(6);
+      expect(report.removed.some((entry) => entry.path.endsWith(".lock"))).toBe(false);
+    });
     expect(existsSync(join(f.root, "customizations/workers/evals/results/worker-eval-old"))).toBe(true);
     expect(existsSync(join(f.tempRoot, "jcode-eval-stale"))).toBe(true);
   });
 
-  test("default clean removes eval/temp/preserved worktrees and keeps configs and Cargo caches", async () => {
+  test("default clean removes eval/temp artifacts and preserves lock files, configs, and Cargo caches", async () => {
     const f = makeFixture();
     const report = await cleanCatalog(f.root, { tempDirs: [f.tempRoot] });
-    expect(report.removed.length).toBeGreaterThanOrEqual(7);
+    expect(report.removed.length).toBeGreaterThanOrEqual(6);
 
     expect(existsSync(join(f.root, "customizations/workers/evals/results/worker-eval-old"))).toBe(false);
     expect(existsSync(join(f.root, ".tools/worker-eval/multipass/run-abc"))).toBe(false);
     expect(existsSync(join(f.root, ".tools/worker-eval/builds/hash1"))).toBe(false);
     expect(existsSync(join(f.root, ".tools/worker-eval/provenance/hash1.json"))).toBe(false);
     expect(existsSync(join(f.root, ".tools/patch-tests/run1.log"))).toBe(false);
-    expect(existsSync(join(f.root, ".git/patch-worktrees/preserved-v0.99.1"))).toBe(false);
     expect(existsSync(join(f.tempRoot, "jcode-eval-stale"))).toBe(false);
 
     // Preserved
+    expect(existsSync(join(f.root, ".tools/patch-tests/runner.lock"))).toBe(true);
     expect(existsSync(join(f.root, "customizations/workers/evals/config.toml"))).toBe(true);
     expect(existsSync(join(f.root, ".tools/nextest/exclusions/v1.2.0.json"))).toBe(true);
     expect(existsSync(join(f.root, ".tools/cargo-target/debug/bin"))).toBe(true);
@@ -88,14 +92,70 @@ describe("cleanCatalog", () => {
     expect(existsSync(join(f.root, ".patched-jcode/Cargo.toml"))).toBe(true);
   });
 
-  test("--all refuses while build.lock is actively held", async () => {
+  test("default clean refuses while build.lock or runner.lock is actively held", async () => {
     const f = makeFixture();
-    const lockPath = join(f.root, ".tools/worker-eval/build.lock");
-    await withFileLock(lockPath, async () => {
-      await expect(cleanCatalog(f.root, { all: true, tempDirs: [f.tempRoot] })).rejects.toThrow(
-        /active lock is held/,
-      );
+    await withFileLock(join(f.root, ".tools/worker-eval/build.lock"), async () => {
+      await expect(cleanCatalog(f.root, { tempDirs: [f.tempRoot] })).rejects.toThrow(/active lock is held/);
     });
-    expect(existsSync(join(f.root, ".tools/cargo-target/debug/bin"))).toBe(true);
+    expect(existsSync(join(f.root, ".tools/worker-eval/builds/hash1"))).toBe(true);
+
+    await withFileLock(join(f.root, ".tools/patch-tests/runner.lock"), async () => {
+      await expect(cleanCatalog(f.root, { tempDirs: [f.tempRoot] })).rejects.toThrow(/active lock is held/);
+    });
+    expect(existsSync(join(f.root, ".tools/patch-tests/run1.log"))).toBe(true);
+  });
+
+  test("--all refuses while cargo-target locks are actively held", async () => {
+    const f = makeFixture();
+    for (const rel of [
+      ".tools/cargo-target/patch-validation/catalog.lock",
+      ".tools/cargo-target/upstream-learning/catalog.lock",
+    ]) {
+      await withFileLock(join(f.root, rel), async () => {
+        await expect(cleanCatalog(f.root, { all: true, tempDirs: [f.tempRoot] })).rejects.toThrow(
+          /active lock is held/,
+        );
+      });
+      expect(existsSync(join(f.root, ".tools/cargo-target/debug/bin"))).toBe(true);
+    }
+  });
+
+  test("--guest stages Multipass client certs and guards guest cleanup with flock", async () => {
+    if (process.platform === "win32") return;
+    const f = makeFixture();
+    const clientHome = join(f.tempRoot, "client-home");
+    const certDir = join(clientHome, "Library/Application Support/multipass-client-certificate");
+    mkdirSync(certDir, { recursive: true });
+    writeFileSync(join(certDir, "multipass_cert.pem"), "CERT-DATA", { mode: 0o600 });
+    writeFileSync(join(certDir, "multipass_cert_key.pem"), "KEY-DATA", { mode: 0o600 });
+
+    const observed = join(f.tempRoot, "multipass-observed.txt");
+    const fakeMp = join(f.tempRoot, "fake-multipass");
+    writeFileSync(
+      fakeMp,
+      `#!/bin/sh
+set -eu
+if [ "$1" = "exec" ]; then
+  printf 'CERT=%s\\n' "$(cat "$HOME/Library/Application Support/multipass-client-certificate/multipass_cert.pem")" >> "${observed}"
+  printf 'ARGS=%s\\n' "$*" >> "${observed}"
+elif [ "$1" = "purge" ]; then
+  printf 'PURGE=1\\n' >> "${observed}"
+fi
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(fakeMp, 0o755);
+
+    const report = await cleanCatalog(f.root, {
+      guest: "jcode-eval",
+      clientHome,
+      multipassExecutable: fakeMp,
+      tempDirs: [],
+    });
+    expect(report.guestCleaned).toBe("jcode-eval");
+    const log = readFileSync(observed, "utf8");
+    expect(log).toContain("CERT=CERT-DATA");
+    expect(log).toContain('flock -n "$base/build.lock"');
+    expect(log).toContain("PURGE=1");
   });
 });

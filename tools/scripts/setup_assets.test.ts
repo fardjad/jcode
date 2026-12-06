@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
-import type { symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { installAssets } from "./setup_assets";
@@ -16,6 +16,9 @@ function fixture() {
   writeFileSync(join(custom, "plugins/rtk/rtk-transform"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(custom, "plugins/rtk/rtk-transform"), 0o755);
   writeFileSync(join(custom, "plugins/rtk/test_rtk_transform.py"), "tests");
+  writeFileSync(join(custom, "plugins/rtk/rtk_transform_test.py"), "tests");
+  writeFileSync(join(custom, "plugins/rtk/rtk_transform_test.sh"), "tests");
+  writeFileSync(join(custom, "plugins/rtk/helper.py"), "runtime");
   writeFileSync(join(custom, "plugins/rtk/nested/content"), "included");
   writeFileSync(join(custom, "plugins/local/secret"), "not shipped");
   writeFileSync(join(custom, "skills/author-plan/SKILL.md"), "skill");
@@ -46,6 +49,9 @@ test("copy mode filters unallowlisted assets and test files while preserving exe
   expect(readFileSync(join(home, "plugins/rtk/nested/content"), "utf8")).toBe("included");
   expect(statSync(join(home, "plugins/rtk/rtk-transform")).mode & 0o111).not.toBe(0);
   expect(existsSync(join(home, "plugins/rtk/test_rtk_transform.py"))).toBe(false);
+  expect(existsSync(join(home, "plugins/rtk/rtk_transform_test.py"))).toBe(false);
+  expect(existsSync(join(home, "plugins/rtk/rtk_transform_test.sh"))).toBe(false);
+  expect(readFileSync(join(home, "plugins/rtk/helper.py"), "utf8")).toBe("runtime");
   expect(existsSync(join(home, "plugins/local"))).toBe(false);
   expect(existsSync(join(home, "skills/local"))).toBe(false);
   expect(readFileSync(join(home, "skills/author-plan/SKILL.md"), "utf8")).toBe("skill");
@@ -69,6 +75,20 @@ test("unsupported symlink creation falls back to filtered copies", () => {
   expect(lstatSync(join(home, "plugins")).isDirectory()).toBe(true);
   expect(existsSync(join(home, "plugins/local"))).toBe(false);
   expect(readFileSync(join(home, "config.toml"), "utf8")).toBe("[features]\n");
+});
+
+test("copy mode rolls back a replaced managed symlink and cleans staging on rename failure", () => {
+  const { repo, custom, home } = fixture();
+  installAssets(repo, home);
+  const rename = (() => {
+    const error = new Error("simulated rename failure") as NodeJS.ErrnoException;
+    error.code = "EIO";
+    throw error;
+  }) as typeof renameSync;
+  expect(() => installAssets(repo, home, { copy: true, rename })).toThrow("simulated rename failure");
+  expect(lstatSync(join(home, "plugins")).isSymbolicLink()).toBe(true);
+  expect(readlinkSync(join(home, "plugins"))).toBe(join(custom, "plugins"));
+  expect(readdirSync(home).filter(entry => entry.startsWith(".jcode-asset-"))).toEqual([]);
 });
 
 test("command installs the real catalog into the explicitly supplied disposable JCODE_HOME", async () => {

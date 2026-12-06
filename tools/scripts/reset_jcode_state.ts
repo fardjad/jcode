@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const defaultRepoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -89,6 +89,11 @@ function safeRealpath(path: string): string | undefined {
   }
 }
 
+function nonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function isManagedAssetSymlink(entryPath: string, name: string, customRoot: string | undefined): boolean {
   if (!MANAGED_ASSET_LINKS[name] || !customRoot) return false;
   let info;
@@ -100,7 +105,8 @@ function isManagedAssetSymlink(entryPath: string, name: string, customRoot: stri
   if (!info.isSymbolicLink()) return false;
   const resolved = safeRealpath(entryPath);
   if (!resolved) return false;
-  return resolved === customRoot || resolved.startsWith(`${customRoot}/`);
+  const rel = relative(customRoot, resolved);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function isAuthOrKeyFile(name: string): boolean {
@@ -119,24 +125,27 @@ function isRepoCheckout(entryPath: string, repoRealpath: string | undefined): bo
 }
 
 export function resolveRuntimeDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.JCODE_RUNTIME_DIR) return env.JCODE_RUNTIME_DIR;
-  if (env.XDG_RUNTIME_DIR) return env.XDG_RUNTIME_DIR;
-  if (process.platform === "darwin" && env.TMPDIR) return env.TMPDIR;
-  const discriminator = process.getuid ? String(process.getuid()) : (env.USER ?? "user");
+  const jcodeRuntime = nonEmpty(env.JCODE_RUNTIME_DIR);
+  if (jcodeRuntime) return jcodeRuntime;
+  const xdgRuntime = nonEmpty(env.XDG_RUNTIME_DIR);
+  if (xdgRuntime) return xdgRuntime;
+  const macTmp = process.platform === "darwin" ? nonEmpty(env.TMPDIR) : undefined;
+  if (macTmp) return macTmp;
+  const discriminator = process.getuid ? String(process.getuid()) : (nonEmpty(env.USER) ?? "user");
   return join(tmpdir(), `jcode-${discriminator}`);
 }
 
 export function resolveTaskDir(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.TMPDIR ?? tmpdir(), "jcode-bg-tasks");
+  return join(nonEmpty(env.TMPDIR) ?? tmpdir(), "jcode-bg-tasks");
 }
 
-function defaultCheckRunning(runtimeDir: string): boolean {
-  if (existsSync(join(runtimeDir, "jcode.sock"))) {
+function defaultCheckRunning(): boolean {
+  try {
     const pgrep = Bun.spawnSync(["pgrep", "-x", "jcode"], { stdout: "pipe", stderr: "pipe" });
-    if (pgrep.exitCode === 0 && pgrep.stdout.toString().trim().length > 0) return true;
+    return pgrep.exitCode === 0 && pgrep.stdout.toString().trim().length > 0;
+  } catch {
+    return false;
   }
-  const pgrep = Bun.spawnSync(["pgrep", "-x", "jcode"], { stdout: "pipe", stderr: "pipe" });
-  return pgrep.exitCode === 0 && pgrep.stdout.toString().trim().length > 0;
 }
 
 function formatBytes(bytes: number): string {
@@ -154,15 +163,15 @@ function formatBytes(bytes: number): string {
 export function resetJcodeState(options: ResetOptions = {}): ResetReport {
   const dryRun = options.dryRun ?? false;
   const force = options.force ?? false;
-  const home = resolve(options.home ?? homedir());
-  const jcodeDir = resolve(options.jcodeDir ?? process.env.JCODE_HOME ?? join(home, ".jcode"));
-  const runtimeDir = resolve(options.runtimeDir ?? resolveRuntimeDir());
-  const taskDir = resolve(options.taskDir ?? resolveTaskDir());
-  const repoRoot = resolve(options.repoRoot ?? defaultRepoRoot);
+  const home = resolve(nonEmpty(options.home) ?? homedir());
+  const jcodeDir = resolve(nonEmpty(options.jcodeDir) ?? nonEmpty(process.env.JCODE_HOME) ?? join(home, ".jcode"));
+  const runtimeDir = resolve(nonEmpty(options.runtimeDir) ?? resolveRuntimeDir());
+  const taskDir = resolve(nonEmpty(options.taskDir) ?? resolveTaskDir());
+  const repoRoot = resolve(nonEmpty(options.repoRoot) ?? defaultRepoRoot);
   const repoRealpath = safeRealpath(repoRoot);
   const customRoot = safeRealpath(join(repoRoot, "customizations"));
 
-  const isRunning = options.checkRunning ?? (() => defaultCheckRunning(runtimeDir));
+  const isRunning = options.checkRunning ?? defaultCheckRunning;
   if (!force && isRunning()) {
     throw new Error("refusing to reset jcode state while a jcode process is running (pass --force to override)");
   }

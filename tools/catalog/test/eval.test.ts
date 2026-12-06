@@ -7,11 +7,30 @@ import { prepareWorkerEvalBuild, runWorkerEvaluation } from "../src/eval";
 import { withFileLock } from "../src/primitives";
 
 const roots: string[] = [];
-const originalPath = process.env.PATH;
+const originalEnv = {
+  PATH: process.env.PATH,
+  TEST_BUN: process.env.TEST_BUN,
+  JCODE_PROVIDER_TEST: process.env.JCODE_PROVIDER_TEST,
+};
 const primitives = new URL("../src/primitives.ts", import.meta.url).pathname;
 
+function restoreEnv(): void {
+  if (originalEnv.PATH === undefined) delete process.env.PATH;
+  else process.env.PATH = originalEnv.PATH;
+  if (originalEnv.TEST_BUN === undefined) delete process.env.TEST_BUN;
+  else process.env.TEST_BUN = originalEnv.TEST_BUN;
+  if (originalEnv.JCODE_PROVIDER_TEST === undefined) delete process.env.JCODE_PROVIDER_TEST;
+  else process.env.JCODE_PROVIDER_TEST = originalEnv.JCODE_PROVIDER_TEST;
+}
+
 function git(root: string, ...args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd: root,
+    env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
   return result.stdout.toString();
 }
@@ -102,7 +121,7 @@ cargo test second`);
   const rustc = join(root, "fake-bin", "rustc");
   writeFileSync(rustc, "#!/bin/sh\nprintf 'rustc 1.0.0 (fixture)\\nhost: fixture-host\\n'\n");
   chmodSync(rustc, 0o755);
-  process.env.PATH = `${join(root, "fake-bin")}:${originalPath ?? ""}`;
+  process.env.PATH = `${join(root, "fake-bin")}:${originalEnv.PATH ?? ""}`;
   process.env.TEST_BUN = process.execPath;
   writeFileSync(join(root, ".tools", "check-lock.ts"), `import { withFileLock } from ${JSON.stringify(primitives)};
 const root = process.env.JCODE_CATALOG_ROOT!;
@@ -143,9 +162,7 @@ if (mode === 'run' && existsSync(root + '/.tools/hold-evaluation')) {
 }
 
 afterEach(() => {
-  process.env.PATH = originalPath;
-  delete process.env.TEST_BUN;
-  delete process.env.JCODE_PROVIDER_TEST;
+  restoreEnv();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -259,20 +276,24 @@ test("preflight failure precedes any native build and passes the selected scenar
 test("evaluation receives provenance and binaries under the build lock in a scrubbed environment", async () => {
   const root = fixture();
   process.env.JCODE_PROVIDER_TEST = "must-not-leak";
-  await runWorkerEvaluation(root, "scenario-one");
-  const [preflight, run] = events(root);
-  expect(preflight.args[0]).toBe("validate-settings");
-  expect(run.args[0]).toBe("run");
-  expect(run.args.slice(-2)).toEqual(["--scenario", "scenario-one"]);
-  expect(run.locked).toBe(true);
-  expect(run.provenance.action).toBe("built");
-  expect(run.provenance.build_check_seconds).toBeGreaterThanOrEqual(0);
-  expect(run.args[run.args.indexOf("--binary") + 1]).toBe(run.provenance.binary_paths.jcode);
-  expect(run.args[run.args.indexOf("--bridge") + 1]).toBe(run.provenance.binary_paths["jcode-harness-api-bridge"]);
-  expect(run.home).not.toBe(process.env.HOME);
-  expect(run.jcodeHome).toBe(join(run.home, ".jcode"));
-  expect(run.provider).toBeUndefined();
-  await withFileLock(join(root, ".tools", "worker-eval", "build.lock"), async () => {});
+  try {
+    await runWorkerEvaluation(root, "scenario-one");
+    const [preflight, run] = events(root);
+    expect(preflight.args[0]).toBe("validate-settings");
+    expect(run.args[0]).toBe("run");
+    expect(run.args.slice(-2)).toEqual(["--scenario", "scenario-one"]);
+    expect(run.locked).toBe(true);
+    expect(run.provenance.action).toBe("built");
+    expect(run.provenance.build_check_seconds).toBeGreaterThanOrEqual(0);
+    expect(run.args[run.args.indexOf("--binary") + 1]).toBe(run.provenance.binary_paths.jcode);
+    expect(run.args[run.args.indexOf("--bridge") + 1]).toBe(run.provenance.binary_paths["jcode-harness-api-bridge"]);
+    expect(run.home).not.toBe(process.env.HOME);
+    expect(run.jcodeHome).toBe(join(run.home, ".jcode"));
+    expect(run.provider).toBeUndefined();
+    await withFileLock(join(root, ".tools", "worker-eval", "build.lock"), async () => {});
+  } finally {
+    restoreEnv();
+  }
 });
 
 test("propagates evaluator failures and releases the lock", async () => {

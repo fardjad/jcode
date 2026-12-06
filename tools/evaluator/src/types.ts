@@ -16,9 +16,16 @@ export interface SessionEvidence {
   persisted?: unknown;
 }
 
+export interface SessionTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadInputTokens: number;
+}
+
 export interface CostSummary {
   totalUsd: number | null;
   bySession: Record<string, number | null>;
+  tokensBySession?: Record<string, SessionTokenUsage>;
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;

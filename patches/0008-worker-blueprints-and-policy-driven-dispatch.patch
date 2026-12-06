@@ -129,23 +129,24 @@ cargo test -p jcode-terminal-launch
 cargo test -p jcode-tui
 ---
  Cargo.lock                                    |    1 +
- crates/jcode-app-core/src/agent.rs            |  593 ++++-
+ crates/jcode-app-core/src/agent.rs            |  676 ++++-
  .../src/agent/conversation_reset.rs           |   41 +-
+ .../src/agent/idle_hibernation.rs             |    2 +
  crates/jcode-app-core/src/agent/prompting.rs  |   25 +-
- crates/jcode-app-core/src/agent/provider.rs   |   12 +
+ crates/jcode-app-core/src/agent/provider.rs   |   37 +
  .../src/agent/provider_prewarm.rs             |    3 +
  .../src/agent/response_recovery.rs            |   33 +
  .../src/agent/session_restore.rs              |   17 +-
  crates/jcode-app-core/src/agent/status.rs     |   38 +
  .../src/agent/stream_request_preparation.rs   |   26 +-
  .../jcode-app-core/src/agent/tool_handoff.rs  |   10 +-
- .../src/agent/turn_execution.rs               |  289 ++-
+ .../src/agent/turn_execution.rs               |  260 +-
  crates/jcode-app-core/src/agent/turn_loops.rs |  122 +-
  .../src/agent/turn_streaming_mpsc.rs          |   69 +-
  .../turn_streaming_mpsc_handoff_tests.rs      |   41 +
- crates/jcode-app-core/src/agent_tests.rs      |  747 ++++++
+ crates/jcode-app-core/src/agent_tests.rs      |  747 +++++
  .../src/agent_tests/blueprint_schema.rs       |  829 ++++++
- .../src/agent_tests/native_agent_route.rs     |   83 +
+ .../src/agent_tests/native_agent_route.rs     |  193 ++
  .../src/protocol_tests/comm_requests.rs       |    2 +
  crates/jcode-app-core/src/server.rs           |   94 +-
  .../src/server/background_tasks.rs            |  152 +-
@@ -183,28 +184,28 @@ cargo test -p jcode-tui
  .../src/server/comm_control_tests.rs          |    1 +
  .../comm_control_tests/assign_double.rs       |    1 +
  .../client_attached_dispatch.rs               |    1 +
- .../server/comm_control_tests/task_control.rs |  874 +++++++
+ .../server/comm_control_tests/task_control.rs |  874 ++++++
  .../src/server/comm_plan_tests.rs             |    1 +
- .../jcode-app-core/src/server/comm_session.rs |  598 ++++-
- .../src/server/comm_session_tests.rs          | 1951 +++++++++++++-
+ .../jcode-app-core/src/server/comm_session.rs |  598 +++-
+ .../src/server/comm_session_tests.rs          | 1951 ++++++++++++-
  crates/jcode-app-core/src/server/comm_sync.rs |  218 +-
  crates/jcode-app-core/src/server/debug.rs     |    6 +
  .../src/server/debug_session_admin.rs         |    3 +
  .../jcode-app-core/src/server/debug_tests.rs  |    2 +
  .../src/server/dispatch_observer.rs           |  539 ++++
- .../src/server/dispatcher/decisions.rs        |  855 +++++++
+ .../src/server/dispatcher/decisions.rs        |  855 ++++++
  .../src/server/dispatcher/mod.rs              |  483 ++++
- .../src/server/dispatcher/runtime.rs          |  565 +++++
- .../src/server/dispatcher/runtime_store.rs    |  871 +++++++
- .../src/server/dispatcher/runtime_tests.rs    | 2240 +++++++++++++++++
- .../src/server/dispatcher/tests.rs            |  426 ++++
+ .../src/server/dispatcher/runtime.rs          |  571 ++++
+ .../src/server/dispatcher/runtime_store.rs    |  906 ++++++
+ .../src/server/dispatcher/runtime_tests.rs    | 2454 +++++++++++++++++
+ .../src/server/dispatcher/tests.rs            |  426 +++
  .../src/server/extraction_handler.rs          |  344 +++
  .../src/server/extraction_handler_tests.rs    |  618 +++++
  .../src/server/extraction_operation.rs        |  516 ++++
  .../src/server/group_transfer_tests.rs        |    6 +
  crates/jcode-app-core/src/server/headless.rs  |  116 +-
  .../src/server/idle_hibernation.rs            |    1 +
- .../src/server/internal_command.rs            | 1126 +++++++++
+ .../src/server/internal_command.rs            | 1126 ++++++++
  .../src/server/lane_dispatch.rs               |   42 +-
  .../src/server/lane_dispatch_tests.rs         |   28 +
  .../src/server/live_context_tests.rs          |    1 +
@@ -218,7 +219,7 @@ cargo test -p jcode-tui
  crates/jcode-app-core/src/server/state.rs     |   69 +
  .../src/server/state_fanout_tests.rs          |    1 +
  .../src/server/state_turn_delivery_tests.rs   |   54 +
- crates/jcode-app-core/src/server/swarm.rs     |  283 ++-
+ crates/jcode-app-core/src/server/swarm.rs     |  283 +-
  .../src/server/swarm_persistence_tests.rs     |   77 +
  .../jcode-app-core/src/server/swarm_tests.rs  |   99 +
  .../src/server/swarm_watchdog_tests.rs        |    1 +
@@ -228,8 +229,8 @@ cargo test -p jcode-tui
  .../src/server_headless_recovery.rs           |    6 +-
  crates/jcode-app-core/src/tool/bash.rs        |   86 +-
  crates/jcode-app-core/src/tool/batch.rs       |    2 +-
- crates/jcode-app-core/src/tool/blueprint.rs   | 1277 ++++++++++
- .../src/tool/blueprint_tests.rs               | 1706 +++++++++++++
+ crates/jcode-app-core/src/tool/blueprint.rs   | 1277 +++++++++
+ .../src/tool/blueprint_tests.rs               | 1706 ++++++++++++
  crates/jcode-app-core/src/tool/check.rs       |   76 +
  crates/jcode-app-core/src/tool/codemode.rs    |   14 +-
  .../jcode-app-core/src/tool/codemode_tests.rs |   47 +
@@ -261,9 +262,9 @@ cargo test -p jcode-tui
  crates/jcode-base/src/session.rs              |  107 +
  crates/jcode-base/src/session/journal.rs      |    5 +-
  .../src/session/remote_startup_snapshot.rs    |    2 +
- crates/jcode-base/src/session_tests/cases.rs  |  290 +++
+ crates/jcode-base/src/session_tests/cases.rs  |  290 ++
  crates/jcode-base/src/terminal_launch.rs      |   90 +
- crates/jcode-base/src/worker_blueprint.rs     | 2150 ++++++++++++++++
+ crates/jcode-base/src/worker_blueprint.rs     | 2150 +++++++++++++++
  crates/jcode-config-types/src/decisions.rs    |  340 +++
  crates/jcode-config-types/src/delegation.rs   |  276 ++
  crates/jcode-config-types/src/lib.rs          |   72 +
@@ -291,7 +292,7 @@ cargo test -p jcode-tui
  src/cli/terminal.rs                           |   20 +-
  src/cli/tui_launch.rs                         |   18 +
  src/main.rs                                   |   10 +
- 163 files changed, 26785 insertions(+), 460 deletions(-)
+ 164 files changed, 27231 insertions(+), 460 deletions(-)
  create mode 100644 crates/jcode-app-core/src/agent_tests/blueprint_schema.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatch_observer.rs
  create mode 100644 crates/jcode-app-core/src/server/dispatcher/decisions.rs
@@ -326,133 +327,183 @@ index e1ce0e5c7..dc3fa8670 100644
   "open",
   "proctitle",
 diff --git a/crates/jcode-app-core/src/agent.rs b/crates/jcode-app-core/src/agent.rs
-index f94d47779..70d1e3994 100644
+index f94d47779..1b358f559 100644
 --- a/crates/jcode-app-core/src/agent.rs
 +++ b/crates/jcode-app-core/src/agent.rs
-@@ -86,6 +86,122 @@ use cache_request::kv_cache_request_event;
+@@ -86,6 +86,172 @@ use cache_request::kv_cache_request_event;
  #[path = "agent/cache_monitor.rs"]
  mod cache_monitor;
 
-+/// Apply the optional coordinator tool policy to a root session's allowed-tools
-+/// and disabled-tools sets. The coordinator policy is sourced from the reserved
-+/// `[agents.worker_blueprints.coordinator]` override and the `coordinator.md`
-+/// blueprint file. When swarm is disabled, the global policy passes through
-+/// unchanged.
-+fn coordinator_policy_active(swarm_enabled: bool) -> bool {
-+    swarm_enabled
++/// Snapshot of the resolved coordinator blueprint and TOML override loaded once
++/// per root session lifecycle transition (`new`, `new_with_session`,
++/// `replace_session`, `set_swarm_enabled`).
++#[derive(Debug, Clone)]
++struct CoordinatorSnapshot {
++    /// Whether an explicit coordinator policy or `coordinator.md` is configured
++    /// and active while `swarm_enabled` is true. Ordinary root sessions without
++    /// a coordinator blueprint or `[agents.worker_blueprints.coordinator]`
++    /// override are not policy-bound coordinators.
++    active: bool,
++    /// Enabled-tools allowlist from `[agents.worker_blueprints.coordinator]` or
++    /// `coordinator.md` (`None` = unrestricted at coordinator scope).
++    enabled_tools: Option<HashSet<String>>,
++    /// Disabled-tools denylist from `[agents.worker_blueprints.coordinator]` or
++    /// `coordinator.md`.
++    disabled_tools: HashSet<String>,
++    /// Prompt body from `coordinator.md`, when valid.
++    prompt_body: Option<String>,
++    /// Merged delegation policy (`Err` when `coordinator.md` is invalid or
++    /// merged policy validation fails).
++    delegation: std::result::Result<crate::config::DelegationPolicy, String>,
++    /// Whether a valid coordinator routing policy is configured.
++    routing_configured: bool,
 +}
 +
-+fn apply_coordinator_policy(
-+    registry: &Registry,
-+    global_allowed: Option<HashSet<String>>,
-+    swarm_enabled: bool,
-+) -> Option<HashSet<String>> {
-+    if !coordinator_policy_active(swarm_enabled) {
-+        return global_allowed;
-+    }
-+    let blueprints_dir = crate::config::config()
-+        .agents
-+        .worker_blueprints_dir
-+        .as_deref()
-+        .map(str::to_string);
-+    let file_coord = match crate::worker_blueprint::load_coordinator_blueprint(blueprints_dir.as_deref()) {
-+        crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => Some(coord),
-+        _ => None,
-+    };
-+    let coordinator_override = crate::config::config()
-+        .agents
-+        .worker_blueprints
-+        .get(crate::worker_blueprint::COORDINATOR_ID);
-+    let source_enabled = coordinator_override
-+        .and_then(|ov| ov.enabled.as_ref())
-+        .or_else(|| file_coord.as_ref().and_then(|c| c.enabled_tools.as_ref()));
-+    let coordinator_enabled = source_enabled
-+        .map(|tools| {
-+            tools
-+                .iter()
-+                .map(|t| t.trim().to_string())
-+                .filter(|t| !t.is_empty())
-+                .collect::<HashSet<String>>()
-+        })
-+        .filter(|set| !set.is_empty());
-+    registry.intersect_tool_allowlists(global_allowed, coordinator_enabled)
-+}
-+
-+fn effective_root_disabled_tools(
-+    mut global_disabled: HashSet<String>,
-+    swarm_enabled: bool,
-+    is_root: bool,
-+) -> HashSet<String> {
-+    if !is_root || !coordinator_policy_active(swarm_enabled) {
-+        return global_disabled;
-+    }
-+    let blueprints_dir = crate::config::config()
-+        .agents
-+        .worker_blueprints_dir
-+        .as_deref()
-+        .map(str::to_string);
-+    let file_coord = match crate::worker_blueprint::load_coordinator_blueprint(blueprints_dir.as_deref()) {
-+        crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => Some(coord),
-+        _ => None,
-+    };
-+    let coordinator_override = crate::config::config()
-+        .agents
-+        .worker_blueprints
-+        .get(crate::worker_blueprint::COORDINATOR_ID);
-+    let source_disabled = coordinator_override
-+        .and_then(|ov| ov.disabled.as_ref())
-+        .or_else(|| file_coord.as_ref().and_then(|c| c.disabled_tools.as_ref()));
-+    if let Some(disabled) = source_disabled {
-+        global_disabled.extend(
-+            disabled
-+                .iter()
-+                .map(|t| t.trim().to_string())
-+                .filter(|t| !t.is_empty()),
-+        );
-+    }
-+    global_disabled
-+}
-+
-+fn effective_root_allowed_tools(
-+    registry: &Registry,
-+    global_allowed: Option<HashSet<String>>,
-+    swarm_enabled: bool,
-+    is_root: bool,
-+) -> Option<HashSet<String>> {
-+    if is_root {
-+        apply_coordinator_policy(registry, global_allowed, swarm_enabled)
-+    } else {
-+        global_allowed
-+    }
-+}
-+
-+/// Load the coordinator prompt body from `coordinator.md` in the configured
-+/// blueprint directory. Returns `None` when the file is missing or invalid,
-+/// allowing swarm to proceed without a coordinator-specific prompt.
-+fn load_coordinator_prompt_body() -> Option<String> {
-+    let blueprints_dir = crate::config::config()
-+        .agents
-+        .worker_blueprints_dir
-+        .as_deref();
-+    match crate::worker_blueprint::load_coordinator_blueprint(blueprints_dir) {
-+        crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => Some(coord.body),
-+        crate::worker_blueprint::CoordinatorLoadResult::Missing => None,
-+        crate::worker_blueprint::CoordinatorLoadResult::Invalid(diags) => {
-+            for diag in &diags {
-+                logging::warn(&format!(
-+                    "coordinator.md: {}",
-+                    diag
-+                ));
-+            }
-+            None
++impl Default for CoordinatorSnapshot {
++    fn default() -> Self {
++        Self {
++            active: false,
++            enabled_tools: None,
++            disabled_tools: HashSet::new(),
++            prompt_body: None,
++            delegation: Ok(Default::default()),
++            routing_configured: false,
 +        }
 +    }
++}
++
++impl CoordinatorSnapshot {
++    fn load(swarm_enabled: bool, log_diagnostics: bool) -> Self {
++        if !swarm_enabled {
++            return Self::default();
++        }
++        let config = crate::config::config();
++        let override_ = config
++            .agents
++            .worker_blueprints
++            .get(crate::worker_blueprint::COORDINATOR_ID);
++        let source = crate::worker_blueprint::load_coordinator_blueprint(
++            config.agents.worker_blueprints_dir.as_deref(),
++        );
++        let (active, file_coord, invalid_error) = match source {
++            crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => (true, Some(coord), None),
++            crate::worker_blueprint::CoordinatorLoadResult::Missing => {
++                (override_.is_some(), None, None)
++            }
++            crate::worker_blueprint::CoordinatorLoadResult::Invalid(diags) => {
++                if log_diagnostics {
++                    for diag in &diags {
++                        logging::warn(&format!("coordinator.md: {diag}"));
++                    }
++                }
++                (true, None, Some(format!("invalid coordinator policy: {diags:?}")))
++            }
++        };
++        if !active {
++            return Self::default();
++        }
++        let source_enabled = override_
++            .and_then(|ov| ov.enabled.as_ref())
++            .or_else(|| file_coord.as_ref().and_then(|c| c.enabled_tools.as_ref()));
++        let enabled_tools = source_enabled
++            .map(|tools| {
++                tools
++                    .iter()
++                    .map(|t| t.trim().to_string())
++                    .filter(|t| !t.is_empty())
++                    .collect::<HashSet<String>>()
++            })
++            .filter(|set| !set.is_empty());
++        let source_disabled = override_
++            .and_then(|ov| ov.disabled.as_ref())
++            .or_else(|| file_coord.as_ref().and_then(|c| c.disabled_tools.as_ref()));
++        let disabled_tools = source_disabled
++            .map(|tools| {
++                tools
++                    .iter()
++                    .map(|t| t.trim().to_string())
++                    .filter(|t| !t.is_empty())
++                    .collect::<HashSet<String>>()
++            })
++            .unwrap_or_default();
++        let prompt_body = file_coord.as_ref().map(|c| c.body.clone());
++        let (delegation, routing_configured) = if let Some(error) = invalid_error {
++            (Err(error), false)
++        } else if let Some(coord) = file_coord.as_ref() {
++            match coord.merged_policy(override_) {
++                Ok((delegation, routing)) => (
++                    Ok(delegation),
++                    routing
++                        .as_ref()
++                        .is_some_and(|r| crate::server::dispatcher::Policy::from_routing(r).is_ok()),
++                ),
++                Err(error) => (Err(error), false),
++            }
++        } else {
++            let delegation = override_
++                .and_then(|ov| ov.delegation.clone())
++                .unwrap_or_default();
++            let routing_configured = override_
++                .and_then(|ov| ov.routing.as_ref())
++                .is_some_and(|r| crate::server::dispatcher::Policy::from_routing(r).is_ok());
++            (Ok(delegation), routing_configured)
++        };
++        Self {
++            active,
++            enabled_tools,
++            disabled_tools,
++            prompt_body,
++            delegation,
++            routing_configured,
++        }
++    }
++
++    fn apply_allowed_tools(
++        &self,
++        registry: &Registry,
++        global_allowed: Option<HashSet<String>>,
++    ) -> Option<HashSet<String>> {
++        if !self.active {
++            return global_allowed;
++        }
++        registry.intersect_tool_allowlists(global_allowed, self.enabled_tools.clone())
++    }
++
++    fn apply_disabled_tools(&self, mut global_disabled: HashSet<String>) -> HashSet<String> {
++        if !self.active {
++            return global_disabled;
++        }
++        global_disabled.extend(self.disabled_tools.iter().cloned());
++        global_disabled
++    }
++}
++
++/// Whether a root session has an active coordinator blueprint or
++/// `[agents.worker_blueprints.coordinator]` override while swarm is enabled.
++fn coordinator_policy_active(swarm_enabled: bool) -> bool {
++    if !swarm_enabled {
++        return false;
++    }
++    let config = crate::config::config();
++    if config
++        .agents
++        .worker_blueprints
++        .contains_key(crate::worker_blueprint::COORDINATOR_ID)
++    {
++        return true;
++    }
++    !matches!(
++        crate::worker_blueprint::load_coordinator_blueprint(
++            config.agents.worker_blueprints_dir.as_deref()
++        ),
++        crate::worker_blueprint::CoordinatorLoadResult::Missing
++    )
 +}
 +
  fn log_agent_provider_stream_lifecycle(
      level: logging::LogLevel,
      agent: &Agent,
-@@ -151,8 +267,19 @@ pub struct Agent {
+@@ -151,8 +317,19 @@ pub struct Agent {
      active_skill: Option<String>,
      allowed_tools: Option<HashSet<String>>,
      disabled_tools: HashSet<String>,
@@ -472,13 +523,16 @@ index f94d47779..70d1e3994 100644
      /// MCP top-level definition exposure policy captured when the session starts.
      mcp_tools_mode: crate::config::McpToolsMode,
      /// Provider-specific session ID for conversation resume (e.g., Claude Code CLI session)
-@@ -228,6 +355,13 @@ pub struct Agent {
+@@ -228,6 +405,16 @@ pub struct Agent {
      announced_skills_scan_index: usize,
      /// Whether memory features are enabled for this session
      memory_enabled: bool,
 +    /// Whether swarm coordination tools and swarm-specific settings are enabled
 +    /// for this session.
 +    swarm_enabled: bool,
++    /// Snapshot of the resolved coordinator blueprint and TOML override, loaded
++    /// once per root session init / replace_session / set_swarm_enabled.
++    coordinator_snapshot: CoordinatorSnapshot,
 +    /// Coordinator prompt body from `coordinator.md`, injected into the root
 +    /// session's system prompt only when swarm is enabled. None when swarm is
 +    /// disabled or the coordinator file is missing.
@@ -486,7 +540,7 @@ index f94d47779..70d1e3994 100644
      /// One-step undo snapshot captured before the most recent rewind.
      rewind_undo_snapshot: Option<RewindUndoSnapshot>,
      /// Channel for tools to request stdin input from the user
-@@ -260,6 +394,72 @@ pub struct Agent {
+@@ -260,6 +447,113 @@ pub struct Agent {
  }
 
  impl Agent {
@@ -507,20 +561,38 @@ index f94d47779..70d1e3994 100644
 +    }
 +
 +    fn uses_local_agent_policy(&self) -> bool {
-+        Self::policy_bound_role(
-+            self.swarm_enabled,
-+            self.session.parent_id.as_deref(),
-+            self.session.worker_blueprint_policy.as_ref(),
-+        )
++        self.session.worker_blueprint_policy.is_some()
++            || (self.session.parent_id.is_none() && self.coordinator_snapshot.active)
++    }
++
++    fn route_identifier_uses_external_agent_loop(identifier: &str) -> bool {
++        use jcode_provider_core::{ModelRouteApiMethod, ProviderFamily};
++        let identifier = identifier.trim();
++        let identifier = identifier.split('@').next().unwrap_or(identifier).trim();
++        if identifier.is_empty() {
++            return false;
++        }
++        ModelRouteApiMethod::parse(identifier).provider_family()
++            == Some(ProviderFamily::Antigravity)
++            || ProviderFamily::parse(identifier) == Some(ProviderFamily::Antigravity)
++    }
++
++    pub(crate) fn ensure_route_selection_uses_local_agent_loop(
++        selection: &crate::provider::RouteSelection,
++    ) -> Result<()> {
++        use jcode_provider_core::ProviderFamily;
++        let external = selection.runtime_key.provider_family() == Some(ProviderFamily::Antigravity)
++            || Self::route_identifier_uses_external_agent_loop(&selection.api_method)
++            || Self::route_identifier_uses_external_agent_loop(&selection.provider_label)
++            || Self::ensure_model_uses_local_agent_loop(&selection.model).is_err();
++        anyhow::ensure!(!external, jcode_provider_core::ExternalAgentLoopDenied);
++        Ok(())
 +    }
 +
 +    fn ensure_model_uses_local_agent_loop(model: &str) -> Result<()> {
-+        use jcode_provider_core::{ModelRouteApiMethod, ProviderFamily};
 +        if let Some((prefix, _)) = model.trim().split_once(':') {
-+            let prefix = prefix.trim();
 +            anyhow::ensure!(
-+                ModelRouteApiMethod::parse(prefix).provider_family() != Some(ProviderFamily::Antigravity)
-+                    && ProviderFamily::parse(prefix) != Some(ProviderFamily::Antigravity),
++                !Self::route_identifier_uses_external_agent_loop(prefix),
 +                jcode_provider_core::ExternalAgentLoopDenied
 +            );
 +        }
@@ -532,34 +604,57 @@ index f94d47779..70d1e3994 100644
 +        session: &Session,
 +        swarm_enabled: bool,
 +    ) -> Result<()> {
-+        if Self::policy_bound_role(swarm_enabled, session.parent_id.as_deref(), session.worker_blueprint_policy.as_ref()) {
++        if Self::policy_bound_role(
++            swarm_enabled,
++            session.parent_id.as_deref(),
++            session.worker_blueprint_policy.as_ref(),
++        ) {
 +            Self::ensure_provider_uses_local_agent_loop(provider)?;
-+            if session.model.as_deref().is_none_or(str::is_empty) {
-+                if let Some(route) = session.route_api_method.as_deref() {
-+                    Self::ensure_model_uses_local_agent_loop(&format!("{route}:"))?;
-+                }
-+                if let Some(key) = session.provider_key.as_deref() {
-+                    Self::ensure_model_uses_local_agent_loop(&format!("{key}:"))?;
-+                }
++            if let Some(route) = session.route_api_method.as_deref() {
++                anyhow::ensure!(
++                    !Self::route_identifier_uses_external_agent_loop(route),
++                    jcode_provider_core::ExternalAgentLoopDenied
++                );
 +            }
-+            let model = crate::provider::MultiProvider::model_switch_request_for_session_route(
-+                session.model.as_deref().unwrap_or(""),
-+                session.provider_key.as_deref(),
-+                session.route_api_method.as_deref(),
-+            );
-+            Self::ensure_model_uses_local_agent_loop(&model)?;
++            if let Some(key) = session.provider_key.as_deref() {
++                anyhow::ensure!(
++                    !Self::route_identifier_uses_external_agent_loop(key),
++                    jcode_provider_core::ExternalAgentLoopDenied
++                );
++            }
++            if let Some(model) = session.model.as_deref() {
++                Self::ensure_model_uses_local_agent_loop(model)?;
++            }
 +        }
 +        Ok(())
 +    }
 +
 +    pub(crate) fn ensure_agent_loop_allowed(&self) -> Result<()> {
-+        Self::ensure_session_agent_loop_allowed(self.provider.as_ref(), &self.session, self.swarm_enabled)
++        if self.uses_local_agent_policy() {
++            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++            if let Some(route) = self.session.route_api_method.as_deref() {
++                anyhow::ensure!(
++                    !Self::route_identifier_uses_external_agent_loop(route),
++                    jcode_provider_core::ExternalAgentLoopDenied
++                );
++            }
++            if let Some(key) = self.session.provider_key.as_deref() {
++                anyhow::ensure!(
++                    !Self::route_identifier_uses_external_agent_loop(key),
++                    jcode_provider_core::ExternalAgentLoopDenied
++                );
++            }
++            if let Some(model) = self.session.model.as_deref() {
++                Self::ensure_model_uses_local_agent_loop(model)?;
++            }
++        }
++        Ok(())
 +    }
 +
      pub(crate) fn server_turn_observer(&self) -> TurnObserver {
          self.turn_ownership.observer()
      }
-@@ -270,6 +470,7 @@ impl Agent {
+@@ -270,6 +564,7 @@ impl Agent {
 
      pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
          self.ensure_hosted_session_route_allowed()?;
@@ -567,22 +662,37 @@ index f94d47779..70d1e3994 100644
          self.turn_ownership.claim()
      }
 
-@@ -328,7 +529,13 @@ impl Agent {
+@@ -326,9 +621,28 @@ impl Agent {
+         session: Session,
+         allowed_tools: Option<HashSet<String>>,
          disabled_tools: HashSet<String>,
++        coordinator_snapshot: CoordinatorSnapshot,
      ) -> Self {
          let t = Instant::now();
 -        provider.set_session_id(&session.id);
-+        if Self::ensure_session_agent_loop_allowed(
-+            provider.as_ref(),
-+            &session,
-+            crate::config::config().features.swarm,
-+        ).is_ok() {
++        let policy_bound = session.worker_blueprint_policy.is_some()
++            || (session.parent_id.is_none() && coordinator_snapshot.active);
++        let agent_loop_ok = !policy_bound
++            || (Self::ensure_provider_uses_local_agent_loop(provider.as_ref()).is_ok()
++                && session
++                    .route_api_method
++                    .as_deref()
++                    .is_none_or(|r| !Self::route_identifier_uses_external_agent_loop(r))
++                && session
++                    .provider_key
++                    .as_deref()
++                    .is_none_or(|k| !Self::route_identifier_uses_external_agent_loop(k))
++                && session
++                    .model
++                    .as_deref()
++                    .is_none_or(|m| Self::ensure_model_uses_local_agent_loop(m).is_ok()));
++        if agent_loop_ok {
 +            provider.set_session_id(&session.id);
 +        }
          let skills = SkillRegistry::shared_snapshot();
          let skills_ms = t.elapsed().as_millis();
          let tool_config = &crate::config::config().tools;
-@@ -349,9 +556,15 @@ impl Agent {
+@@ -349,9 +663,15 @@ impl Agent {
              skills,
              session,
              active_skill: None,
@@ -600,16 +710,17 @@ index f94d47779..70d1e3994 100644
              mcp_tools_mode: tool_config.mcp_tools,
              provider_session_id: None,
              last_upstream_provider: None,
-@@ -378,6 +591,8 @@ impl Agent {
+@@ -378,6 +698,9 @@ impl Agent {
              announced_skills: HashSet::new(),
              announced_skills_scan_index: 0,
              memory_enabled: crate::config::config().features.memory,
 +            swarm_enabled: crate::config::config().features.swarm,
-+            coordinator_prompt: None,
++            coordinator_prompt: coordinator_snapshot.prompt_body.clone(),
++            coordinator_snapshot,
              rewind_undo_snapshot: None,
              stdin_request_tx: None,
              provider_runtime_state: ProviderRuntimeState::observed(initial_provider_model),
-@@ -391,6 +606,12 @@ impl Agent {
+@@ -391,6 +714,12 @@ impl Agent {
          };
          let t = Instant::now();
          agent.refresh_prompt_skills_snapshot();
@@ -622,7 +733,7 @@ index f94d47779..70d1e3994 100644
          logging::info(&format!(
              "[TIMING] agent build_base: skills={skills_ms}ms, agents_md={agents_md_ms}ms, prompt_skills={}ms",
              t.elapsed().as_millis()
-@@ -398,6 +619,172 @@ impl Agent {
+@@ -398,6 +727,162 @@ impl Agent {
          agent
      }
 
@@ -694,15 +805,11 @@ index f94d47779..70d1e3994 100644
 +        }
 +        let delegation = if let Some(policy) = policy {
 +            policy.delegation.clone()
-+        } else if self.session.parent_id.is_none() && self.swarm_enabled {
-+            let config = crate::config::config();
-+            let source = crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref());
-+            let override_ = config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID);
-+            match source {
-+                crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => coord.merged_policy(override_).map_err(anyhow::Error::msg)?.0,
-+                crate::worker_blueprint::CoordinatorLoadResult::Missing => override_.and_then(|value| value.delegation.clone()).unwrap_or_default(),
-+                crate::worker_blueprint::CoordinatorLoadResult::Invalid(error) => anyhow::bail!("invalid coordinator policy: {error:?}"),
-+            }
++        } else if self.session.parent_id.is_none() && self.coordinator_snapshot.active {
++            self.coordinator_snapshot
++                .delegation
++                .clone()
++                .map_err(anyhow::Error::msg)?
 +        } else {
 +            Default::default()
 +        };
@@ -731,13 +838,7 @@ index f94d47779..70d1e3994 100644
 +        let routing_enabled = self.swarm_enabled && policy.is_none() && self.session.parent_id.is_none()
 +            && self.internal_command_handle.is_some()
 +            && dispatch_globally_allowed && !self.disabled_tools.contains("dispatch_task")
-+            && match crate::worker_blueprint::load_coordinator_blueprint(config.agents.worker_blueprints_dir.as_deref()) {
-+                crate::worker_blueprint::CoordinatorLoadResult::Ok(coordinator) => coordinator
-+                    .merged_policy(config.agents.worker_blueprints.get(crate::worker_blueprint::COORDINATOR_ID))
-+                    .ok().and_then(|(_, routing)| routing)
-+                    .is_some_and(|routing| crate::server::dispatcher::Policy::from_routing(&routing).is_ok()),
-+                _ => false,
-+            };
++            && self.coordinator_snapshot.routing_configured;
 +        if routing_enabled && let Some(allowed) = base_allowed.as_mut() {
 +            allowed.insert("dispatch_task".to_string());
 +        }
@@ -795,7 +896,7 @@ index f94d47779..70d1e3994 100644
      fn current_skills_snapshot(&self) -> Arc<SkillRegistry> {
          // Global skills come from the process-wide shared registry; the
          // project-local overlay is composed fresh from this session's
-@@ -459,6 +846,32 @@ impl Agent {
+@@ -459,6 +944,32 @@ impl Agent {
          Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true)
      }
 
@@ -828,7 +929,7 @@ index f94d47779..70d1e3994 100644
      fn new_with_initial_ownership(
          provider: Arc<dyn Provider>,
          registry: Registry,
-@@ -474,6 +887,24 @@ impl Agent {
+@@ -474,6 +985,21 @@ impl Agent {
              *lap = Instant::now();
          };
          let tool_selection = crate::config::config().tools.selection();
@@ -837,23 +938,20 @@ index f94d47779..70d1e3994 100644
 +        // The effective coordinator policy is the intersection of this optional
 +        // allowlist and the global `[tools]` policy. Not applied to child/spawned
 +        // sessions (parent_id is Some) or internal/headless service sessions.
-+        let allowed_tools = effective_root_allowed_tools(
-+            &registry,
-+            tool_selection.allowed_tools,
-+            crate::config::config().features.swarm,
-+            parent_id.is_none(),
-+        );
-+
 +        let is_root = parent_id.is_none();
-+        let disabled_tools = effective_root_disabled_tools(
-+            tool_selection.disabled_tools,
-+            crate::config::config().features.swarm,
-+            is_root,
-+        );
++        let coordinator_snapshot = if is_root {
++            CoordinatorSnapshot::load(crate::config::config().features.swarm, true)
++        } else {
++            CoordinatorSnapshot::default()
++        };
++        let allowed_tools = coordinator_snapshot
++            .apply_allowed_tools(&registry, tool_selection.allowed_tools);
++        let disabled_tools = coordinator_snapshot
++            .apply_disabled_tools(tool_selection.disabled_tools);
          let mut session = Session::create(parent_id, None);
          if let Some(working_dir) = working_dir {
              session.working_dir = Some(working_dir.to_string());
-@@ -483,8 +914,8 @@ impl Agent {
+@@ -483,8 +1009,9 @@ impl Agent {
              provider,
              registry,
              session,
@@ -861,25 +959,21 @@ index f94d47779..70d1e3994 100644
 -            tool_selection.disabled_tools,
 +            allowed_tools,
 +            disabled_tools,
++            coordinator_snapshot,
          );
          mark("build_base", &mut lap);
          // activate_concurrency_tracking writes the presence markers when the
-@@ -492,6 +923,10 @@ impl Agent {
-         // session never touches the marker files.
-         agent.session.mark_active_unregistered();
-         mark("mark_active", &mut lap);
-+        // Load the coordinator prompt for root sessions when swarm is enabled.
-+        if is_root && coordinator_policy_active(agent.swarm_enabled) {
-+            agent.coordinator_prompt = load_coordinator_prompt_body();
-+        }
-         agent.session.model = Some(agent.provider_model());
-         agent.session.provider_key = agent.provider_key_for_new_session();
-         agent.reconcile_explicit_provider_pin_route();
-@@ -540,13 +975,40 @@ impl Agent {
+@@ -540,13 +1067,36 @@ impl Agent {
          session: Session,
          allowed_tools: Option<HashSet<String>>,
      ) -> Self {
 -        let tool_selection = if let Some(allowed_tools) = allowed_tools {
++        let is_root = session.parent_id.is_none() && session.worker_blueprint_policy.is_none();
++        let coordinator_snapshot = if is_root {
++            CoordinatorSnapshot::load(crate::config::config().features.swarm, true)
++        } else {
++            CoordinatorSnapshot::default()
++        };
 +        let tool_selection = if session.worker_blueprint_policy.is_some() {
 +            let global = crate::config::config().tools.selection();
 +            if let Some(explicit) = allowed_tools {
@@ -899,28 +993,20 @@ index f94d47779..70d1e3994 100644
              }
          } else {
 -            crate::config::config().tools.selection()
-+            let is_root = session.parent_id.is_none();
-+            let swarm_enabled = crate::config::config().features.swarm;
 +            let global = crate::config::config().tools.selection();
 +            crate::config::ToolSelection {
-+                allowed_tools: effective_root_allowed_tools(
-+                    &registry,
-+                    global.allowed_tools,
-+                    swarm_enabled,
-+                    is_root,
-+                ),
-+                disabled_tools: effective_root_disabled_tools(
-+                    global.disabled_tools,
-+                    swarm_enabled,
-+                    is_root,
-+                ),
++                allowed_tools: coordinator_snapshot
++                    .apply_allowed_tools(&registry, global.allowed_tools),
++                disabled_tools: coordinator_snapshot.apply_disabled_tools(global.disabled_tools),
 +            }
          };
          let mut agent = Self::build_base(
              provider,
-@@ -555,6 +1017,15 @@ impl Agent {
+@@ -554,7 +1104,17 @@ impl Agent {
+             session,
              tool_selection.allowed_tools,
              tool_selection.disabled_tools,
++            coordinator_snapshot,
          );
 +        if let Some(policy) = agent.session.worker_blueprint_policy.clone() {
 +            if let Err(error) = agent.apply_worker_blueprint_policy(Some(&policy)) {
@@ -934,7 +1020,7 @@ index f94d47779..70d1e3994 100644
          // begin_concurrency_tracking below writes the presence markers.
          agent.session.mark_active_unregistered();
          if agent.session.provider_key.is_none() {
-@@ -1058,6 +1529,114 @@ impl Agent {
+@@ -1058,6 +1618,108 @@ impl Agent {
          &self.session.id
      }
 
@@ -949,28 +1035,21 @@ index f94d47779..70d1e3994 100644
 +        let is_root = self.session.parent_id.is_none()
 +            && self.session.worker_blueprint_policy.is_none();
 +        if is_root {
-+            self.base_allowed_tools = effective_root_allowed_tools(
-+                &self.registry,
-+                selection.allowed_tools,
-+                self.swarm_enabled,
-+                true,
-+            );
-+            self.base_disabled_tools = effective_root_disabled_tools(
-+                selection.disabled_tools.clone(),
-+                self.swarm_enabled,
-+                true,
-+            );
++            let snapshot = CoordinatorSnapshot::load(self.swarm_enabled, true);
++            self.base_allowed_tools =
++                snapshot.apply_allowed_tools(&self.registry, selection.allowed_tools);
++            self.base_disabled_tools =
++                snapshot.apply_disabled_tools(selection.disabled_tools.clone());
 +            self.global_disabled_tools = selection.disabled_tools;
++            self.coordinator_prompt = snapshot.prompt_body.clone();
++            self.coordinator_snapshot = snapshot;
 +        } else {
 +            self.base_allowed_tools = selection.allowed_tools;
 +            self.base_disabled_tools = selection.disabled_tools.clone();
 +            self.global_disabled_tools = selection.disabled_tools;
++            self.coordinator_prompt = None;
++            self.coordinator_snapshot = CoordinatorSnapshot::default();
 +        }
-+        self.coordinator_prompt = if is_root && coordinator_policy_active(self.swarm_enabled) {
-+            load_coordinator_prompt_body()
-+        } else {
-+            None
-+        };
 +    }
 +
 +    pub(crate) fn set_internal_command_handle(
@@ -1007,6 +1086,7 @@ index f94d47779..70d1e3994 100644
 +            self.global_disabled_tools = previous.global_disabled_tools.clone();
 +            self.swarm_enabled = previous.swarm_enabled;
 +            self.coordinator_prompt = None;
++            self.coordinator_snapshot = CoordinatorSnapshot::default();
 +        } else if self.swarm_enabled != previous.swarm_enabled {
 +            self.set_swarm_enabled(previous.swarm_enabled);
 +        }
@@ -1112,6 +1192,26 @@ index 7aeb0ff29..decf35d9a 100644
          self.refresh_agents_md_snapshot();
          self.reconcile_explicit_provider_pin_route();
          self.reset_runtime_state_for_session_change();
+diff --git a/crates/jcode-app-core/src/agent/idle_hibernation.rs b/crates/jcode-app-core/src/agent/idle_hibernation.rs
+index 23cd70a37..4ec9c2642 100644
+--- a/crates/jcode-app-core/src/agent/idle_hibernation.rs
++++ b/crates/jcode-app-core/src/agent/idle_hibernation.rs
+@@ -105,6 +105,7 @@ mod tests {
+             Session::create_with_id(id::new_id("session_idle_test"), None, None),
+             None,
+             HashSet::new(),
++            CoordinatorSnapshot::default(),
+         )
+     }
+
+@@ -324,6 +325,7 @@ mod tests {
+             Session::create_with_id(id::new_id("session_idle_turn_test"), None, None),
+             None,
+             HashSet::new(),
++            CoordinatorSnapshot::default(),
+         );
+         agent.memory_enabled = false;
+         paired_tool_history(
 diff --git a/crates/jcode-app-core/src/agent/prompting.rs b/crates/jcode-app-core/src/agent/prompting.rs
 index 3b4f484ea..cc9cdb9e5 100644
 --- a/crates/jcode-app-core/src/agent/prompting.rs
@@ -1158,33 +1258,58 @@ index 3b4f484ea..cc9cdb9e5 100644
              .dynamic_part
              .push_str(&crate::screen_context::dynamic_prompt(self.session_id()));
 diff --git a/crates/jcode-app-core/src/agent/provider.rs b/crates/jcode-app-core/src/agent/provider.rs
-index 9b90a55e7..2becf3f9c 100644
+index 9b90a55e7..e7ad484b2 100644
 --- a/crates/jcode-app-core/src/agent/provider.rs
 +++ b/crates/jcode-app-core/src/agent/provider.rs
-@@ -278,7 +278,13 @@ impl Agent {
+@@ -278,7 +278,27 @@ impl Agent {
          {
              anyhow::bail!("Jcode hosted provider is disabled in this build");
          }
 +        if self.uses_local_agent_policy() {
-+            Self::ensure_model_uses_local_agent_loop(&selection.routed_model_spec())?;
++            Self::ensure_route_selection_uses_local_agent_loop(selection)?;
++            if selection.runtime_key == jcode_provider_core::RuntimeKey::Current {
++                Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++            }
 +        }
++        let prior_model = self.provider.model();
++        let prior_provider_key = self.session.provider_key.clone();
++        let prior_route_api_method = self.session.route_api_method.clone();
          self.provider.set_route_selection(selection)?;
-+        if self.uses_local_agent_policy() {
-+            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++        if self.uses_local_agent_policy()
++            && let Err(error) = Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())
++        {
++            let prior_request = crate::provider::MultiProvider::model_switch_request_for_session_route(
++                &prior_model,
++                prior_provider_key.as_deref(),
++                prior_route_api_method.as_deref(),
++            );
++            let _ = self.provider.set_model(&prior_request);
++            return Err(error);
 +        }
          let resolved_model = self.provider.model();
          self.session.provider_key = Some(selection.runtime_key.stable_id());
          self.session.route_api_method = Some(selection.api_method.clone());
-@@ -308,7 +314,13 @@ impl Agent {
+@@ -308,7 +328,24 @@ impl Agent {
          {
              anyhow::bail!("Jcode hosted provider is disabled in this build");
          }
 +        if self.uses_local_agent_policy() {
 +            Self::ensure_model_uses_local_agent_loop(model)?;
 +        }
++        let prior_model = self.provider.model();
++        let prior_provider_key = self.session.provider_key.clone();
++        let prior_route_api_method = self.session.route_api_method.clone();
          crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
-+        if self.uses_local_agent_policy() {
-+            Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())?;
++        if self.uses_local_agent_policy()
++            && let Err(error) = Self::ensure_provider_uses_local_agent_loop(self.provider.as_ref())
++        {
++            let prior_request = crate::provider::MultiProvider::model_switch_request_for_session_route(
++                &prior_model,
++                prior_provider_key.as_deref(),
++                prior_route_api_method.as_deref(),
++            );
++            let _ = self.provider.set_model(&prior_request);
++            return Err(error);
 +        }
          let resolved_model = self.provider.model();
          self.session.provider_key =
@@ -1429,7 +1554,7 @@ index a3c5907ee..939efa126 100644
      .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
      tokio::select! {
 diff --git a/crates/jcode-app-core/src/agent/turn_execution.rs b/crates/jcode-app-core/src/agent/turn_execution.rs
-index bde283375..792e0331d 100644
+index bde283375..6f021e708 100644
 --- a/crates/jcode-app-core/src/agent/turn_execution.rs
 +++ b/crates/jcode-app-core/src/agent/turn_execution.rs
 @@ -20,15 +20,56 @@ impl Agent {
@@ -1491,35 +1616,16 @@ index bde283375..792e0331d 100644
          let account_route = self
              .session
              .route_api_method
-@@ -61,6 +102,43 @@ impl Agent {
+@@ -61,6 +102,24 @@ impl Agent {
          )
      }
 
 +    fn coordinator_routing_enabled(&self) -> bool {
-+        if !self.swarm_enabled
-+            || self.session.parent_id.is_some()
-+            || self.session.worker_blueprint_policy.is_some()
-+            || self.internal_command_handle.is_none()
-+        {
-+            return false;
-+        }
-+        let config = crate::config::config();
-+        let override_ = config
-+            .agents
-+            .worker_blueprints
-+            .get(crate::worker_blueprint::COORDINATOR_ID);
-+        match crate::worker_blueprint::load_coordinator_blueprint(
-+            config.agents.worker_blueprints_dir.as_deref(),
-+        ) {
-+            crate::worker_blueprint::CoordinatorLoadResult::Ok(coord) => coord
-+                .merged_policy(override_)
-+                .ok()
-+                .and_then(|(_, routing)| routing)
-+                .is_some_and(|routing| {
-+                    crate::server::dispatcher::Policy::from_routing(&routing).is_ok()
-+                }),
-+            _ => false,
-+        }
++        self.swarm_enabled
++            && self.session.parent_id.is_none()
++            && self.session.worker_blueprint_policy.is_none()
++            && self.internal_command_handle.is_some()
++            && self.coordinator_snapshot.routing_configured
 +    }
 +
 +    fn format_user_message(&self, user_message: &str) -> String {
@@ -1535,7 +1641,7 @@ index bde283375..792e0331d 100644
      /// Run a single turn with the given user message
      pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
          let _turn = self.claim_server_turn()?;
-@@ -71,10 +149,7 @@ impl Agent {
+@@ -71,10 +130,7 @@ impl Agent {
          let input_id = self.add_message(
              Role::User,
              vec![ContentBlock::Text {
@@ -1547,7 +1653,7 @@ index bde283375..792e0331d 100644
                  cache_control: None,
              }],
          );
-@@ -113,10 +188,7 @@ impl Agent {
+@@ -113,10 +169,7 @@ impl Agent {
          let input_id = self.add_message_with_display_role(
              Role::User,
              vec![ContentBlock::Text {
@@ -1559,7 +1665,7 @@ index bde283375..792e0331d 100644
                  cache_control: None,
              }],
              display_role,
-@@ -331,7 +403,7 @@ impl Agent {
+@@ -331,7 +384,7 @@ impl Agent {
 
      /// Persist a model-visible `<system-reminder>` message at the tail
      /// of the transcript so it does not disturb the cached prompt prefix.
@@ -1568,7 +1674,7 @@ index bde283375..792e0331d 100644
          let reminder = reminder.trim();
          if reminder.is_empty() {
              return Ok(());
-@@ -372,10 +444,7 @@ impl Agent {
+@@ -372,10 +425,7 @@ impl Agent {
          let text = if continues_turn {
              user_message.to_string()
          } else {
@@ -1580,7 +1686,7 @@ index bde283375..792e0331d 100644
          };
          blocks.push(ContentBlock::Text {
              text,
-@@ -505,6 +574,47 @@ impl Agent {
+@@ -505,6 +555,37 @@ impl Agent {
          }
      }
 
@@ -1597,29 +1703,19 @@ index bde283375..792e0331d 100644
 +        self.swarm_enabled = enabled;
 +        if self.session.parent_id.is_none() && self.session.worker_blueprint_policy.is_none() {
 +            let selection = crate::config::config().tools.selection();
-+            self.base_allowed_tools = super::effective_root_allowed_tools(
-+                &self.registry,
-+                selection.allowed_tools,
-+                enabled,
-+                true,
-+            );
-+            self.base_disabled_tools = super::effective_root_disabled_tools(
-+                selection.disabled_tools.clone(),
-+                enabled,
-+                true,
-+            );
++            let snapshot = super::CoordinatorSnapshot::load(enabled, true);
++            self.base_allowed_tools =
++                snapshot.apply_allowed_tools(&self.registry, selection.allowed_tools);
++            self.base_disabled_tools =
++                snapshot.apply_disabled_tools(selection.disabled_tools.clone());
 +            self.global_disabled_tools = selection.disabled_tools;
++            self.coordinator_prompt = snapshot.prompt_body.clone();
++            self.coordinator_snapshot = snapshot;
 +            let policy = self.session.worker_blueprint_policy.clone();
 +            if let Err(error) = self.apply_worker_blueprint_policy(policy.as_ref()) {
 +                logging::error(&format!("Failed to restore worker output schema: {error}"));
 +                self.fail_closed_tool_policy();
 +            }
-+            // Load or clear the coordinator prompt for root sessions.
-+            self.coordinator_prompt = if super::coordinator_policy_active(enabled) {
-+                super::load_coordinator_prompt_body()
-+            } else {
-+                None
-+            };
 +        }
 +        self.locked_tools = None;
 +        self.cache_tracker.reset();
@@ -1628,7 +1724,7 @@ index bde283375..792e0331d 100644
      /// Mark this session as an inline swarm worker. When enabled, the streaming
      /// loop publishes a throttled output tail to the global bus so a
      /// coordinator can render a live inline gallery viewport for it.
-@@ -550,6 +660,9 @@ impl Agent {
+@@ -550,6 +631,9 @@ impl Agent {
      /// `tool_definitions`, this does not pin the tool snapshot or consume the
      /// one-shot late-MCP-discovery check before the first real turn.
      pub(crate) async fn prewarm_provider(&self) {
@@ -1638,7 +1734,7 @@ index bde283375..792e0331d 100644
          self.provider.set_session_id(&self.session.id);
          self.bind_provider_workspace();
          if self.provider.owns_agent_loop() {
-@@ -738,21 +851,30 @@ impl Agent {
+@@ -738,21 +822,30 @@ impl Agent {
              .as_ref()
              .and_then(|c| c.enabled.as_ref())
              .map(|names| names.iter().cloned().collect());
@@ -1673,7 +1769,7 @@ index bde283375..792e0331d 100644
              tools.retain(|tool| {
                  !self
                      .registry
-@@ -768,13 +890,44 @@ impl Agent {
+@@ -768,13 +861,44 @@ impl Agent {
              self.apply_mcp_tool_exposure(&mut tools);
          }
          let mut tools = crate::tool::sdk::apply_definitions(&self.session.id, tools);
@@ -1721,7 +1817,7 @@ index bde283375..792e0331d 100644
          let loader = crate::tool::load_tools::LOAD_TOOLS_NAME;
          let sdk_disabled: HashSet<String> = sdk
              .iter()
-@@ -1070,6 +1223,7 @@ impl Agent {
+@@ -1070,6 +1194,7 @@ impl Agent {
          let allowed = self.allowed_tools.as_ref();
          registry_names.iter().any(|name| {
              name.starts_with("mcp__")
@@ -1729,7 +1825,7 @@ index bde283375..792e0331d 100644
                  && allowed
                      .map(|set| self.registry.tool_is_allowed(set, name))
                      .unwrap_or(true)
-@@ -1137,6 +1291,7 @@ impl Agent {
+@@ -1137,6 +1262,7 @@ impl Agent {
              .await
              .into_iter()
              .filter(|name| name.starts_with("mcp__"))
@@ -1737,7 +1833,7 @@ index bde283375..792e0331d 100644
              .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
              .filter(|name| {
                  enabled.is_some()
-@@ -1179,7 +1334,11 @@ impl Agent {
+@@ -1179,7 +1305,11 @@ impl Agent {
              graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
              execution_mode: ToolExecutionMode::Direct,
          };
@@ -1750,7 +1846,7 @@ index bde283375..792e0331d 100644
      }
 
      pub fn add_manual_tool_use(
-@@ -1239,6 +1398,18 @@ impl Agent {
+@@ -1239,6 +1369,18 @@ impl Agent {
          } else {
              Registry::resolve_tool_name(unqualified_name)
          };
@@ -1769,7 +1865,7 @@ index bde283375..792e0331d 100644
          let mut sdk_enabled = false;
          if let Some(config) = crate::tool::sdk::config(&self.session.id) {
              let disabled = config.disabled.into_iter().collect();
-@@ -1277,6 +1448,38 @@ impl Agent {
+@@ -1277,6 +1419,38 @@ impl Agent {
                  "Tool 'jcode_docs' is disabled in self-development mode. Read the working tree documentation instead."
              ));
          }
@@ -1808,7 +1904,7 @@ index bde283375..792e0331d 100644
          if sdk_enabled {
              return Ok(());
          }
-@@ -1458,6 +1661,46 @@ impl Agent {
+@@ -1458,6 +1632,46 @@ impl Agent {
      }
  }
 
@@ -3977,33 +4073,49 @@ index 000000000..099f68a48
 +    );
 +}
 diff --git a/crates/jcode-app-core/src/agent_tests/native_agent_route.rs b/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
-index 82aa28d9d..426e4a7f5 100644
+index 82aa28d9d..a2a419007 100644
 --- a/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
 +++ b/crates/jcode-app-core/src/agent_tests/native_agent_route.rs
-@@ -70,6 +70,7 @@ async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
-     for streaming in [false, true] {
-         let provider = Arc::new(NativeAgentProvider::default());
-         let mut agent = Agent::new(provider.clone(), Registry::empty());
-+        agent.set_swarm_enabled(false);
-         agent.set_working_dir(workspace.path().to_str().unwrap());
-         agent.add_message(Role::User, user_text("old task"));
-         agent.add_message(Role::Assistant, user_text("old answer"));
-@@ -120,6 +121,7 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
-             ..Default::default()
-         });
-         let mut agent = Agent::new(provider.clone(), Registry::empty());
-+        agent.set_swarm_enabled(false);
-         agent.add_message(Role::User, user_text("actual user task"));
-         let result = if streaming {
-             let (tx, _rx) = tokio_mpsc::unbounded_channel();
-@@ -131,3 +133,84 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
+@@ -131,3 +131,196 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
          assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
      }
  }
 +
++fn configure_coordinator_blueprint(sandbox: &crate::auth::test_sandbox::AuthTestSandbox) {
++    let blueprints = sandbox.root().join("worker-blueprints");
++    std::fs::create_dir_all(&blueprints).unwrap();
++    std::fs::write(
++        blueprints.join("coordinator.md"),
++        "---\nenabled-tools: [read]\n---\nCoordinator policy.\n",
++    )
++    .unwrap();
++    std::fs::write(
++        sandbox.root().join("config.toml"),
++        format!(
++            "[features]\nswarm = true\n[agents]\nworker_blueprints_dir = {:?}\n",
++            blueprints
++        ),
++    )
++    .unwrap();
++    crate::config::Config::invalidate_cache();
++}
++
++#[tokio::test]
++async fn owns_agent_loop_allowed_for_ordinary_root_with_swarm_enabled_but_no_coordinator_policy() {
++    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    let provider = Arc::new(NativeAgentProvider::default());
++    let mut agent = Agent::new(provider.clone(), Registry::empty());
++    agent.set_swarm_enabled(true);
++    agent.ensure_agent_loop_allowed().unwrap();
++    agent.add_message(Role::User, user_text("actual user task"));
++    assert_eq!(agent.run_turn(false).await.unwrap(), "Native agent answer");
++    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
++}
++
 +#[tokio::test]
 +async fn owns_agent_loop_rejected_for_coordinator_before_binding_or_prompt() {
-+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    configure_coordinator_blueprint(&sandbox);
 +    let provider = Arc::new(NativeAgentProvider::default());
 +    let mut agent = Agent::new(provider.clone(), Registry::empty());
 +    agent.set_swarm_enabled(true);
@@ -4056,7 +4168,8 @@ index 82aa28d9d..426e4a7f5 100644
 +
 +#[tokio::test]
 +async fn owns_agent_loop_restored_and_auth_routes_do_not_replace_local_route() {
-+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    configure_coordinator_blueprint(&sandbox);
 +    let provider = Arc::new(super::BoundSavedAccountProvider);
 +    let mut agent = Agent::new(provider.clone(), Registry::empty());
 +    agent.set_swarm_enabled(true);
@@ -4079,6 +4192,85 @@ index 82aa28d9d..426e4a7f5 100644
 +    let error = agent.restore_session(&saved.id).unwrap_err();
 +    assert!(error.is::<jcode_provider_core::ExternalAgentLoopDenied>(), "{error:#}");
 +    assert_eq!(agent.session_id(), current_session);
++    agent.ensure_agent_loop_allowed().unwrap();
++}
++
++struct RollbackTrackingProvider {
++    model: Mutex<String>,
++    owns_loop: std::sync::atomic::AtomicBool,
++}
++
++impl RollbackTrackingProvider {
++    fn new(model: &str) -> Self {
++        Self {
++            model: Mutex::new(model.to_string()),
++            owns_loop: std::sync::atomic::AtomicBool::new(false),
++        }
++    }
++}
++
++#[async_trait]
++impl Provider for RollbackTrackingProvider {
++    async fn complete(
++        &self,
++        _: &[Message],
++        _: &[ToolDefinition],
++        _: &str,
++        _: Option<&str>,
++    ) -> Result<EventStream> {
++        panic!("route switch rollback test must not run inference")
++    }
++    fn name(&self) -> &str {
++        "rollback-test"
++    }
++    fn model(&self) -> String {
++        self.model.lock().unwrap().clone()
++    }
++    fn owns_agent_loop(&self) -> bool {
++        self.owns_loop.load(Ordering::SeqCst)
++    }
++    fn set_model(&self, model: &str) -> Result<()> {
++        *self.model.lock().unwrap() = model.to_string();
++        self.owns_loop
++            .store(model.contains("external-acp"), Ordering::SeqCst);
++        Ok(())
++    }
++    fn set_route_selection(&self, selection: &crate::provider::RouteSelection) -> Result<()> {
++        self.set_model(&selection.model)
++    }
++    fn fork(&self) -> Arc<dyn Provider> {
++        Arc::new(Self::new(&self.model()))
++    }
++}
++
++#[tokio::test]
++async fn owns_agent_loop_denied_route_switch_rolls_back_provider_state() {
++    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
++    configure_coordinator_blueprint(&sandbox);
++    let provider = Arc::new(RollbackTrackingProvider::new("local-model"));
++    let mut agent = Agent::new(provider.clone(), Registry::empty());
++    agent.set_swarm_enabled(true);
++    agent.ensure_agent_loop_allowed().unwrap();
++
++    // Unprefixed model name that resolves to an external-loop provider must roll back.
++    let err = agent.set_model_from_auth("external-acp-model").unwrap_err();
++    assert!(err.is::<jcode_provider_core::ExternalAgentLoopDenied>(), "{err:#}");
++    assert!(!provider.owns_agent_loop());
++    assert_eq!(provider.model(), "local-model");
++    agent.ensure_agent_loop_allowed().unwrap();
++
++    // RouteSelection whose runtime_key/api_method look local but switches the provider to external loop must roll back.
++    let sneaky_route = crate::provider::RouteSelection {
++        model: "external-acp-model".into(),
++        runtime_key: jcode_provider_core::RuntimeKey::Current,
++        api_method: "openai-oauth".into(),
++        provider_label: "OpenAI".into(),
++        detail: String::new(),
++    };
++    let err = agent.set_route_selection_from_auth(&sneaky_route).unwrap_err();
++    assert!(err.is::<jcode_provider_core::ExternalAgentLoopDenied>(), "{err:#}");
++    assert!(!provider.owns_agent_loop());
++    assert_eq!(provider.model(), "local-model");
 +    agent.ensure_agent_loop_allowed().unwrap();
 +}
 diff --git a/crates/jcode-app-core/src/protocol_tests/comm_requests.rs b/crates/jcode-app-core/src/protocol_tests/comm_requests.rs
@@ -12570,10 +12762,10 @@ index 000000000..1c68f2ee7
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime.rs b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
 new file mode 100644
-index 000000000..07d12ee72
+index 000000000..2d8c3cf1d
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime.rs
-@@ -0,0 +1,565 @@
+@@ -0,0 +1,571 @@
 +//! Server adapter for dispatcher owners and bounded blocker consultations.
 +
 +use super::runtime_store::{DispatchOperation, Phase, RuntimeStore, TaskInput, WorkerSnapshot};
@@ -12984,7 +13176,13 @@ index 000000000..07d12ee72
 +                    if &operation.active_session_id != session {
 +                        let completed_helper = operation.active_session_id.clone();
 +                        #[cfg(unix)]
-+                        observers.remove(&completed_helper);
++                        {
++                            if let Some(observer) = observers.remove(&completed_helper) {
++                                let _ = observer.stop_handle().send(());
++                            }
++                            let mut stops = observer_stops.lock().unwrap_or_else(|e| e.into_inner());
++                            stops.retain(|tx| !tx.is_closed());
++                        }
 +                        receivers.remove(&completed_helper);
 +                        self.cleanup_actor(&completed_helper, "Bounded assistance turn finished").await;
 +                    }
@@ -13141,10 +13339,10 @@ index 000000000..07d12ee72
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
 new file mode 100644
-index 000000000..d3c3f6284
+index 000000000..7b53c4c78
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_store.rs
-@@ -0,0 +1,871 @@
+@@ -0,0 +1,906 @@
 +//! Process-local dispatch operations with write-only snapshots for offline evaluation.
 +//! Runtime authority is never reconstructed from the snapshot directory after restart.
 +
@@ -13435,7 +13633,28 @@ index 000000000..d3c3f6284
 +}
 +
 +
-+/// The server-owned wrapper preserves the worker's original report in `report`.
++fn canonical_path_strings(paths: &[PathBuf]) -> Result<Vec<String>> {
++    paths
++        .iter()
++        .map(|path| {
++            path.to_str()
++                .map(str::to_owned)
++                .context("dispatch write path must be valid UTF-8")
++        })
++        .collect()
++}
++
++fn canonicalize_blocker_write_paths(
++    root: Option<&Path>,
++    blocker: &mut super::Blocker,
++) -> Result<()> {
++    if blocker.write_paths.is_empty() {
++        return Ok(());
++    }
++    let (_, canonical) = canonical_write_paths(root, &blocker.write_paths)?;
++    blocker.write_paths = canonical_path_strings(&canonical)?;
++    Ok(())
++}
 +/// The native report tool must also validate the original blueprint schema.
 +#[derive(Debug, Deserialize)]
 +#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -13595,10 +13814,11 @@ index 000000000..d3c3f6284
 +        ensure!((1..=2).contains(&input.attempt_cap), "invalid dispatch attempt cap");
 +        ensure!(!snapshot.model.trim().is_empty() && !snapshot.instructions.trim().is_empty(), "incomplete worker snapshot");
 +        ensure!(snapshot.policy.output_schema.is_some(), "missing worker output schema");
++        let task_write_paths = canonical_path_strings(&canonical_write_paths)?;
 +        let owner_session_id = format!("dispatch-{}", uuid::Uuid::new_v4());
 +        let task = TaskRecord::new(Assignment {
 +            task_id: input.task_id.clone(), session: owner_session_id.clone(), worker: input.worker.clone(),
-+            objective: input.objective.clone(), write_paths: input.allowed_paths.clone(), attempt_cap: input.attempt_cap,
++            objective: input.objective.clone(), write_paths: task_write_paths, attempt_cap: input.attempt_cap,
 +        }, policy).map_err(anyhow::Error::msg)?;
 +        let actors = vec![RuntimeActor { session_id: owner_session_id.clone(), snapshot: snapshot.clone(), purpose: None }];
 +        let operation = DispatchOperation { principal: principal.into(), operation_id: operation_id.into(), input, requested_worker: None, active_session_id: owner_session_id.clone(), owner_session_id, snapshot, task, phase: Phase::Prepared, actors, turn_serial: 0, working_dir, canonical_write_paths, inflight_checks: HashMap::new(), completed_checks: Vec::new(), report_gate_corrections: HashMap::new(), decision_audits: Vec::new() };
@@ -13836,7 +14056,13 @@ index 000000000..d3c3f6284
 +            let owner_report: OwnerReport = serde_json::from_value(persisted_value.clone()).context("invalid dispatch owner report")?;
 +            let mut report = match owner_report {
 +                OwnerReport::Completed { .. } => Report::Completed,
-+                OwnerReport::Blocked { blocker, .. } => Report::Blocked(blocker),
++                OwnerReport::Blocked { mut blocker, .. } => {
++                    if canonicalize_blocker_write_paths(current.working_dir.as_deref(), &mut blocker).is_err() {
++                        current.phase = Phase::Resolved { report: persisted_value, decision: Decision::ReturnCoordinator };
++                        return Ok(current.clone());
++                    }
++                    Report::Blocked(blocker)
++                }
 +                OwnerReport::Resolved { .. } => Report::Resolved,
 +            };
 +            if let (Report::Blocked(blocker), Some(verified_class)) = (&mut report, verified_blocker_class) {
@@ -13987,6 +14213,13 @@ index 000000000..d3c3f6284
 +                    ensure!(source.as_str() == Some(purpose.parent_session_id.as_str()), "worker report source session mismatch");
 +                }
 +            }
++            let mut report = report;
++            if let Report::Blocked(blocker) = &mut report {
++                if canonicalize_blocker_write_paths(current.working_dir.as_deref(), blocker).is_err() {
++                    current.phase = Phase::Resolved { report: persisted_value, decision: Decision::ReturnCoordinator };
++                    return Ok(current.clone());
++                }
++            }
 +            let decision = current.task.apply(&format!("report-{}", current.turn_serial), Event::Report { session: session.into(), report }).map_err(anyhow::Error::msg)?;
 +            current.phase = Phase::Resolved { report: persisted_value, decision };
 +            Ok(current.clone())
@@ -14018,10 +14251,10 @@ index 000000000..d3c3f6284
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
 new file mode 100644
-index 000000000..254047b2d
+index 000000000..247512743
 --- /dev/null
 +++ b/crates/jcode-app-core/src/server/dispatcher/runtime_tests.rs
-@@ -0,0 +1,2240 @@
+@@ -0,0 +1,2454 @@
 +use super::*;
 +use crate::message::{Message, StreamEvent, ToolDefinition};
 +use crate::provider::EventStream;
@@ -16261,6 +16494,220 @@ index 000000000..254047b2d
 +    fn model(&self) -> String { "test-model".into() }
 +    fn set_model(&self, _: &str) -> Result<()> { Ok(()) }
 +    fn fork(&self) -> Arc<dyn Provider> { Arc::new(self.clone()) }
++}
++
++#[derive(Clone)]
++struct BlockerWritePathsScript {
++    calls: Arc<AtomicUsize>,
++    blocker_write_paths: Vec<String>,
++}
++
++#[async_trait]
++impl Provider for BlockerWritePathsScript {
++    async fn complete(&self, messages: &[Message], _: &[ToolDefinition], _: &str, _: Option<&str>) -> Result<EventStream> {
++        let index = self.calls.fetch_add(1, Ordering::SeqCst);
++        let value = match index {
++            0 => report_value(messages, "blocked", serde_json::json!({"facts":[]}), Some(serde_json::json!({
++                "id":"path-check","class":"Capability","question":"fix file","inputs":["owned/file.txt"],
++                "evidence":"observed failure","checks":[],"no_check_reason":"repro only",
++                "minimum_resolution":"edit file","write_paths": self.blocker_write_paths
++            }))),
++            1 => report_value(messages, "resolved", serde_json::json!({"facts":["fixed"]}), None),
++            2 => report_value(messages, "completed", serde_json::json!({"facts":["done"]}), None),
++            _ => panic!("unexpected provider call {index}"),
++        };
++        Ok(Box::pin(stream::iter(vec![
++            Ok(StreamEvent::ToolUseStart { id: format!("report-{index}"), name: "submit_report".into() }),
++            Ok(StreamEvent::ToolInputDelta(value.to_string())),
++            Ok(StreamEvent::ToolUseEnd),
++            Ok(StreamEvent::MessageEnd { stop_reason: Some("tool_use".into()) }),
++        ])))
++    }
++    fn name(&self) -> &str { "blocker-write-paths-script" }
++    fn model(&self) -> String { "test-model".into() }
++    fn set_model(&self, _: &str) -> Result<()> { Ok(()) }
++    fn fork(&self) -> Arc<dyn Provider> { Arc::new(self.clone()) }
++}
++
++#[tokio::test]
++async fn dispatcher_runtime_canonicalizes_relative_and_symlink_blocker_write_paths() {
++    let _lock = crate::storage::lock_test_env();
++    let home = tempfile::tempdir().unwrap();
++    let prev = std::env::var_os("JCODE_HOME");
++    crate::env::set_var("JCODE_HOME", home.path());
++    let owned_dir = home.path().join("owned");
++    std::fs::create_dir_all(&owned_dir).unwrap();
++    let owned_file = owned_dir.join("file.txt");
++    std::fs::write(&owned_file, "ok").unwrap();
++    let canonical_owned_file = owned_file.canonicalize().unwrap();
++
++    // Case 1: relative allowed_paths matches equivalent absolute blocker write_paths.
++    let calls = Arc::new(AtomicUsize::new(0));
++    let store = RuntimeStore::new(home.path().join("ops-rel-abs"));
++    let mut handler = fixture_handler(Arc::new(BlockerWritePathsScript {
++        calls: calls.clone(),
++        blocker_write_paths: vec![owned_file.to_string_lossy().into_owned()],
++    }), store.clone());
++    handler.resolve = Arc::new(|input| {
++        let policy = Policy { workers: vec!["routine".into(), "advanced".into()], retries: 1, assistance_sessions: 1, capability_assist: true, environment_retries: Some(1), decisions: None };
++        let mut snapshot = fixture_snapshot();
++        snapshot.policy.name = input.worker.clone();
++        let mut adv = fixture_snapshot();
++        adv.policy.name = "advanced".into();
++        snapshot.available_workers.insert("advanced".into(), adv);
++        Ok((policy, snapshot))
++    });
++    let mut input: TaskInput = serde_json::from_value({ let mut v = args("routine"); v.as_object_mut().unwrap().remove("intent"); v }).unwrap();
++    input.mode = "edit".into();
++    input.allowed_paths = vec!["owned".into()];
++    let output = handler.dispatch_with_context(
++        "parent", "rel-abs", input.clone(), Some(home.path().to_path_buf()),
++        Arc::new(std::sync::atomic::AtomicBool::new(false)), Vec::new(), Default::default(), Default::default(),
++    ).await.unwrap();
++    assert_eq!(serde_json::from_str::<serde_json::Value>(&output).unwrap()["state"], "completed");
++    assert_eq!(calls.load(Ordering::SeqCst), 3, "helper should assist and hand back cleanly");
++    let op = store.lookup("parent", "rel-abs").unwrap().unwrap();
++    assert_eq!(op.actors.len(), 2);
++    assert_eq!(
++        op.actors[1].purpose.as_ref().unwrap().blocker.write_paths,
++        vec![canonical_owned_file.to_string_lossy().into_owned()]
++    );
++
++    // Case 2: symlink inside allowed_paths pointing outside must be rejected and returned to coordinator.
++    #[cfg(unix)]
++    {
++        let outside_dir = tempfile::tempdir().unwrap();
++        let outside_file = outside_dir.path().join("secret.txt");
++        std::fs::write(&outside_file, "outside").unwrap();
++        let escape_link = owned_dir.join("escape");
++        std::os::unix::fs::symlink(&outside_file, &escape_link).unwrap();
++
++        let escape_calls = Arc::new(AtomicUsize::new(0));
++        let escape_store = RuntimeStore::new(home.path().join("ops-symlink-escape"));
++        let mut escape_handler = fixture_handler(Arc::new(BlockerWritePathsScript {
++            calls: escape_calls.clone(),
++            blocker_write_paths: vec!["owned/escape".into()],
++        }), escape_store.clone());
++        escape_handler.resolve = Arc::new(|input| {
++            let policy = Policy { workers: vec!["routine".into(), "advanced".into()], retries: 1, assistance_sessions: 1, capability_assist: true, environment_retries: Some(1), decisions: None };
++            let mut snapshot = fixture_snapshot();
++            snapshot.policy.name = input.worker.clone();
++            let mut adv = fixture_snapshot();
++            adv.policy.name = "advanced".into();
++            snapshot.available_workers.insert("advanced".into(), adv);
++            Ok((policy, snapshot))
++        });
++        let escape_output = escape_handler.dispatch_with_context(
++            "parent", "symlink-escape", input, Some(home.path().to_path_buf()),
++            Arc::new(std::sync::atomic::AtomicBool::new(false)), Vec::new(), Default::default(), Default::default(),
++        ).await.unwrap();
++        assert_eq!(serde_json::from_str::<serde_json::Value>(&escape_output).unwrap()["state"], "coordinator decision required");
++        assert_eq!(escape_calls.load(Ordering::SeqCst), 1, "symlink escape must not spawn assistance");
++        assert_eq!(escape_store.lookup("parent", "symlink-escape").unwrap().unwrap().actors.len(), 1);
++    }
++
++    match prev { Some(v) => crate::env::set_var("JCODE_HOME", v), None => crate::env::remove_var("JCODE_HOME") }
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn dispatcher_runtime_helper_observer_stops_before_owner_resumes() {
++    let _lock = crate::storage::lock_test_env();
++    let home = tempfile::tempdir().unwrap();
++    let prev = std::env::var_os("JCODE_HOME");
++    crate::env::set_var("JCODE_HOME", home.path());
++    let helper_stopped_before_owner_resumed = Arc::new(std::sync::atomic::AtomicBool::new(false));
++    let helper_viewer_slot: Arc<std::sync::Mutex<Option<tokio::net::UnixStream>>> = Arc::new(std::sync::Mutex::new(None));
++
++    #[derive(Clone)]
++    struct ObserverStopCheckScript {
++        calls: Arc<AtomicUsize>,
++        helper_viewer: Arc<std::sync::Mutex<Option<tokio::net::UnixStream>>>,
++        stopped_before_resume: Arc<std::sync::atomic::AtomicBool>,
++    }
++
++    #[async_trait]
++    impl Provider for ObserverStopCheckScript {
++        async fn complete(&self, messages: &[Message], _: &[ToolDefinition], _: &str, _: Option<&str>) -> Result<EventStream> {
++            let index = self.calls.fetch_add(1, Ordering::SeqCst);
++            if index == 2 {
++                // Owner has resumed after helper handback; helper observer must already have stopped (EOF).
++                let viewer = self.helper_viewer.lock().unwrap().take();
++                if let Some(mut viewer) = viewer {
++                    use tokio::io::AsyncReadExt;
++                    let mut buf = String::new();
++                    let read_done = tokio::time::timeout(
++                        std::time::Duration::from_secs(2),
++                        viewer.read_to_string(&mut buf),
++                    ).await;
++                    if read_done.is_ok_and(|res| res.is_ok()) && buf.trim_end().ends_with("{\"frame\":\"stopped\",\"status\":null}") {
++                        self.stopped_before_resume.store(true, Ordering::SeqCst);
++                    }
++                }
++            }
++            let value = match index {
++                0 => report_value(messages, "blocked", serde_json::json!({"facts":[]}), Some(serde_json::json!({
++                    "id":"obs-stop","class":"Capability","question":"assist","inputs":["file"],
++                    "evidence":"blocked","checks":[],"no_check_reason":"none",
++                    "minimum_resolution":"resolve","write_paths":[]
++                }))),
++                1 => report_value(messages, "resolved", serde_json::json!({"facts":["resolved"]}), None),
++                2 => report_value(messages, "completed", serde_json::json!({"facts":["done"]}), None),
++                _ => panic!("unexpected provider call {index}"),
++            };
++            Ok(Box::pin(stream::iter(vec![
++                Ok(StreamEvent::ToolUseStart { id: format!("report-{index}"), name: "submit_report".into() }),
++                Ok(StreamEvent::ToolInputDelta(value.to_string())),
++                Ok(StreamEvent::ToolUseEnd),
++                Ok(StreamEvent::MessageEnd { stop_reason: Some("tool_use".into()) }),
++            ])))
++        }
++        fn name(&self) -> &str { "observer-stop-check-script" }
++        fn model(&self) -> String { "test-model".into() }
++        fn set_model(&self, _: &str) -> Result<()> { Ok(()) }
++        fn fork(&self) -> Arc<dyn Provider> { Arc::new(self.clone()) }
++    }
++
++    let store = RuntimeStore::new(home.path().join("ops-obs-stop"));
++    let mut handler = fixture_handler(Arc::new(ObserverStopCheckScript {
++        calls: Arc::new(AtomicUsize::new(0)),
++        helper_viewer: helper_viewer_slot.clone(),
++        stopped_before_resume: helper_stopped_before_owner_resumed.clone(),
++    }), store);
++    let launch_count = Arc::new(AtomicUsize::new(0));
++    let launch_count_cb = launch_count.clone();
++    let helper_viewer_cb = helper_viewer_slot.clone();
++    handler.observer_factory = Some(Arc::new(move |session, env, cwd| {
++        let idx = launch_count_cb.fetch_add(1, Ordering::SeqCst);
++        let slot = helper_viewer_cb.clone();
++        crate::server::dispatch_observer::start_for_test(session, env, cwd, true, false, move |command, _| {
++            let viewer = std::os::unix::net::UnixStream::connect(&command.args[1]).unwrap();
++            viewer.set_nonblocking(true).unwrap();
++            let async_viewer = tokio::net::UnixStream::from_std(viewer).unwrap();
++            if idx == 1 {
++                *slot.lock().unwrap() = Some(async_viewer);
++            }
++            Ok(true)
++        })
++    }));
++    handler.resolve = Arc::new(|input| {
++        let policy = Policy { workers: vec!["routine".into(), "advanced".into()], retries: 1, assistance_sessions: 1, capability_assist: true, environment_retries: Some(1), decisions: None };
++        let mut snapshot = fixture_snapshot();
++        snapshot.policy.name = input.worker.clone();
++        let mut adv = fixture_snapshot();
++        adv.policy.name = "advanced".into();
++        snapshot.available_workers.insert("advanced".into(), adv);
++        Ok((policy, snapshot))
++    });
++    let observer_stops: Arc<std::sync::Mutex<Vec<tokio::sync::watch::Sender<()>>>> = Default::default();
++    let input: TaskInput = serde_json::from_value({ let mut v = args("routine"); v.as_object_mut().unwrap().remove("intent"); v }).unwrap();
++    let output = handler.dispatch_with_context(
++        "parent", "obs-stop", input, Some(home.path().to_path_buf()),
++        Arc::new(std::sync::atomic::AtomicBool::new(false)), Vec::new(), observer_stops.clone(), Default::default(),
++    ).await.unwrap();
++    assert_eq!(serde_json::from_str::<serde_json::Value>(&output).unwrap()["state"], "completed");
++    assert!(helper_stopped_before_owner_resumed.load(Ordering::SeqCst), "helper observer must stop before owner resumes");
++    match prev { Some(v) => crate::env::set_var("JCODE_HOME", v), None => crate::env::remove_var("JCODE_HOME") }
 +}
 diff --git a/crates/jcode-app-core/src/server/dispatcher/tests.rs b/crates/jcode-app-core/src/server/dispatcher/tests.rs
 new file mode 100644
@@ -26853,14 +27300,14 @@ index e9da422f5..1e58df72d 100644
  tokio = { version = "1", features = ["test-util"] }
 -
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index f075971f0..f18ffa30d 100644
+index 0d32e42d4..6f1be2ab4 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
 @@ -3,6 +3,7 @@
  //! Config is loaded from `~/.jcode/config.toml` (or `$JCODE_HOME/config.toml`)
  //! Environment variables override config file settings.
 
-+pub use jcode_config_types::WorkerBlueprintOverride;
++pub use jcode_config_types::{DelegationPolicy, WorkerBlueprintOverride};
  pub use jcode_config_types::{
      AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
      CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
@@ -27422,10 +27869,10 @@ index ab0cd989a..57415acd4 100644
  pub use embedding_stub as embedding;
  pub use jcode_core::{terminal_eprint, terminal_eprintln, terminal_print, terminal_println};
 diff --git a/crates/jcode-base/src/provider/mod.rs b/crates/jcode-base/src/provider/mod.rs
-index df784ec4e..ff3777b8f 100644
+index 8600427bf..7732930ce 100644
 --- a/crates/jcode-base/src/provider/mod.rs
 +++ b/crates/jcode-base/src/provider/mod.rs
-@@ -674,6 +674,7 @@ impl MultiProvider {
+@@ -671,6 +671,7 @@ impl MultiProvider {
          tools: &[ToolDefinition],
          mode: CompletionMode<'_>,
          resume_session_id: Option<&str>,
@@ -27433,7 +27880,7 @@ index df784ec4e..ff3777b8f 100644
      ) -> Result<EventStream> {
          if self.hosted_startup_denied() {
              anyhow::bail!("jcode subscription is disabled in this build");
-@@ -686,14 +687,21 @@ impl MultiProvider {
+@@ -683,14 +684,21 @@ impl MultiProvider {
          {
              anyhow::bail!("jcode subscription is disabled in this build");
          }
@@ -27458,7 +27905,7 @@ index df784ec4e..ff3777b8f 100644
          self.spawn_anthropic_catalog_refresh_if_needed();
          self.spawn_openai_catalog_refresh_if_needed();
 
-@@ -723,7 +731,6 @@ impl MultiProvider {
+@@ -720,7 +728,6 @@ impl MultiProvider {
                  tools
              };
 
@@ -27466,7 +27913,7 @@ index df784ec4e..ff3777b8f 100644
          // Saved account requests remain session-local. Only configured pool
          // members may propose another exact account after a startup failure.
          if let Some(bound_label) = self.selected_account_for_provider(active) {
-@@ -2035,6 +2042,7 @@ impl Provider for MultiProvider {
+@@ -2026,6 +2033,7 @@ impl Provider for MultiProvider {
              tools,
              CompletionMode::Unified { system },
              resume_session_id,
@@ -27474,7 +27921,7 @@ index df784ec4e..ff3777b8f 100644
          )
          .await
      }
-@@ -2065,6 +2073,28 @@ impl Provider for MultiProvider {
+@@ -2056,6 +2064,28 @@ impl Provider for MultiProvider {
                  system_dynamic,
              },
              resume_session_id,
@@ -27504,7 +27951,7 @@ index df784ec4e..ff3777b8f 100644
          .await
      }
 diff --git a/crates/jcode-base/src/provider/policy_tests.rs b/crates/jcode-base/src/provider/policy_tests.rs
-index 190471902..85b8239ac 100644
+index 935a90aed..b4b5ca5d7 100644
 --- a/crates/jcode-base/src/provider/policy_tests.rs
 +++ b/crates/jcode-base/src/provider/policy_tests.rs
 @@ -42,6 +42,27 @@ fn provider_policy_antigravity_requires_explicit_opt_in() {
@@ -30939,7 +31386,7 @@ index 000000000..16cb93ac2
 +    }
 +}
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
-index 868c2aae1..50badc374 100644
+index 0c48bc807..89633ed80 100644
 --- a/crates/jcode-config-types/src/lib.rs
 +++ b/crates/jcode-config-types/src/lib.rs
 @@ -1,6 +1,19 @@

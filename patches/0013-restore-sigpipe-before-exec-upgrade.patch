@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fardjad Davari <public@fardjad.com>
+Date: Sun, 6 Dec 2026 13:44:37 +0100
+Subject: [PATCH] fix: restore SIGPIPE disposition after failed exec upgrade
+
+X-Jcode-Patch-Intent: Restore SIGPIPE disposition if raw runtime exec upgrade returns an error
+X-Jcode-Patch-Depends-On: 0000-fix-upstream-serverless-test-build.patch
+X-Jcode-Patch-File: 0013-restore-sigpipe-before-exec-upgrade.patch
+
+Patch intent:
+Save the current SIGPIPE signal disposition before calling CommandExt::exec in
+replace_after_delivery_checkpoint and restore it with libc::sigaction if exec
+returns an error. Add an assertion in the failed-exec unit test verifying the
+SIGPIPE disposition is preserved when exec fails.
+
+Why it exists:
+std::os::unix::process::CommandExt::exec can reset SIGPIPE to SIG_DFL before
+invoking execvp. When exec fails and returns control to the existing runtime
+process, leaving SIGPIPE reset risks crashing the still-serving daemon on
+broken client pipes. Non-Unix targets are unaffected.
+
+Upstream integration points:
+crates/jcode-app-core/src/server/runtime_upgrade.rs
+(replace_after_delivery_checkpoint) and
+crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
+(failed_exec_releases_publication_fence_without_reentrant_logging).
+
+Update guidance:
+Keep the save/restore around raw CommandExt::exec in
+replace_after_delivery_checkpoint unless upstream adopts equivalent SIGPIPE
+preservation on failed exec.
+
+Validation:
+cargo test -p jcode-app-core failed_exec_releases_publication_fence_without_reentrant_logging --lib
+---
+ .../src/server/runtime_upgrade.rs             | 21 ++++++++++++++++++-
+ .../src/server/runtime_upgrade_tests.rs       |  2 ++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/crates/jcode-app-core/src/server/runtime_upgrade.rs b/crates/jcode-app-core/src/server/runtime_upgrade.rs
+index 219959ccd..9f4482820 100644
+--- a/crates/jcode-app-core/src/server/runtime_upgrade.rs
++++ b/crates/jcode-app-core/src/server/runtime_upgrade.rs
+@@ -350,7 +350,26 @@ fn replace_after_delivery_checkpoint(
+     // The shared replace_process helper logs on failure. Logging hooks may
+     // publish bus events, so use raw exec while holding the publication fence.
+     use std::os::unix::process::CommandExt;
+-    Ok(command.exec())
++    let sigpipe = sigpipe_action().context("save SIGPIPE disposition before runtime exec")?;
++    let error = command.exec();
++    // CommandExt::exec can reset SIGPIPE before attempting exec. If it returns,
++    // the old runtime is still serving and must keep its original disposition.
++    // SAFETY: sigpipe was initialized by sigaction for this same signal.
++    if unsafe { libc::sigaction(libc::SIGPIPE, &sigpipe, std::ptr::null_mut()) } == -1 {
++        return Err(std::io::Error::last_os_error()).context("restore SIGPIPE after failed exec");
++    }
++    Ok(error)
++}
++
++#[cfg(unix)]
++fn sigpipe_action() -> std::io::Result<libc::sigaction> {
++    let mut action = std::mem::MaybeUninit::uninit();
++    // SAFETY: A null action queries the disposition into writable storage.
++    if unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), action.as_mut_ptr()) } == -1 {
++        return Err(std::io::Error::last_os_error());
++    }
++    // SAFETY: sigaction initialized the result on success.
++    Ok(unsafe { action.assume_init() })
+ }
+
+ type SessionIndex = std::collections::HashMap<String, Arc<Mutex<crate::agent::Agent>>>;
+diff --git a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
+index 66b91a561..7a104282a 100644
+--- a/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
++++ b/crates/jcode-app-core/src/server/runtime_upgrade_tests.rs
+@@ -193,8 +193,10 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
+     // Never execute a fixture or a real runtime from this unit test. A missing
+     // command deterministically exercises exec's error return in this process.
+     let mut command = std::process::Command::new("/jcode-test-missing-runtime/no-exec");
++    let before = sigpipe_action().unwrap();
+     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
+     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
++    assert_eq!(sigpipe_action().unwrap().sa_sigaction, before.sa_sigaction);
+     assert!(bus.try_runtime_delivery_idle(checkpoint).is_some());
+     drop(prepared);
+     assert!(gate.try_enter().is_ok());

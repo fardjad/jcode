@@ -20,11 +20,13 @@ export async function startPluginBroker(pluginRoot: string, privateHome: string,
     chmodSync(staged, 0o755);
   }
   const privateDir = join(privateHome, "plugins");
-  mkdirSync(privateDir, { mode: 0o700 });
+  mkdirSync(privateDir, { recursive: true, mode: 0o700 });
   const executable = join(privateDir, "rtk-transform");
   copyFileSync(source, executable);
   chmodSync(executable, 0o700);
-  const socket = join(privateHome, "run", "hook.sock");
+  const runDir = join(privateHome, "run");
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const socket = join(runDir, "hook.sock");
   const command = join(publicBin, "hook-proxy");
   const script = `#!/usr/bin/python3
 import base64, json, os, socket, sys
@@ -58,6 +60,9 @@ sys.exit(result['exitCode'])
     connection.on("data", data => { const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data); size += chunk.length; if (size > limit * 2) connection.destroy(); else chunks.push(chunk); });
     connection.on("error", () => {});
     connection.on("end", async () => {
+      const reply = (payload: string) => {
+        if (!connection.destroyed && connection.writable && !connection.writableEnded) connection.end(payload);
+      };
       try {
         const request: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("invalid hook request");
@@ -74,16 +79,58 @@ sys.exit(result['exitCode'])
         const bytes = Buffer.from(input, "base64");
         if (bytes.length > limit) throw new Error("hook input too large");
         const child = Bun.spawn([executable], { cwd: workspace, env: { PATH: `${publicBin}:/usr/bin:/bin`, HOME: privateHome, PYTHONDONTWRITEBYTECODE: "1", ...forwarded }, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
-        child.stdin.write(bytes); child.stdin.end();
-        const timer = setTimeout(() => child.kill("SIGKILL"), 1800);
+        try {
+          child.stdin.write(bytes);
+          await child.stdin.end();
+        } catch {}
+        let timedOut = false;
+        let resolveTimeout!: () => void;
+        const timeoutSignal = new Promise<void>(resolve => { resolveTimeout = resolve; });
+        const reader = child.stdout.getReader();
+        const outChunks: Uint8Array[] = [];
+        let outSize = 0;
+        const readOut = (async () => {
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              outSize += value.byteLength;
+              if (outSize > limit) {
+                try { child.kill("SIGKILL"); } catch {}
+                try { await reader.cancel(); } catch {}
+                throw new Error("hook output too large");
+              }
+              outChunks.push(value);
+            }
+          } finally {
+            try { reader.releaseLock(); } catch {}
+          }
+          return Buffer.concat(outChunks);
+        })();
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try { child.kill("SIGKILL"); } catch {}
+          resolveTimeout();
+        }, 1800);
         let exitCode: number; let output: Uint8Array;
-        try { [exitCode, output] = await Promise.all([child.exited, new Response(child.stdout).bytes()]); }
-        finally { clearTimeout(timer); }
+        try {
+          [exitCode, output] = await Promise.all([
+            child.exited,
+            Promise.race([
+              readOut,
+              timeoutSignal.then(async () => {
+                try { await reader.cancel(); } catch {}
+                return new Uint8Array(0);
+              }),
+            ]),
+          ]);
+        } finally { clearTimeout(timer); }
+        if (timedOut) throw new Error("hook timed out");
         if (output.length > limit) throw new Error("hook output too large");
         traces.push({ plugin: "rtk", inputBytes: bytes.length, outputBytes: output.length, exitCode });
-        connection.end(JSON.stringify({ exitCode, output: Buffer.from(output).toString("base64") }));
+        reply(JSON.stringify({ exitCode, output: Buffer.from(output).toString("base64") }));
       } catch {
-        connection.end(JSON.stringify({ exitCode: 1, output: "" }));
+        reply(JSON.stringify({ exitCode: 1, output: "" }));
       }
     });
   });

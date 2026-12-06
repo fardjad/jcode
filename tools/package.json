@@ -5,7 +5,7 @@
   "scripts": {
     "catalog": "bun catalog/src/cli.ts",
     "evaluator": "bun evaluator/src/cli.ts",
-    "test": "bun catalog/src/cli.ts sdk-sync && bun test catalog/test evaluator/test scripts/setup_assets.test.ts",
+    "test": "bun catalog/src/cli.ts test",
     "typecheck": "bun catalog/src/cli.ts sdk-sync && bun x tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

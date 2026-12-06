@@ -1,12 +1,14 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { gitExecutable, shortTempRoot } from "./isolation";
+import { gitExecutable, shortTempRoot, withIsolatedEnv } from "./isolation";
+import { stageMultipassClientCert } from "./multipass";
 import { withFileLock } from "./primitives";
 
 export type CleanOptions = {
   dryRun?: boolean;
   all?: boolean;
   guest?: string;
+  clientHome?: string;
   multipassExecutable?: string;
   tempDirs?: string[];
   maxTempAgeMs?: number;
@@ -83,13 +85,21 @@ function defaultTempDirs(): string[] {
   return [...dirs];
 }
 
-async function assertLockFree(lockPath: string): Promise<void> {
-  if (!existsSync(lockPath)) return;
-  try {
-    await withFileLock(lockPath, async () => {});
-  } catch {
-    throw new Error(`refusing to clean caches while active lock is held: ${lockPath}`);
-  }
+async function withExistingLocks<T>(lockPaths: string[], action: () => Promise<T>): Promise<T> {
+  const existing = lockPaths.filter((path) => existsSync(path));
+  const acquire = async (index: number): Promise<T> => {
+    if (index >= existing.length) return await action();
+    const lockPath = existing[index]!;
+    try {
+      return await withFileLock(lockPath, () => acquire(index + 1));
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Lock already held or unavailable:")) {
+        throw new Error(`refusing to clean while active lock is held: ${lockPath}`);
+      }
+      throw error;
+    }
+  };
+  return await acquire(0);
 }
 
 function formatBytes(bytes: number): string {
@@ -104,24 +114,33 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(1)} ${units[index]}`;
 }
 
-async function cleanGuest(guest: string, dryRun: boolean, executable: string): Promise<void> {
+async function cleanGuest(
+  guest: string,
+  dryRun: boolean,
+  executable: string,
+  clientHome?: string,
+): Promise<void> {
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(guest)) {
     throw new Error(`invalid Multipass guest name: ${guest}`);
   }
   if (dryRun) return;
-  const script =
-    'rm -rf -- "$HOME/.local/share/jcode-multipass"/run-* /var/tmp/jcode-eval-* /var/tmp/jcode-accept-* /tmp/jcode-sdk-* /tmp/jc-*';
-  const exec = Bun.spawnSync(
-    [executable, "exec", guest, "--", "bash", "-euo", "pipefail", "-c", script],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  if (exec.exitCode !== 0) {
-    throw new Error(`multipass guest cleanup failed (${guest}): ${exec.stderr.toString().trim()}`);
-  }
-  const purge = Bun.spawnSync([executable, "purge"], { stdout: "pipe", stderr: "pipe" });
-  if (purge.exitCode !== 0) {
-    throw new Error(`multipass purge failed: ${purge.stderr.toString().trim()}`);
-  }
+  await withIsolatedEnv(async (env) => {
+    stageMultipassClientCert(clientHome, env.HOME!);
+    const safeEnv: Record<string, string> = { PATH: env.PATH!, HOME: env.HOME!, TMPDIR: env.TMPDIR! };
+    const script =
+      'base="$HOME/.local/share/jcode-multipass"; mkdir -p "$base"; exec flock -n "$base/build.lock" bash -euo pipefail -c \'rm -rf -- "$1"/run-* /var/tmp/jcode-eval-* /var/tmp/jcode-accept-* /tmp/jcode-sdk-* /tmp/jc-*\' jcode "$base"';
+    const exec = Bun.spawnSync(
+      [executable, "exec", guest, "--", "bash", "-euo", "pipefail", "-c", script],
+      { env: safeEnv, stdout: "pipe", stderr: "pipe" },
+    );
+    if (exec.exitCode !== 0) {
+      throw new Error(`multipass guest cleanup failed (${guest}): ${exec.stderr.toString().trim()}`);
+    }
+    const purge = Bun.spawnSync([executable, "purge"], { env: safeEnv, stdout: "pipe", stderr: "pipe" });
+    if (purge.exitCode !== 0) {
+      throw new Error(`multipass purge failed: ${purge.stderr.toString().trim()}`);
+    }
+  });
 }
 
 export async function cleanCatalog(root: string, options: CleanOptions = {}): Promise<CleanReport> {
@@ -131,12 +150,7 @@ export async function cleanCatalog(root: string, options: CleanOptions = {}): Pr
   const now = Date.now();
   const uid = process.getuid?.();
 
-  if (all) {
-    await assertLockFree(join(root, ".tools/worker-eval/build.lock"));
-    await assertLockFree(join(root, ".tools/cargo-target/patch-validation/catalog.lock"));
-  }
-
-  const removed: CleanEntry[] = [
+  const workerEvalEntries: CleanEntry[] = [
     ...collectMatchingChildren(
       join(root, "customizations/workers/evals/results"),
       "host",
@@ -149,13 +163,15 @@ export async function cleanCatalog(root: string, options: CleanOptions = {}): Pr
     ),
     ...collectMatchingChildren(join(root, ".tools/worker-eval/builds"), "host", () => true),
     ...collectMatchingChildren(join(root, ".tools/worker-eval/provenance"), "host", () => true),
-    ...collectMatchingChildren(join(root, ".tools/patch-tests"), "host", () => true),
-    ...collectMatchingChildren(
-      join(root, ".git/patch-worktrees"),
-      "worktree",
-      (name) => name.startsWith("preserved-"),
-    ),
   ];
+
+  const patchTestEntries: CleanEntry[] = collectMatchingChildren(
+    join(root, ".tools/patch-tests"),
+    "host",
+    (name) => !name.endsWith(".lock"),
+  );
+
+  const removed: CleanEntry[] = [...workerEvalEntries, ...patchTestEntries];
 
   const tempDirs = options.tempDirs ?? defaultTempDirs();
   for (const tempDir of tempDirs) {
@@ -174,19 +190,38 @@ export async function cleanCatalog(root: string, options: CleanOptions = {}): Pr
     );
   }
 
+  let cleaningCargoTarget = false;
+  let cleaningEvalWorktree = false;
   if (all) {
     for (const rel of [".tools/cargo-target", ".patched-jcode/target", ".tools/worker-eval/worktree"]) {
       const full = join(root, rel);
       if (existsSync(full)) {
+        if (rel === ".tools/cargo-target") cleaningCargoTarget = true;
+        if (rel === ".tools/worker-eval/worktree") cleaningEvalWorktree = true;
         removed.push({ path: full, bytes: entrySize(full), kind: "cache" });
       }
     }
   }
 
   if (!dryRun) {
-    for (const entry of removed) {
-      rmSync(entry.path, { recursive: true, force: true });
+    const locks: string[] = [];
+    if (workerEvalEntries.length > 0 || cleaningEvalWorktree || cleaningCargoTarget) {
+      locks.push(join(root, ".tools/worker-eval/build.lock"));
     }
+    if (patchTestEntries.length > 0) {
+      locks.push(join(root, ".tools/patch-tests/runner.lock"));
+    }
+    if (cleaningCargoTarget) {
+      locks.push(
+        join(root, ".tools/cargo-target/patch-validation/catalog.lock"),
+        join(root, ".tools/cargo-target/upstream-learning/catalog.lock"),
+      );
+    }
+    await withExistingLocks(locks, async () => {
+      for (const entry of removed) {
+        rmSync(entry.path, { recursive: true, force: true });
+      }
+    });
   }
 
   let worktreesPruned = false;
@@ -199,7 +234,7 @@ export async function cleanCatalog(root: string, options: CleanOptions = {}): Pr
   }
 
   if (options.guest) {
-    await cleanGuest(options.guest, dryRun, options.multipassExecutable ?? "multipass");
+    await cleanGuest(options.guest, dryRun, options.multipassExecutable ?? "multipass", options.clientHome);
   }
 
   const totalBytes = removed.reduce((sum, entry) => sum + entry.bytes, 0);

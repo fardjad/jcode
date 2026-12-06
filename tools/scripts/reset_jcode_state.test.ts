@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { shortTempRoot } from "../catalog/src/isolation";
-import { resetJcodeState } from "./reset_jcode_state";
+import { resetJcodeState, resolveTaskDir } from "./reset_jcode_state";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -155,6 +156,35 @@ describe("resetJcodeState", () => {
       f.taskDir,
     ]) {
       expect(existsSync(gone)).toBe(false);
+    }
+  });
+
+  test("ignores empty JCODE_HOME and TMPDIR instead of resolving to cwd", () => {
+    const f = makeFixture();
+    const prevJcodeHome = process.env.JCODE_HOME;
+    const prevTmpdir = process.env.TMPDIR;
+    process.env.JCODE_HOME = "";
+    process.env.TMPDIR = "";
+    try {
+      expect(resolveTaskDir({ TMPDIR: "" })).toBe(join(tmpdir(), "jcode-bg-tasks"));
+      expect(resolveTaskDir({ TMPDIR: "   " })).toBe(join(tmpdir(), "jcode-bg-tasks"));
+
+      const report = resetJcodeState({
+        home: f.home,
+        runtimeDir: f.runtimeDir,
+        repoRoot: f.repoRoot,
+        dryRun: true,
+        checkRunning: () => false,
+      });
+      expect(report.jcodeDir).toBe(resolve(join(f.home, ".jcode")));
+      expect(report.jcodeDir).not.toBe(process.cwd());
+      expect(report.taskDir).toBe(resolve(join(tmpdir(), "jcode-bg-tasks")));
+      expect(report.taskDir).not.toBe(resolve(join(process.cwd(), "jcode-bg-tasks")));
+    } finally {
+      if (prevJcodeHome === undefined) delete process.env.JCODE_HOME;
+      else process.env.JCODE_HOME = prevJcodeHome;
+      if (prevTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpdir;
     }
   });
 });

@@ -9,7 +9,7 @@ import { upstreamPackages } from "../src/validate";
 
 const roots: string[] = [];
 const temp = () => { const path = mkdtempSync(join(tmpdir(), "nextest-fixture-")); roots.push(path); return path; };
-const environment = () => Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+const environment = () => ({ PATH: process.env.PATH ?? "", TMPDIR: tmpdir() });
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("patch validation arguments", () => {

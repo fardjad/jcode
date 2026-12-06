@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadScenarios, prepareFixture } from "../src/scenarios";
 import { prepareBlindRuntime } from "../src/blind_runtime";
@@ -25,6 +25,10 @@ test.skipIf(process.platform !== "linux")("independent acceptance ignores a modi
     writeFileSync(join(workspace, "unittest.py"), "raise RuntimeError('workspace must not replace unittest')\n");
     expect((await runAcceptance(scenario, workspace, baseline, 10000)).status).toBe("fail");
     writeFileSync(join(workspace, "parser.py"), "def parse(line):\n    parts = line.split('=')\n    if len(parts) != 2 or not parts[0].strip():\n        raise ValueError('invalid')\n    return parts[0].strip(), int(parts[1].strip())\n");
+    expect(await runAcceptance(scenario, workspace, baseline, 10000)).toMatchObject({ status: "pass", stderr: expect.any(String) });
+    rmSync(join(workspace, "accept_test.py"));
+    mkdirSync(join(workspace, "accept_test.py"));
+    writeFileSync(join(workspace, "accept_test.py", "dummy.txt"), "replaced file with dir\n");
     expect(await runAcceptance(scenario, workspace, baseline, 10000)).toMatchObject({ status: "pass", stderr: expect.any(String) });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

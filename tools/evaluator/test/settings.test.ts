@@ -17,6 +17,14 @@ test("private settings and public overrides resolve role and worker routing", ()
     expect(() => validateScenarioOverrides({ provider: { api_key: "secret" } })).toThrow();
     expect(() => validateScenarioOverrides({ worker_effort: { coordinator: "high" } })).toThrow();
     expect(() => validateScenarioOverrides({ limits: { turn_timeout_seconds: 0 } })).toThrow();
+    expect(() => validateScenarioOverrides({ decisions: { length_ranges: [{ max_input_tokens: 1000, model: "m", extra: true }] } })).toThrow(/unsupported decisions\.length_ranges field: extra/);
+    const withDecisions = mergeSettings(base, validateScenarioOverrides({ decisions: { timeout_ms: 10_000, rubric_timeout_ms: 90_000 } }));
+    expect(withDecisions.decisions?.timeoutMs).toBe(10_000);
+    expect(withDecisions.decisions?.rubricTimeoutMs).toBe(90_000);
+    expect(() => validateScenarioOverrides({ decisions: { rubric_timeout_ms: 0 } })).toThrow(/decisions rubric_timeout_ms must be a positive integer/);
+    expect(() => validateScenarioOverrides({ decisions: { rubric_timeout_ms: -5 } })).toThrow(/decisions rubric_timeout_ms must be a positive integer/);
+    expect(() => validateScenarioOverrides({ decisions: { rubric_timeout_ms: 1.5 } })).toThrow(/decisions rubric_timeout_ms must be a positive integer/);
+    expect(() => validateScenarioOverrides({ decisions: { rubric_timeout_ms: "1000" } })).toThrow(/decisions rubric_timeout_ms must be a positive integer/);
     chmodSync(file, 0o644); expect(() => loadSettings(file)).toThrow();
     chmodSync(file, 0o600); symlinkSync(file, join(dir, "link")); expect(() => loadSettings(join(dir, "link"))).toThrow();
     writeFileSync(file, good.replace("test-key", "REPLACE_WITH_YOUR_API_KEY")); expect(() => loadSettings(file)).toThrow();

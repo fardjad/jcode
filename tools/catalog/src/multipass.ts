@@ -131,6 +131,23 @@ async function command(args: string[], cwd: string, env: NodeJS.ProcessEnv, quie
   } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
 }
 
+export function stageMultipassClientCert(clientHome: string | undefined, isolatedHome: string): void {
+  if (!clientHome) return;
+  const client = join(clientHome, "Library/Application Support/multipass-client-certificate");
+  const destination = join(isolatedHome, "Library/Application Support/multipass-client-certificate");
+  if (!lstatSync(client, { throwIfNoEntry: false })) return;
+  if (!lstatSync(client).isDirectory()) throw new Error("Multipass client certificate path is not a real directory");
+  mkdirSync(destination, { recursive: true, mode: 0o700 });
+  for (const name of ["multipass_cert.pem", "multipass_cert_key.pem"]) {
+    const source = join(client, name);
+    const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error("Multipass client certificate must be a regular file");
+      writeFileSync(join(destination, name), readFileSync(fd), { flag: "wx", mode: 0o600 });
+    } finally { closeSync(fd); }
+  }
+}
+
 type Options = { root: string; guest: string; action: "setup" | "build" | "evaluate"; scenario?: string; executable?: string; platform?: string; clientHome?: string };
 export async function multipass(options: Options): Promise<void> {
   const { guest, action, scenario } = options;
@@ -140,22 +157,7 @@ export async function multipass(options: Options): Promise<void> {
   if ((options.platform ?? process.platform) !== "darwin") throw new Error("Multipass backend requires macOS");
   const root = resolve(options.root), exe = options.executable ?? "multipass";
   await withIsolatedEnv(async env => {
-    if (options.clientHome) {
-      const client = join(options.clientHome, "Library/Application Support/multipass-client-certificate");
-      const destination = join(env.HOME!, "Library/Application Support/multipass-client-certificate");
-      if (lstatSync(client, { throwIfNoEntry: false })) {
-        if (!lstatSync(client).isDirectory()) throw new Error("Multipass client certificate path is not a real directory");
-        mkdirSync(destination, { recursive: true, mode: 0o700 });
-        for (const name of ["multipass_cert.pem", "multipass_cert_key.pem"]) {
-          const source = join(client, name);
-          const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
-          try {
-            if (!fstatSync(fd).isFile()) throw new Error("Multipass client certificate must be a regular file");
-            writeFileSync(join(destination, name), readFileSync(fd), { flag: "wx", mode: 0o600 });
-          } finally { closeSync(fd); }
-        }
-      }
-    }
+    stageMultipassClientCert(options.clientHome, env.HOME!);
     const safeEnv: Record<string, string> = { PATH: env.PATH!, HOME: env.HOME!, TMPDIR: env.TMPDIR! };
     const call = (args: string[], quiet = false, live?: LiveContext) => command([exe, ...args], root, safeEnv, quiet, live);
     const exec = (script: string, args: string[] = [], quiet = false, live?: LiveContext) => call(["exec", guest, "--", "bash", "-euo", "pipefail", "-c", script, "jcode", ...args], quiet, live);
@@ -192,9 +194,6 @@ curl -fsSL https://bun.sh/install | bash
         if (mode !== "100644" && mode !== "100755") throw new Error(`unsupported tracked input type: ${path}`);
         entries.push({ path: path!, ...safeRead(root, path!) });
       }
-      // The CLI imports its own adapter even before that new file is tracked.
-      const adapter = "tools/catalog/src/multipass.ts";
-      if (!seen.has(adapter)) entries.push({ path: adapter, ...safeRead(root, adapter) });
       if (!entries.some(e => e.path === "VERSION.txt") || !entries.some(e => e.path === "tools/catalog/src/cli.ts")) throw new Error("missing required catalog inputs");
       writeFileSync(stage, archiveForTransfer(entries), { mode: 0o600 });
       const version = entries.find(e => e.path === "VERSION.txt")!.data.toString("utf8").trim();

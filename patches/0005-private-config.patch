@@ -90,13 +90,13 @@ cargo test -p jcode-app-core config_edit_notice --lib
  docs/AUTH_CREDENTIAL_SOURCES.md               |    4 +
  docs/CONFIGURATION.md                         |  106 ++
  docs/TUI_COLOR_CONFIGURATION.md               |    4 +
- scripts/install.sh                            |  111 +-
- scripts/test_install_conversion.sh            |  121 ++
+ scripts/install.sh                            |   92 +-
+ scripts/test_install_conversion.sh            |  113 ++
  src/cli/commands/provider_setup.rs            |  173 ++-
  src/cli/hot_exec.rs                           |   39 +-
  src/cli/login.rs                              |   33 +-
  src/cli/login/tests.rs                        |   23 +
- 41 files changed, 5652 insertions(+), 531 deletions(-)
+ 41 files changed, 5625 insertions(+), 531 deletions(-)
  create mode 100644 crates/jcode-base/src/config/private_file.rs
  create mode 100644 crates/jcode-base/src/config/private_file_tests.rs
  create mode 100644 docs/CONFIGURATION.md
@@ -716,7 +716,7 @@ index 8202519d1..5db5fbc5f 100644
  }
 
 diff --git a/crates/jcode-base/src/config.rs b/crates/jcode-base/src/config.rs
-index cca07f04a..f075971f0 100644
+index 577bde79f..0d32e42d4 100644
 --- a/crates/jcode-base/src/config.rs
 +++ b/crates/jcode-base/src/config.rs
 @@ -238,19 +238,71 @@ struct ConfigCacheFingerprint {
@@ -7122,10 +7122,10 @@ index d5d6da4e5..9ba105ae8 100644
 +[CONFIGURATION.md](CONFIGURATION.md) for the main and private config file
 +precedence, merge, and write rules.
 diff --git a/scripts/install.sh b/scripts/install.sh
-index 8bdf0d1ea..d1649f86f 100755
+index 8bdf0d1ea..4fe78a365 100755
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
-@@ -615,28 +615,90 @@ EOF
+@@ -615,28 +615,76 @@ EOF
    fi
  fi
 
@@ -7153,8 +7153,7 @@ index 8bdf0d1ea..d1649f86f 100755
 -  cfg_home="${JCODE_HOME:-$HOME/.jcode}"
 +  local target_channel="$1" cfg_home="${JCODE_HOME:-$HOME/.jcode}"
 +  local cfg_file="$cfg_home/config.toml" private_file="$cfg_home/config.private.toml"
-+  local cfg_tmp="$tmpdir/config.toml.tmp" main_target private_target sandbox="$tmpdir/channel-setter"
-+  local setter_ok=false
++  local cfg_tmp="$tmpdir/config.toml.tmp" main_target private_target
 +  mkdir -p "$cfg_home" 2>/dev/null || return 1
 +  cfg_home=$(cd -P -- "$cfg_home" && pwd) || return 1
    cfg_file="$cfg_home/config.toml"
@@ -7166,35 +7165,22 @@ index 8bdf0d1ea..d1649f86f 100755
 +  private_file="$cfg_home/config.private.toml"
 +  main_target=$(resolve_config_target "$cfg_file") || return 1
 +  private_target=$(resolve_config_target "$private_file") || return 1
-+  # Check before invoking even an older launcher, which may not know about
-+  # private config. -ef also catches hard links to the same existing inode.
++  # Refuse to mutate config.toml if it aliases config.private.toml.
++  # -ef also catches hard links to the same existing inode.
 +  if [ "$main_target" = "$private_target" ] || [ "$cfg_file" -ef "$private_file" ]; then
 +    return 1
    fi
 -  mkdir -p "$cfg_home" 2>/dev/null || return 1
--  if [ ! -f "$cfg_file" ]; then
++
+   if [ ! -f "$cfg_file" ]; then
 -    printf '[features]\nupdate_channel = "%s"\n' "$target_channel" > "$cfg_file"
 -    return 0
-+  # Run the installed setter only against an isolated copy: older releases can
-+  # replace links or discard unknown settings. Never give it the private file.
-+  mkdir -p "$sandbox" || return 1
-+  if [ -f "$cfg_file" ]; then
-+    cp "$cfg_file" "$sandbox/config.toml" || return 1
-+  fi
-+  if [ -x "$launcher_path" ] && \
-+    JCODE_HOME="$sandbox" HOME="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
-+    XDG_DATA_HOME="$sandbox/data" XDG_CACHE_HOME="$sandbox/cache" \
-+    JCODE_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
-+    "$launcher_path" --no-update update --channel "$target_channel" --set-channel-only </dev/null >/dev/null 2>&1; then
-+    setter_ok=true
-   fi
+-  fi
 -  cfg_tmp="$tmpdir/config.toml.tmp"
-+
-+  if [ ! -f "$cfg_file" ]; then
 +    printf '[features]\nupdate_channel = "%s"\n' "$target_channel" > "$cfg_tmp" || return 1
 +  else
-+    # This fallback edits only a simple, single-line TOML form. Refuse forms
-+    # whose table boundaries or features keys cannot be identified safely.
++    # Edit only a simple, single-line TOML form. Refuse forms whose table
++    # boundaries or features keys cannot be identified safely.
 +    awk '
 +      BEGIN { root=1; features=0; bad=0 }
 +      /^[[:space:]]*(#.*)?$/ { next }
@@ -7230,17 +7216,12 @@ index 8bdf0d1ea..d1649f86f 100755
        if (in_features && !replaced) {
          print "update_channel = \"" ch "\""
          replaced=1
-@@ -662,16 +724,25 @@ persist_update_channel() {
+@@ -662,16 +710,20 @@ persist_update_channel() {
          print "update_channel = \"" ch "\""
        }
      }
 -  ' "$cfg_file" > "$cfg_tmp" && mv "$cfg_tmp" "$cfg_file"
 +  ' "$cfg_file" > "$cfg_tmp" || return 1
-+  fi
-+  # Accept the setter output only when it preserves the same main-file bytes
-+  # as the targeted edit; otherwise retain the conservative fallback.
-+  if [ "$setter_ok" = true ] && [ -f "$sandbox/config.toml" ] && cmp -s "$cfg_tmp" "$sandbox/config.toml"; then
-+    cfg_tmp="$sandbox/config.toml"
 +  fi
 +  if [ -L "$cfg_file" ]; then
 +    cat "$cfg_tmp" > "$cfg_file" || return 1
@@ -7263,31 +7244,26 @@ index 8bdf0d1ea..d1649f86f 100755
  fi
 
 diff --git a/scripts/test_install_conversion.sh b/scripts/test_install_conversion.sh
-index d21d6de4f..8c92d8675 100755
+index d21d6de4f..caf97c28d 100755
 --- a/scripts/test_install_conversion.sh
 +++ b/scripts/test_install_conversion.sh
-@@ -125,6 +125,15 @@ if [ "${1:-}" = "--version" ]; then printf 'jcode 1.2.3\n'; fi
+@@ -125,6 +125,9 @@ if [ "${1:-}" = "--version" ]; then printf 'jcode 1.2.3\n'; fi
  if [ "${1:-}" = "setup-hotkey" ] && [ -n "${HOTKEY_SETUP_LOG:-}" ]; then
    printf '%s\n' "$*" >> "$HOTKEY_SETUP_LOG"
  fi
 +if [ "${1:-}" = "--no-update" ] && [ "${2:-}" = "update" ] && [ -n "${CHANNEL_WRITE_LOG:-}" ]; then
 +  printf '%s\n' "$*" >> "$CHANNEL_WRITE_LOG"
-+  if [ -e "$JCODE_HOME/config.private.toml" ] || [ -L "$JCODE_HOME/config.private.toml" ]; then
-+    printf 'private config exposed\n' > "$CHANNEL_PRIVATE_EXPOSED_LOG"
-+  fi
-+  if [ "${CHANNEL_STUB_CORRUPT:-0}" = 1 ]; then
-+    printf '[features]\nupdate_channel = "preview"\n' > "$JCODE_HOME/config.toml"
-+  fi
 +fi
  if [ "${1:-}" = "--no-update" ] && [ "${2:-}" = "server" ] && [ -n "${SERVER_RELOAD_LOG:-}" ]; then
    printf '%s\n' "$*" >> "$SERVER_RELOAD_LOG"
  fi
-@@ -321,6 +330,118 @@ test "$(cat "$tmp/home-prerelease/.jcode/builds/shared-server-version")" = "1.2.
+@@ -321,6 +324,116 @@ test "$(cat "$tmp/home-prerelease/.jcode/builds/shared-server-version")" = "1.2.
  grep -Eq '^update_channel = "stable"$' "$tmp/home-prerelease/.jcode/config.toml"
  grep -Eq '^theme = "dark"$' "$tmp/home-prerelease/.jcode/config.toml"
 
-+# Exercise the old-launcher fallback with a logical main symlink, a private
-+# symlink, and a shadowed channel. The result must not promise effectiveness.
++# Exercise channel persistence with a logical main symlink, a private
++# symlink, and a shadowed channel. The installer edits the main config directly
++# without invoking an older launcher and does not promise effectiveness.
 +for target_state in existing dangling; do
 +  home="$tmp/home-channel-$target_state"
 +  config_home="$home/.jcode"
@@ -7304,11 +7280,9 @@ index d21d6de4f..8c92d8675 100755
 +  ln -s "$private_target" "$config_home/config.private.toml"
 +  output="$tmp/channel-output-$target_state"
 +  channel_log="$tmp/channel-attempt-$target_state"
-+  private_exposed_log="$tmp/private-exposed-$target_state"
 +  PATH="$tmp/bin:$PATH" HOME="$home" JCODE_HOME="$config_home" \
 +  JCODE_INSTALL_DIR="$tmp/install-channel-$target_state" JCODE_SKIP_SERVER_RELOAD=1 \
-+  JCODE_NO_TELEMETRY=1 CHANNEL_WRITE_LOG="$channel_log" CHANNEL_STUB_CORRUPT=1 \
-+  CHANNEL_PRIVATE_EXPOSED_LOG="$private_exposed_log" \
++  JCODE_NO_TELEMETRY=1 CHANNEL_WRITE_LOG="$channel_log" \
 +  bash "$repo_dir/scripts/install.sh" --prerelease > "$output" 2>&1
 +  test -L "$config_home/config.toml"
 +  test -L "$config_home/config.private.toml"
@@ -7317,8 +7291,7 @@ index d21d6de4f..8c92d8675 100755
 +    grep -Eq '^theme = "dark"$' "$main_target"
 +  fi
 +  cmp "$private_target" "$tmp/private-before-$target_state"
-+  grep -q -- '--set-channel-only' "$channel_log"
-+  test ! -e "$private_exposed_log"
++  test ! -e "$channel_log"
 +  grep -Fq 'Saved update channel: preview in main config.' "$output"
 +  grep -Fq 'Private configuration or environment overrides may still take precedence.' "$output"
 +  if grep -Eq 'automatic live updates will follow|PRIVATE_SENTINEL' "$output"; then
@@ -7390,7 +7363,7 @@ index d21d6de4f..8c92d8675 100755
 +  test -x "$tmp/install-unsafe-$form/jcode"
 +  cmp "$main" "$tmp/main-before-unsafe-$form"
 +  cmp "$private" "$tmp/private-before-unsafe-$form"
-+  grep -q -- '--set-channel-only' "$channel_log"
++  test ! -e "$channel_log"
 +  grep -Fq 'could not safely save the update channel' "$output"
 +  if grep -Fq 'Saved update channel:' "$output"; then
 +    echo "installer falsely claimed to save an unsafe config" >&2

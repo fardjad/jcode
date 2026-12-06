@@ -40,7 +40,6 @@ export interface DecisionsResponse {
 }
 
 export const DEFAULT_RUBRIC_MODEL = "openai/gpt-6-luna-decisions";
-export const DEFAULT_DECISIONS_TIMEOUT_MS = 10_000;
 export const DEFAULT_RUBRIC_TIMEOUT_MS = 120_000;
 /** Derive `{api_root}/alpha/decisions` from a provider API base URL. */
 export function decisionsEndpointFromBaseUrl(baseUrl: string): string {
@@ -193,7 +192,7 @@ export async function runTraceRubric(
 ): Promise<RubricReport> {
   const cfg: DecisionsSettings | undefined = settings.decisions;
   const endpoint = decisionsEndpointFromBaseUrl(settings.url);
-  const timeoutMs = Math.max(cfg?.timeoutMs ?? DEFAULT_DECISIONS_TIMEOUT_MS, DEFAULT_RUBRIC_TIMEOUT_MS);
+  const timeoutMs = cfg?.rubricTimeoutMs ?? DEFAULT_RUBRIC_TIMEOUT_MS;
   const estimatedInputTokens = estimateInputTokens(input, RUBRIC_QUESTIONS);
   const model = selectModelForTokens(
     cfg?.rubricModel,

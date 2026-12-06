@@ -42,9 +42,12 @@ async function main(args: string[]): Promise<number> {
   const blueprints = opts.blueprints ? resolve(opts.blueprints) : join(root, "customizations", "workers", "blueprints");
   await ensurePinnedSdk(root);
   const { blueprintNames, validateWorkerOverrides, validateScenarioInstrumentation, runScenarios } = await import("./runner");
-  const names = blueprintNames(blueprints);
-  for (const scenario of scenarios) { validateWorkerOverrides(mergeSettings(settings, scenario.settings), names); validateScenarioInstrumentation(scenario, names); }
-  if (command === "validate-settings") { console.log(`Settings valid for ${scenarios.length} scenario(s)`); return 0; }
+  if (command === "validate-settings") {
+    const names = blueprintNames(blueprints);
+    for (const scenario of scenarios) { validateWorkerOverrides(mergeSettings(settings, scenario.settings), names); validateScenarioInstrumentation(scenario, names); }
+    console.log(`Settings valid for ${scenarios.length} scenario(s)`);
+    return 0;
+  }
   return runScenarios({ binary: required(opts, "binary"), bridge: required(opts, "bridge"), blueprints, plugins: required(opts, "plugins"), output: required(opts, "output"), buildProvenance: opts["build-provenance"] ? resolve(opts["build-provenance"]!) : undefined }, scenarios, settings);
 }
 

@@ -43,6 +43,17 @@ test("a stopped coordinator is still independently checked but is not resumed", 
   expect(result.error).toBe("runtime stopped");
 });
 
+test("coordinator-error termination is preserved if post-turn acceptance also throws", async () => {
+  const client = {
+    run: async (_id: string, _prompt: string) => { throw new Error("coordinator crashed"); },
+    cancel: async (_id: string) => {},
+  };
+  const result = await runCoordinatorLoop(client, "coordinator", "task", 3, 1000, null, async () => { throw new Error("accept crashed"); });
+  expect(result.termination).toBe("coordinator-error");
+  expect(result.error).toBe("coordinator crashed");
+  expect(result.acceptance).toEqual({ status: "error", error: "accept crashed" });
+});
+
 test("a startup failure stops the batch before the next scenario or judge", async () => {
   const root = mkdtempSync("/var/tmp/jc-batch-test-");
   try {
