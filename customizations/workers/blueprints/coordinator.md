@@ -1,10 +1,4 @@
 ---
-enabled-tools:
-  - read
-  - write
-  - todo
-  - skill_manage
-  - bg
 routing:
   workers: [routine, advanced, expert]
   budget: {retries: 2, assistance-sessions: 3}
